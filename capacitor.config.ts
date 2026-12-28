@@ -5,19 +5,22 @@ const config: CapacitorConfig = {
   appName: 'MG Takip',
   webDir: 'www',
   server: {
-    // Local assets are served from the real site origin so Android autofill /
-    // password managers match the saved mgtakip.online login. API fetch calls
-    // are routed through CapacitorHttp (native network) to the real server.
+    // Local assets are served under capacitor://mgtakip.online while API calls
+    // route through CapacitorHttp (native URLSession) without CORS restrictions.
     hostname: 'mgtakip.online',
-    androidScheme: 'https',
+    iosScheme: 'capacitor',
   },
   plugins: {
     CapacitorHttp: {
       enabled: true,
     },
   },
-  android: {
-    allowMixedContent: false,
+  ios: {
+    contentInset: 'never',
+    backgroundColor: '#070a0f',
+    allowsLinkPreview: false,
+    preferredContentMode: 'mobile',
+    scrollEnabled: true,
   },
 };
 

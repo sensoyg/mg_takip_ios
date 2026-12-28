@@ -1,11 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
-import type { PlayProduct } from '@/lib/play-products';
 import type { MobileActionResult } from '@/lib/mobile-types';
 import type { AdminSyncData, BillingMember, BillingVehicle } from './local/admin-types';
-import { cachedPlayProducts, loadPlayProducts } from './local/play-products';
+
+interface BillingPackage {
+  id: string;
+  label: string;
+  plan: string;
+  months: number | null;
+  periodLabel: string;
+}
 
 const PRESETS = [1, 3, 6, 12, 24] as const;
+const ADMIN_PACKAGES: BillingPackage[] = [
+  { id: 'local_2y', label: 'Yerel', plan: 'local_2y', months: 24, periodLabel: '2 Yıl' },
+  { id: 'server_1y', label: 'Sunucu', plan: 'server_1y', months: 12, periodLabel: '1 Yıl' },
+  { id: 'lifetime', label: 'Ömür boyu', plan: 'lifetime', months: null, periodLabel: 'Sınırsız' },
+];
 
 function dateInputValue(ts: number | null | undefined): string {
   if (!ts) return '';
@@ -87,7 +98,7 @@ function MemberCard({
 }: {
   member: BillingMember;
   busy: boolean;
-  packages: PlayProduct[];
+  packages: BillingPackage[];
   onSave: (input: {
     userId: string;
     trialEnabled: boolean;
@@ -124,7 +135,7 @@ function MemberCard({
     setSaved(null);
   };
 
-  const applyPackage = (next: PlayProduct) => {
+  const applyPackage = (next: BillingPackage) => {
     setPlan(next.plan);
     if (next.plan === 'lifetime' || next.months === null) {
       setUnlimited(true);
@@ -241,7 +252,7 @@ function MemberCard({
               className={`btn ${plan === preset.plan ? 'secondary' : 'ghost'} small`}
               onClick={() => applyPackage(preset)}
               disabled={busy}
-              title={`${preset.label} · ${preset.priceLabel} · ${preset.periodLabel}`}
+              title={`${preset.label} · ${preset.periodLabel}`}
             >
               {preset.label} ({preset.periodLabel})
             </button>
@@ -304,17 +315,7 @@ export function BillingScreen({
   const [defaultMonths, setDefaultMonths] = useState(
     String(data?.defaultTrialMonths ?? 1),
   );
-  const [packages, setPackages] = useState<PlayProduct[]>(() => cachedPlayProducts());
-
-  useEffect(() => {
-    let active = true;
-    void loadPlayProducts().then((result) => {
-      if (active) setPackages(result.products);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const packages = ADMIN_PACKAGES;
 
   const run = async (action: string, payload: Record<string, string>) => {
     setMessage(null);

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { hapticMedium } from './local/haptics';
 
 const TRIGGER_PX = 56;
 const MAX_PULL = 88;
@@ -15,9 +16,16 @@ export function PullToRefresh() {
   const pullRef = useRef(0);
   const startY = useRef<number | null>(null);
   const pulling = useRef(false);
+  const thresholdHit = useRef(false);
 
   useEffect(() => {
     const setDistance = (value: number) => {
+      if (value >= TRIGGER_PX && !thresholdHit.current) {
+        thresholdHit.current = true;
+        hapticMedium();
+      } else if (value < TRIGGER_PX) {
+        thresholdHit.current = false;
+      }
       pullRef.current = value;
       setPull(value);
     };
@@ -41,6 +49,7 @@ export function PullToRefresh() {
       }
       startY.current = event.touches[0].clientY;
       pulling.current = true;
+      thresholdHit.current = false;
     };
     const onMove = (event: TouchEvent) => {
       if (!pulling.current || startY.current === null) return;

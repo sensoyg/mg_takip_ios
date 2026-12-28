@@ -4,7 +4,6 @@ import {
   TeslaApp,
   type TeslaScreenName,
 } from '@/components/TeslaApp';
-import type { PlayProduct } from '@/lib/play-products';
 import type { MobileActionResult } from '@/lib/mobile-types';
 import { MobileSchedule } from './MobileSchedule';
 import { MobileSettings } from './MobileSettings';
@@ -23,7 +22,6 @@ import {
   callAction,
   loginApi,
   registerApi,
-  verifyPlayPurchase,
 } from './api';
 import {
   clearLocalSamples,
@@ -41,12 +39,13 @@ import {
 import { runLocalAction } from './local/actions';
 import { setBackgroundPolling, startLocalEngine, syncNow } from './local/engine';
 import { pollLocalNow } from './local/ismart';
-import { cachedPlayProducts, loadPlayProducts } from './local/play-products';
 import { startLocalDemo } from './local/demo';
 import { rememberSelectedVehicle } from './local/repo';
 import { saveServerSession, syncServerNow } from './local/server-sync';
 import { runVoiceCommand } from './local/voice';
 import {
+  clearBackgroundSession,
+  drainNativeUpdates,
   syncWidgetSnapshot,
   syncWidgetVehicleImages,
   waitForWidgetCommand,
@@ -453,9 +452,7 @@ function RegisterScreen({
 }
 
 function FrozenScreen({
-  token,
   email,
-  userId,
   onLogout,
 }: {
   token: string;
@@ -463,59 +460,27 @@ function FrozenScreen({
   userId: string;
   onLogout: () => void;
 }) {
-  const [pending, setPending] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ tone: 'success' | 'error' | 'info'; text: string } | null>(
-    null,
-  );
-  const [products, setProducts] = useState<PlayProduct[]>(() => cachedPlayProducts());
-  const [productsLoaded, setProductsLoaded] = useState(false);
-  useEffect(() => {
-    let active = true;
-    void loadPlayProducts().then((result) => {
-      if (!active) return;
-      setProducts(result.products);
-      setProductsLoaded(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-  const buy = async (productId: string) => {
-    const plugin = window.Capacitor?.Plugins?.MgtBilling;
-    if (!plugin?.purchase) {
-      setMessage({ tone: 'error', text: 'Google Play ödeme bağlantısı bulunamadı.' });
-      return;
-    }
-    setPending(productId);
+  const [checking, setChecking] = useState(false);
+  const [message, setMessage] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
+
+  const recheck = async () => {
+    setChecking(true);
     setMessage(null);
     try {
-      const result = await plugin.purchase({ productId, obfuscatedAccountId: userId });
-      if (!result || result.cancelled) {
-        setMessage({ tone: 'info', text: 'Satın alma iptal edildi.' });
-        return;
+      const result = await syncServerNow();
+      if (!result.ok) {
+        setMessage({
+          tone: 'error',
+          text: result.error || 'Hesap durumu henüz güncellenmedi.',
+        });
+      } else {
+        setMessage({ tone: 'info', text: 'Hesap durumu yenilendi.' });
       }
-      const resultResponse = await verifyPlayPurchase(token, {
-        productId: result.productId || productId,
-        purchaseToken: result.purchaseToken,
-        orderId: result.orderId ?? null,
-      });
-      if (!resultResponse.ok) {
-        setMessage({ tone: 'error', text: resultResponse.message || 'Ödeme doğrulanamadı.' });
-        return;
-      }
-      setMessage({
-        tone: 'success',
-        text: 'Ödemeniz Google Play tarafından doğrulandı. Yönetici onayından sonra hesabınız açılacak.',
-      });
-    } catch (err) {
-      setMessage({
-        tone: 'error',
-        text: err instanceof Error ? err.message : 'Satın alma başarısız.',
-      });
     } finally {
-      setPending(null);
+      setChecking(false);
     }
   };
+
   return (
     <div className="auth-wrap">
       <div className="auth-card" style={{ width: 'min(520px, 100%)' }}>
@@ -525,47 +490,32 @@ function FrozenScreen({
           <div className="form-stack">
             <div className="alert">
               <b>{email}</b> hesabının ücretsiz deneme/üyelik süresi doldu. Hesap, yönetici
-              ödemeyi onaylayıp yeniden açana kadar donuk durumda.
+              yenilemeyi onaylayıp yeniden açana kadar donuk durumda.
             </div>
             <div className="dim" style={{ fontWeight: 700 }}>
-              Google Play ile paket satın al
+              Web üzerinden üyelik yönetimi
             </div>
-            <div className="muted" style={{ fontSize: 12.5 }}>
-              Ödeme tek seferliktir ve doğrudan Google Play üzerinden alınır; yönetici onayından sonra hesabınız açılır.
+            <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+              iOS uygulamasında uygulama içi satın alma bulunmaz. Üyelik işlemlerinizi Safari
+              üzerinden <b>{SERVER_URL}</b> panelinde tamamlayabilirsiniz.
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {products.length === 0 ? (
-                <div className="muted" style={{ fontSize: 12.5 }}>
-                  {productsLoaded
-                    ? 'Şu an etkin ödeme paketi bulunmuyor.'
-                    : 'Paketler yükleniyor…'}
-                </div>
-              ) : (
-                products.map((product) => (
-                  <button
-                    key={product.id}
-                    className="btn secondary"
-                    type="button"
-                    disabled={pending !== null}
-                    onClick={() => void buy(product.id)}
-                  >
-                    {pending === product.id
-                      ? 'Google Play açılıyor…'
-                      : `${product.label} · ${product.priceLabel} · ${product.periodLabel}`}
-                  </button>
-                ))
-              )}
-            </div>
+            <button
+              className="btn secondary"
+              type="button"
+              onClick={() => openExternalUrl(`${SERVER_URL}/uyelik`)}
+            >
+              Web panelini aç (mgtakip.online)
+            </button>
+            <button
+              className="btn"
+              type="button"
+              disabled={checking}
+              onClick={() => void recheck()}
+            >
+              {checking ? 'Kontrol ediliyor…' : 'Durumu yeniden kontrol et'}
+            </button>
             {message ? (
-              <div
-                className={`alert ${
-                  message.tone === 'error'
-                    ? 'error'
-                    : message.tone === 'success'
-                      ? 'success'
-                      : ''
-                }`}
-              >
+              <div className={`alert ${message.tone === 'error' ? 'error' : ''}`}>
                 {message.text}
               </div>
             ) : null}
@@ -685,8 +635,9 @@ export function App() {
   useEffect(() => {
     if (ready) return;
     let active = true;
-    void initLocalStore().then(() => {
+    void initLocalStore().then(async () => {
       if (!active) return;
+      await drainNativeUpdates();
       setReady(true);
       startLocalEngine();
       const profileNow = getLocalState().profile;
@@ -761,19 +712,35 @@ export function App() {
     };
     const onPop = () => setRoute(parseRoute());
     const onRefresh = () => {
-      void syncNow(true);
+      void drainNativeUpdates().finally(() => {
+        void syncNow(true);
+      });
+    };
+    const onResume = () => {
+      if (document.visibilityState === 'visible') void drainNativeUpdates();
+    };
+    window.mgtOpenRoute = (path: string) => {
+      if (!path) return;
+      const target = path.startsWith('/') ? path : `/${path}`;
+      window.dispatchEvent(new CustomEvent('mgt:navigate', { detail: { href: target } }));
     };
     window.addEventListener('mgt:navigate', onNavigate);
     window.addEventListener('mgt:refresh', onRefresh);
     window.addEventListener('popstate', onPop);
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
     return () => {
+      delete window.mgtOpenRoute;
       window.removeEventListener('mgt:navigate', onNavigate);
       window.removeEventListener('mgt:refresh', onRefresh);
       window.removeEventListener('popstate', onPop);
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
     };
   }, []);
 
   const logout = () => {
+    clearBackgroundSession();
     void resetLocalStoreState();
     window.history.replaceState({}, '', '/');
     setRoute(parseRoute());

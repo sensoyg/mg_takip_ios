@@ -1,0 +1,66 @@
+{
+  "hashes": {
+    "input": "mgtakip-test-string",
+    "md5": "bfdc186490174a9619e8556ca9d1c429",
+    "sha1": "0e85a0b638ab220e7f30a52c44eed0d24fc6dc52",
+    "sha256": "92feda54b52e0edcc3f64bb4385f0b52b0513f51f349bf6c9f1c5c32b3bdd2e9",
+    "hmacKey": "secret-key-hex",
+    "hmacSha256": "74f2d023b6a639325f1f0fcb3aaf2fafc681fb8092de2746604b6ab3c2b8bada"
+  },
+  "aes": {
+    "plain": "{\"code\":0,\"message\":\"ok\",\"data\":{\"soc\":758}}",
+    "keyHex": "285c440f0729585156d45d4e61783efc",
+    "ivHex": "40bcae10a456f4b392b47132bebaa3e0",
+    "cipherHex": "ba923e5edfeb31329af69838f26317380d02f7a09b0466b6e91cd567b9073489c15912eaddd57a8b803e99877b5c63a9"
+  },
+  "requests": [
+    {
+      "name": "get-vehicle-list",
+      "url": "https://gateway-mg-tr.soimt.com/api.app/v1/vehicle/list",
+      "baseUri": "https://gateway-mg-tr.soimt.com/api.app/v1/",
+      "region": "tr",
+      "tenantId": "459771",
+      "token": "tok-abc-123",
+      "contentType": null,
+      "body": "",
+      "timestampMs": 1735400000000,
+      "expectedPath": "/vehicle/list",
+      "expectedBody": "",
+      "expectedVerification": "93e09617f249f42cd77edacea251452debfbefe73c6a7d6e7c3127492f7607d7"
+    },
+    {
+      "name": "post-oauth-login",
+      "url": "https://gateway-mg-tr.soimt.com/api.app/v1/oauth/token",
+      "baseUri": "https://gateway-mg-tr.soimt.com/api.app/v1/",
+      "region": "tr",
+      "tenantId": "459771",
+      "token": "",
+      "contentType": "application/x-www-form-urlencoded",
+      "body": "grant_type=password&username=driver%40example.com&password=f3bbbd66a63d4bf1747940578ec3d0103530e21d&loginType=2",
+      "timestampMs": 1735400001234,
+      "expectedPath": "/oauth/token",
+      "expectedBody": "60e471614fc0294a5ff9cf6fe878e5f8dec986c6e33e7750a4832312142060ddf41a869e301a430410d45d5f39d0333830bc0844bcccc141b4df86847a74f68cceb1b47e8885193f2798dd93ce79acb36aa309781ff98570af22b1ca1c8f7961a87f6ab4fb171552afe7a563163ce18d",
+      "expectedVerification": "a4148901ebb464250cefde8c9acc29ee329a1de780449a3a70381d72d8b8a233"
+    },
+    {
+      "name": "post-vehicle-control",
+      "url": "https://gateway-mg-tr.soimt.com/api.app/v1/vehicle/control",
+      "baseUri": "https://gateway-mg-tr.soimt.com/api.app/v1/",
+      "region": "tr",
+      "tenantId": "459771",
+      "token": "tok-xyz-789",
+      "contentType": "application/json",
+      "body": "{\"rvcReqType\":\"1\",\"vin\":\"d931ed54d78063193fe5f01e77861d91ae5172eeb8aa4e34304827f548c032df\",\"rvcParams\":null}",
+      "timestampMs": 1735400005678,
+      "expectedPath": "/vehicle/control",
+      "expectedBody": "46b933073ecd186340273b5db32f60cc2728076be1ac268ec5210d9da210fc1190a2949f74f89fd4a15ea06ce3f81b5875f2ea6f7ec0295f692a4c8ad2314dad26ba7c1f3c1219c71bc7c58f823ea560ccfff915f9c5e8c04c9349b2be968b9a2ade938f8cec5e90f535fb5b14db6287",
+      "expectedVerification": "5662319c6843790fc00adf54f0fcf63656ce6d397cdfa6b8074d5e7f193e0c8d"
+    }
+  ],
+  "responseDecrypt": {
+    "rawBody": "ba923e5edfeb31329af69838f26317380d02f7a09b0466b6e91cd567b9073489c15912eaddd57a8b803e99877b5c63a9",
+    "sendDate": "1735400009999",
+    "originalContentType": "application/json",
+    "expectedPlain": "{\"code\":0,\"message\":\"ok\",\"data\":{\"soc\":758}}"
+  }
+}

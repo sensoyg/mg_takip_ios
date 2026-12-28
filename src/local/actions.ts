@@ -70,6 +70,8 @@ import {
   setVirtualChargeLimit,
   unsupportedAutomationActions,
 } from './repo';
+import { hapticError, hapticSuccess } from './haptics';
+import { notifyAutomationRan, notifyCommandFailed } from './notifications';
 
 const ACTION_TYPES = new Set<AutomationActionType>([
   'charge_start',
@@ -531,6 +533,8 @@ export async function runLocalQueue(now = Date.now()): Promise<void> {
             `${COMMAND_LABELS[command] ?? command}: ${message}`,
             next.vin,
           );
+          hapticError();
+          notifyCommandFailed(COMMAND_LABELS[command] ?? command, message);
           continue;
         }
         const message = describeError(error);
@@ -545,6 +549,8 @@ export async function runLocalQueue(now = Date.now()): Promise<void> {
         }
         updateJob(next.id, { status: 'failed', message, finishedAt: Date.now() });
         appendEvent('command_error', `${COMMAND_LABELS[command] ?? command}: ${message}`, next.vin);
+        hapticError();
+        notifyCommandFailed(COMMAND_LABELS[command] ?? command, message);
         if (!(error instanceof SaicAuthError)) scheduleLocalRefresh(next.vin);
       }
       // Keep a short spacing between queued commands, like the server worker.
@@ -591,6 +597,7 @@ export async function runLocalCommandVerifications(now = Date.now()): Promise<vo
           finishedAt: checkedAt,
           verifyDeadline: null,
         });
+        hapticSuccess();
         continue;
       }
       const latest = latestSampleFor(current.vin);
@@ -604,6 +611,7 @@ export async function runLocalCommandVerifications(now = Date.now()): Promise<vo
           verifyDeadline: null,
         });
         appendEvent('command', `${COMMAND_LABELS[command] ?? command}: ${message}`, current.vin);
+        hapticSuccess();
         continue;
       }
       const deadline = current.verifyDeadline ?? checkedAt + VERIFY_TIMEOUT_MS;
@@ -617,6 +625,8 @@ export async function runLocalCommandVerifications(now = Date.now()): Promise<vo
           verifyDeadline: null,
         });
         appendEvent('command', `${COMMAND_LABELS[command] ?? command}: ${message}`, current.vin);
+        hapticError();
+        notifyCommandFailed(COMMAND_LABELS[command] ?? command, message);
         continue;
       }
       updateJob(current.id, {
@@ -674,11 +684,9 @@ export function runLocalAutomations(now = new Date()): void {
       enqueueLocalCommand(rule.vin, action.type, payloadFor(action, range), 900);
     }
     changed = true;
-    appendEvent(
-      'automation',
-      `${rule.name ?? 'Otomasyon'}: ${actions.map((action) => ACTION_LABELS[action.type]).join(', ')} çalıştırıldı.`,
-      rule.vin,
-    );
+    const summary = `${actions.map((action) => ACTION_LABELS[action.type]).join(', ')} çalıştırıldı.`;
+    appendEvent('automation', `${rule.name ?? 'Otomasyon'}: ${summary}`, rule.vin);
+    notifyAutomationRan(rule.name ?? 'Otomasyon', summary);
     return { ...rule, lastFiredKey: fireKey };
   });
   if (changed) saveAutomations(rules);

@@ -47,12 +47,12 @@ export function MembershipScreen({
           >
             <BackIcon />
           </Link>
-          <div className="tv-title tv-title-center">Üyelik ve ödeme</div>
+          <div className="tv-title tv-title-center">Üyelik ve hesap</div>
           <span className="tv-head-spacer" />
         </header>
 
         <div className="muted" style={{ fontSize: 12.5, marginBottom: 10 }}>
-          {email} · Google Play aboneliği
+          {email} · iOS uygulaması
         </div>
 
         <MembershipPanel token={token} userId={userId} membership={membership} frozen={frozen} />

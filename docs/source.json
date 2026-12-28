@@ -1,0 +1,34 @@
+{
+  "name": "MG Takip",
+  "subtitle": "Bağımsız MG iSmart araç takip uygulaması (iOS)",
+  "description": "MG iSmart hesabınızdaki aracınızın batarya, şarj, menzil ve durum verilerini gösteren bağımsız iOS uygulaması. SideStore ve AltStore ile kurulabilir.",
+  "identifier": "com.mgtakip.source",
+  "sourceURL": "https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/source.json",
+  "website": "https://github.com/sensoyg/mg_takip_ios",
+  "tintColor": "#35d399",
+  "apps": [
+    {
+      "name": "MG Takip",
+      "bundleIdentifier": "com.mgtakip.app",
+      "developerName": "sensoyg",
+      "subtitle": "Batarya, şarj, klima ve uzaktan kontrol",
+      "localizedDescription": "MG Takip, MG iSmart hesabınızdaki aracınızın şarj, sürüş, klima ve durum verilerini telefonunuzda gösterir. Telefon-yerel ve sunucu bağlantılı modları, ana ekran/kilit ekranı widget'larını, Canlı Etkinlik (Dynamic Island), Denetim Merkezi ve Siri kestirmelerini destekler.",
+      "iconURL": "https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/shared/public/icon-512.png",
+      "tintColor": "#35d399",
+      "category": "utilities",
+      "screenshotURLs": [
+        "https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/screenshot-home.png",
+        "https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/screenshot-charge.png",
+        "https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/screenshot-widget.png"
+      ],
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": []
+}

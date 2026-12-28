@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { CommandButton } from '@/components/CommandButton';
 import { IntervalSelect } from '@/components/IntervalSelect';
 import { BackgroundStatus } from './BackgroundStatus';
+import { NotificationPrefsCard } from './NotificationPrefsCard';
 import { fileToVehicleImageDataUrl } from './local/vehicle-image';
 import { accountStatusSummary } from '@/lib/account-status';
 import type { MobileActionResult, MobileSettingsData } from '@/lib/mobile-types';
@@ -305,7 +306,6 @@ export function MobileSettings({
       ? `${data.vehicles.length} araç · Basınç: ${data.pressureUnit}`
       : `Basınç birimi: ${data.pressureUnit}`;
   const integrationSummary = `ABRP ${data.abrpEnabled ? 'açık' : 'kapalı'} · Sesli komut ${data.voiceToken ? 'açık' : 'kapalı'}`;
-  const canPinWidget = Boolean(window.Capacitor?.Plugins?.MgtWidget?.requestPin);
 
   return (
     <div className="tv">
@@ -652,6 +652,8 @@ export function MobileSettings({
             </section>
 
             <BackgroundStatus />
+
+            <NotificationPrefsCard />
 
             <div className="section-title">Veri çekme sıklığı</div>
             <section className="card">
@@ -1140,44 +1142,19 @@ export function MobileSettings({
             </section>
             </fieldset>
 
-            {canPinWidget ? (
-              <>
-                <div className="section-title">Ana ekran widget’ı</div>
-                <section className="card">
-                  <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                    Araç durumu ve kilit, klima, şarj gibi hızlı kontroller için Tesla tarzı
-                    widget. Birden fazla aracınız varsa widget, uygulamada seçtiğiniz aracı
-                    gösterir; diğer araca geçmek için uygulamada aracı seçmeniz yeterlidir.
-                  </div>
-                  <div className="row" style={{ marginTop: 12 }}>
-                    <button
-                      type="button"
-                      className="btn small"
-                      onClick={async () => {
-                        setMessage(null);
-                        try {
-                          await window.Capacitor?.Plugins?.MgtWidget?.requestPin?.();
-                          setMessage({
-                            tone: 'info',
-                            text: 'Ana ekran widget’ı ekleme isteği gönderildi.',
-                          });
-                        } catch (error) {
-                          setMessage({
-                            tone: 'error',
-                            text:
-                              error instanceof Error
-                                ? error.message
-                                : 'Widget eklenemedi. Ana ekranınıza uzun basıp widget menüsünden ekleyebilirsiniz.',
-                          });
-                        }
-                      }}
-                    >
-                      Ana ekrana widget ekle
-                    </button>
-                  </div>
-                </section>
-              </>
-            ) : null}
+            <div className="section-title">Widget, Kilit Ekranı, Denetim Merkezi &amp; Siri</div>
+            <section className="card">
+              <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+                <b>Ana Ekran Widget’ı:</b> Ana ekrana uzun basıp sol üstteki <b>+</b> düğmesinden{' '}
+                <b>MG Takip</b>’i seçin (Küçük, Orta ve Büyük boyut).<br />
+                <b>Kilit Ekranı:</b> Kilit ekranına uzun basıp <b>Özelleştir</b> üzerinden batarya
+                halkası, menzil ve satır içi widget ekleyin.<br />
+                <b>Denetim Merkezi (iOS 18+):</b> Denetim Merkezini açıp <b>+ Kontrol Ekle</b>{' '}
+                bölümünden Kilit, Klima ve Şarj düğmelerini ekleyin.<br />
+                <b>Siri / Kestirmeler:</b> “Hey Siri, MG Takip şarjım ne kadar” veya Kestirmeler
+                uygulamasından araç komutlarını kullanabilirsiniz.
+              </div>
+            </section>
           </>
         ) : null}
         {page === 'feedback' ? (

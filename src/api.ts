@@ -13,7 +13,7 @@ export class ApiError extends Error {
   }
 }
 
-/** Every server call uses the native CapacitorHttp bridge (the app origin is mgtakip.online). */
+/** Every server call uses the native CapacitorHttp bridge (URLSession on iOS). */
 export async function requestJson<T>(
   path: string,
   options: { method?: string; headers?: Record<string, string>; body?: unknown } = {},
@@ -50,94 +50,14 @@ export async function requestJson<T>(
   return { ok, status: response.status, data: data as T };
 }
 
-interface IntegrityInfo {
-  ok?: boolean;
-  required?: boolean;
-  valid?: boolean;
-  nonce?: string;
-  cloudProjectNumber?: string;
-  error?: string;
-  message?: string;
-}
-
-let integrityInFlight: Promise<boolean> | null = null;
-
-async function requestPlayIntegrity(token: string): Promise<boolean> {
-  const plugin = (
-    window as unknown as {
-      Capacitor?: {
-        Plugins?: {
-          MgtIntegrity?: {
-            requestToken?: (options: {
-              nonce: string;
-              cloudProjectNumber: string;
-            }) => Promise<{ token?: string }>;
-          };
-        };
-      };
-    }
-  ).Capacitor?.Plugins?.MgtIntegrity;
-  if (!plugin?.requestToken) return false;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const info = await requestJson<IntegrityInfo>('/api/mobile/integrity', {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    if (!info.ok || !info.data.ok) return false;
-    if (!info.data.required || info.data.valid) return true;
-    if (!info.data.nonce || !info.data.cloudProjectNumber) return false;
-    let result: { token?: string };
-    try {
-      result = await plugin.requestToken({
-        nonce: info.data.nonce,
-        cloudProjectNumber: info.data.cloudProjectNumber,
-      });
-    } catch {
-      return false;
-    }
-    if (!result?.token) return false;
-    const verified = await requestJson<IntegrityInfo>('/api/mobile/integrity', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}` },
-      body: { token: result.token },
-    });
-    if (verified.ok && verified.data.ok) return true;
-    if (verified.status === 400 && verified.data.error === 'nonce_expired') continue;
-    return false;
-  }
-  return false;
-}
-
-export function ensurePlayIntegrity(token: string): Promise<boolean> {
-  if (!token) return Promise.resolve(false);
-  if (!integrityInFlight) {
-    integrityInFlight = requestPlayIntegrity(token).finally(() => {
-      integrityInFlight = null;
-    });
-  }
-  return integrityInFlight;
-}
-
-/**
- * Authenticated mobile request. If the server asks for Play Integrity, the
- * native plugin obtains a fresh token and the request is retried once.
- */
+/** Authenticated mobile request. */
 export async function requestAuthorized<T>(
   path: string,
   options: { method?: string; headers?: Record<string, string>; body?: unknown },
   token: string,
 ): Promise<{ ok: boolean; status: number; data: T }> {
   const headers = { ...(options.headers ?? {}), authorization: `Bearer ${token}` };
-  let response = await requestJson<T>(path, { ...options, headers });
-  if (
-    response.status === 403 &&
-    (response.data as { error?: string } | null)?.error === 'integrity_required'
-  ) {
-    const verified = await ensurePlayIntegrity(token);
-    if (verified) {
-      response = await requestJson<T>(path, { ...options, headers });
-    }
-  }
-  return response;
+  return requestJson<T>(path, { ...options, headers });
 }
 
 export async function loginApi(
@@ -160,7 +80,7 @@ export async function loginApi(
     error?: string;
   }>('/api/mobile/login', {
     method: 'POST',
-    body: { email, password, name: 'MG Takip Android' },
+    body: { email, password, name: 'MG Takip iOS' },
   });
   const data = response.data;
   if (!response.ok || !data.ok || !data.token) {
@@ -208,7 +128,7 @@ export async function registerApi(
     message?: string;
   }>('/api/mobile/register', {
     method: 'POST',
-    body: { email, password, confirm, name: 'MG Takip Android' },
+    body: { email, password, confirm, name: 'MG Takip iOS' },
   });
   const data = response.data;
   if (!response.ok || !data.ok) {
@@ -266,23 +186,4 @@ export async function callAction(
     throw new ApiError(data.message || data.error || 'İşlem yapılamadı.', response.status);
   }
   return { ...data, ok: true };
-}
-
-export async function verifyPlayPurchase(
-  token: string,
-  payload: { productId: string; purchaseToken?: string; orderId?: string | null },
-): Promise<{ ok: boolean; status: number; message?: string }> {
-  const response = await requestAuthorized<{ ok?: boolean; message?: string }>(
-    '/api/billing/play',
-    {
-      method: 'POST',
-      body: payload,
-    },
-    token,
-  );
-  return {
-    ok: response.ok && Boolean(response.data.ok),
-    status: response.status,
-    message: response.data.message,
-  };
 }

@@ -1,0 +1,129 @@
+name: Build MG Takip iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Opsiyonel özel MG Takip sunucu adresi (VITE_MGT_SERVER)"
+        required: false
+        default: ""
+        type: string
+      skip_obfuscate:
+        description: "JS obfuscation adımını atla (hızlı test)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    env:
+      VITE_MGT_SERVER: ${{ github.event.inputs.server_url || '' }}
+      MGT_SKIP_OBFUSCATE: ${{ github.event.inputs.skip_obfuscate == 'true' && '1' || '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build web bundle
+        run: npm run build:web
+
+      - name: Copy web bundle into iOS app
+        run: |
+          npx cap copy ios
+          test -f ios/App/App/public/index.html
+          test -f ios/App/App/capacitor.config.json
+
+      - name: Verify Swift SAIC crypto parity
+        run: |
+          swiftc ios/App/SharedCore/MgtSaicCrypto.swift ios/Scripts/verify_saic_crypto.swift -o /tmp/verify_saic_crypto
+          /tmp/verify_saic_crypto tests/saic-crypto-vectors.json
+
+      - name: Install XcodeGen & generate Xcode project
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate --spec ios/App/project.yml
+
+      - name: Build unsigned Release iOS app
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package & verify unsigned IPA
+        run: |
+          rm -rf /tmp/ipa-stage MG-Takip-iOS.ipa
+          mkdir -p /tmp/ipa-stage/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/App.app /tmp/ipa-stage/Payload/App.app
+          ditto -c -k --sequesterRsrc --keepParent /tmp/ipa-stage/Payload MG-Takip-iOS.ipa
+          ls -lh MG-Takip-iOS.ipa
+          CONTENTS="$(unzip -l MG-Takip-iOS.ipa)"
+          echo "$CONTENTS" | grep -F "Payload/App.app/App" >/dev/null
+          echo "$CONTENTS" | grep -F "Payload/App.app/public/index.html" >/dev/null
+          echo "$CONTENTS" | grep -F "Payload/App.app/capacitor.config.json" >/dev/null
+          echo "$CONTENTS" | grep -F "Payload/App.app/PlugIns/MgtWidgetExtension.appex/MgtWidgetExtension" >/dev/null
+          echo "All required IPA entries verified."
+
+      - name: Upload MG-Takip-iOS.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MG-Takip-iOS
+          path: MG-Takip-iOS.ipa
+          if-no-files-found: error
+
+      - name: Publish GitHub Release & update AltStore source
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/MG-Takip-iOS.ipa"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" MG-Takip-iOS.ipa --clobber
+          else
+            gh release create "$TAG" MG-Takip-iOS.ipa --title "MG Takip iOS ${TAG}" --generate-notes
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          node tools/update-altstore-source.mjs \
+            --version "$VERSION" \
+            --ipa MG-Takip-iOS.ipa \
+            --url "$DOWNLOAD_URL" \
+            --notes "MG Takip iOS ${TAG} sürümü (WidgetKit, Live Activity, Control Center, Siri)."
+          git add docs/source.json
+          git diff --cached --quiet || (git commit -m "chore: update AltStore source.json for ${TAG}" && git push origin main)

@@ -1,11 +1,13 @@
 import type { Automation, QuickAction } from '@/lib/mobile-types';
-import { DEFAULT_SETTINGS, type PollSettings, type Sample, type VehicleRow } from '../core/types';
+import { DEFAULT_SETTINGS, vehicleTitle, type PollSettings, type Sample, type VehicleRow } from '../core/types';
 import type { AdminSyncData, BillingMember } from './admin-types';
 import { requestAuthorized } from '../api';
+import { notifySampleTransition } from './notifications';
 import {
   ensureNextJobIdAtLeast,
   getLocalSecret,
   getLocalState,
+  latestSampleFor,
   notifyLocalStore,
   saveAutomations,
   saveJobs,
@@ -117,7 +119,20 @@ async function executeServerSync(): Promise<{ ok: boolean; error?: string }> {
       }
     }
     if (data.samples && data.samples.length > 0) {
+      const prevByVin = new Map<string, Sample | null>();
+      const latestIncoming = new Map<string, Sample>();
+      for (const sample of data.samples) {
+        if (!prevByVin.has(sample.vin)) prevByVin.set(sample.vin, latestSampleFor(sample.vin));
+        const curr = latestIncoming.get(sample.vin);
+        if (!curr || sample.ts >= curr.ts) latestIncoming.set(sample.vin, sample);
+      }
       upsertSamplesBulk(data.samples, false);
+      const vehicles = getLocalState().vehicles;
+      for (const [vin, nextSample] of latestIncoming.entries()) {
+        const vehicle = vehicles.find((item) => item.vin === vin);
+        const title = vehicle ? vehicleTitle(vehicle) : 'MG Takip';
+        notifySampleTransition(vin, title, prevByVin.get(vin) ?? null, nextSample, nextSample.targetSoc ?? null);
+      }
     }
     if (data.commandJobs) {
       const jobs: LocalCommandJob[] = data.commandJobs.map((job) => ({

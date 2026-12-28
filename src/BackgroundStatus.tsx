@@ -3,15 +3,37 @@ import { useEffect, useState } from 'react';
 interface BackgroundStatusValue {
   notificationsGranted?: boolean;
   notificationsPermission?: string;
-  ignoringBatteryOptimizations?: boolean;
+  backgroundRefreshStatus?: 'available' | 'denied' | 'restricted' | string;
+  lastBackgroundRefreshAt?: number | null;
+  liveActivitiesEnabled?: boolean;
   serviceRunning?: boolean;
-  sdkInt?: number;
+}
+
+function refreshStatusLabel(status?: string): { text: string; tone: 'ok' | 'warn' | '' } {
+  if (!status) return { text: 'OKUNUYOR', tone: '' };
+  if (status === 'available') return { text: 'ETKİN', tone: 'ok' };
+  if (status === 'restricted') return { text: 'KISITLI', tone: 'warn' };
+  return { text: 'KAPALI', tone: 'warn' };
+}
+
+function formatStamp(ts?: number | null): string {
+  if (!ts || !Number.isFinite(ts)) return 'Henüz yok';
+  try {
+    return new Date(ts).toLocaleString('tr-TR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return 'Henüz yok';
+  }
 }
 
 export function BackgroundStatus() {
   const plugin = window.Capacitor?.Plugins?.MgtBackground;
   const [status, setStatus] = useState<BackgroundStatusValue | null>(null);
-  const [busy, setBusy] = useState<'notifications' | 'battery' | null>(null);
+  const [busy, setBusy] = useState<'notifications' | 'refresh' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
@@ -34,7 +56,7 @@ export function BackgroundStatus() {
     window.addEventListener('focus', onVisible);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
-    }, 1500);
+    }, 3000);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
@@ -59,32 +81,21 @@ export function BackgroundStatus() {
     }
   };
 
-  const askBatteryExemption = async () => {
-    setBusy('battery');
+  const openAppSettings = async () => {
     setError(null);
     try {
-      const next = await plugin.requestBatteryExemption?.();
-      if (next) setStatus(next);
-      window.setTimeout(() => void refresh(), 1200);
+      if (plugin.openAppSettings) await plugin.openAppSettings();
+      else await plugin.openNotificationSettings?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Pil optimizasyonu ayarı açılamadı.');
-    } finally {
-      setBusy(null);
+      setError(err instanceof Error ? err.message : 'iOS ayarları açılamadı.');
     }
   };
 
-  const openNotificationSettings = async () => {
-    setError(null);
-    try {
-      await plugin.openNotificationSettings?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bildirim ayarları açılamadı.');
-    }
-  };
+  const bgLabel = refreshStatusLabel(status?.backgroundRefreshStatus);
 
   return (
     <>
-      <div className="section-title">Arka plan çalışması</div>
+      <div className="section-title">Arka plan çalışması (iOS)</div>
       <section className="card">
         <div className="kv">
           <span>Bildirim izni</span>
@@ -93,29 +104,28 @@ export function BackgroundStatus() {
           </span>
         </div>
         <div className="kv">
-          <span>Pil optimizasyonu</span>
-          <span
-            className={`badge ${status?.ignoringBatteryOptimizations ? 'ok' : 'warn'}`}
-          >
-            {!status
-              ? 'OKUNUYOR'
-              : status.ignoringBatteryOptimizations
-                ? 'SINIRSIZ'
-                : 'KISITLI'}
+          <span>Arka Planda Uygulama Yenileme</span>
+          <span className={`badge ${bgLabel.tone}`}>{bgLabel.text}</span>
+        </div>
+        <div className="kv">
+          <span>Canlı Etkinlik (Dynamic Island)</span>
+          <span className={`badge ${status?.liveActivitiesEnabled ? 'ok' : 'warn'}`}>
+            {!status ? 'OKUNUYOR' : status.liveActivitiesEnabled ? 'AÇIK' : 'KAPALI'}
           </span>
         </div>
         <div className="kv">
-          <span>Arka plan servisi</span>
-          <span className={`badge ${status?.serviceRunning ? 'ok' : ''}`}>
-            {!status ? 'OKUNUYOR' : status.serviceRunning ? 'ÇALIŞIYOR' : 'KAPALI'}
+          <span>Son arka plan yenileme</span>
+          <span className="muted" style={{ fontSize: 12.5 }}>
+            {formatStamp(status?.lastBackgroundRefreshAt)}
           </span>
         </div>
         <p
           className="muted"
           style={{ margin: '10px 0 0', fontSize: 12.5, lineHeight: 1.5 }}
         >
-          Arka plan güncellemeleri için bildirim izni ve pil optimizasyonu istisnası gerekir.
-          Pil optimizasyonu kısıtlıysa sistem uygulamayı uyutup güncellemeleri durdurabilir.
+          iOS, yerel modda arka plan güncellemelerini <b>BGAppRefreshTask</b> ile pil ve kullanım
+          alışkanlığına göre planlar (en az ~15 dk). Widget butonları, Denetim Merkezi ve Siri
+          komutları uygulamayı açmadan doğrudan çalışır.
         </p>
         {error ? (
           <div className="alert error" style={{ marginTop: 10 }}>
@@ -124,35 +134,23 @@ export function BackgroundStatus() {
         ) : null}
         <div className="row" style={{ marginTop: 12, gap: 8, flexWrap: 'wrap' }}>
           {!status?.notificationsGranted ? (
-            <>
-              <button
-                type="button"
-                className="btn secondary small"
-                disabled={busy !== null}
-                onClick={() => void askNotifications()}
-              >
-                {busy === 'notifications' ? 'İsteniyor…' : 'Bildirim iznini iste'}
-              </button>
-              <button
-                type="button"
-                className="btn ghost small"
-                disabled={busy !== null}
-                onClick={() => void openNotificationSettings()}
-              >
-                Bildirim ayarları
-              </button>
-            </>
-          ) : null}
-          {status && !status.ignoringBatteryOptimizations ? (
             <button
               type="button"
               className="btn secondary small"
               disabled={busy !== null}
-              onClick={() => void askBatteryExemption()}
+              onClick={() => void askNotifications()}
             >
-              {busy === 'battery' ? 'Açılıyor…' : 'Pil optimizasyonundan çıkar'}
+              {busy === 'notifications' ? 'İsteniyor…' : 'Bildirim iznini iste'}
             </button>
           ) : null}
+          <button
+            type="button"
+            className="btn ghost small"
+            disabled={busy !== null}
+            onClick={() => void openAppSettings()}
+          >
+            iOS Ayarlarını Aç
+          </button>
         </div>
       </section>
     </>

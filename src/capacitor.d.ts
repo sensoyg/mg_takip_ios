@@ -1,20 +1,3 @@
-interface NativeBillingPlugin {
-  getProducts?: (options: {
-    productIds: string[];
-  }) => Promise<{
-    products?: Array<{ productId?: string; title?: string; description?: string; price?: string }>;
-  }>;
-  purchase?: (options: {
-    productId: string;
-    obfuscatedAccountId?: string;
-  }) => Promise<{
-    cancelled?: boolean;
-    productId?: string;
-    purchaseToken?: string;
-    orderId?: string | null;
-  }>;
-}
-
 interface NativeExternalPlugin {
   openUrl?: (options: { url: string }) => Promise<void>;
 }
@@ -37,41 +20,76 @@ interface NativeSecureStorePlugin {
   clear?: () => Promise<void>;
 }
 
+interface NativeBackgroundStatus {
+  notificationsGranted?: boolean;
+  notificationsPermission?: string;
+  backgroundRefreshStatus?: 'available' | 'denied' | 'restricted' | string;
+  lastBackgroundRefreshAt?: number | null;
+  liveActivitiesEnabled?: boolean;
+  serviceRunning?: boolean;
+}
+
 interface NativeBackgroundPlugin {
   start?: (options: { intervalMs: number }) => Promise<void>;
   stop?: () => Promise<void>;
-  status?: () => Promise<{
-    notificationsGranted?: boolean;
-    notificationsPermission?: string;
-    ignoringBatteryOptimizations?: boolean;
-    serviceRunning?: boolean;
-    sdkInt?: number;
-  }>;
-  requestNotifications?: () => Promise<{
-    notificationsGranted?: boolean;
-    notificationsPermission?: string;
-    ignoringBatteryOptimizations?: boolean;
-    serviceRunning?: boolean;
-    sdkInt?: number;
-  }>;
-  requestBatteryExemption?: () => Promise<{
-    notificationsGranted?: boolean;
-    notificationsPermission?: string;
-    ignoringBatteryOptimizations?: boolean;
-    serviceRunning?: boolean;
-    sdkInt?: number;
-  }>;
+  status?: () => Promise<NativeBackgroundStatus>;
+  requestNotifications?: () => Promise<NativeBackgroundStatus>;
+  openAppSettings?: () => Promise<void>;
   openNotificationSettings?: () => Promise<void>;
+  triggerRefreshNow?: () => Promise<{ ok?: boolean; summary?: string }>;
+}
+
+interface NativeSyncUpdateItem {
+  id: string;
+  ts: number;
+  kind: 'token' | 'telemetry' | 'command';
+  vin?: string;
+  token?: string;
+  tokenExpiresAt?: number;
+  soc?: number | null;
+  rangeKm?: number | null;
+  locked?: number | null;
+  climateOn?: number | null;
+  charging?: boolean | null;
+  gunConnected?: boolean | null;
+  chargingPowerKw?: number | null;
+  chargeRemainingMin?: number | null;
+  targetSoc?: number | null;
+  command?: string;
+  ok?: boolean;
+  message?: string;
 }
 
 interface NativeWidgetPlugin {
   update?: (options: { snapshot: string }) => Promise<void>;
-  requestPin?: () => Promise<void>;
+  setVehicleImage?: (options: { vin: string; dataUrl: string }) => Promise<void>;
   clearSending?: () => Promise<void>;
+  syncSession?: (options: { payload: string }) => Promise<void>;
+  clearSession?: () => Promise<void>;
+  drainNativeUpdates?: () => Promise<{ updates?: NativeSyncUpdateItem[] }>;
+  syncLiveActivity?: (options: { snapshot: string }) => Promise<void>;
 }
 
 interface NativeVoicePlugin {
   speak?: (options: { text: string }) => Promise<void>;
+}
+
+interface NativeHapticsPlugin {
+  impact?: (options: { style?: 'light' | 'medium' | 'heavy' }) => Promise<void>;
+  notification?: (options: { type?: 'success' | 'warning' | 'error' }) => Promise<void>;
+  selection?: () => Promise<void>;
+}
+
+interface NativeNotificationsPlugin {
+  status?: () => Promise<{ granted?: boolean; permission?: string }>;
+  requestPermission?: () => Promise<{ granted?: boolean; permission?: string }>;
+  scheduleLocal?: (options: {
+    id?: string;
+    title: string;
+    body: string;
+    category?: string;
+  }) => Promise<void>;
+  cancelAll?: () => Promise<void>;
 }
 
 interface Window {
@@ -79,13 +97,14 @@ interface Window {
     isNativePlatform?: () => boolean;
     isNative?: boolean;
     Plugins?: {
-      MgtBilling?: NativeBillingPlugin;
       MgtExternal?: NativeExternalPlugin;
       MgtLocalDb?: NativeLocalDbPlugin;
       MgtSecureStore?: NativeSecureStorePlugin;
       MgtBackground?: NativeBackgroundPlugin;
       MgtWidget?: NativeWidgetPlugin;
       MgtVoice?: NativeVoicePlugin;
+      MgtHaptics?: NativeHapticsPlugin;
+      MgtNotifications?: NativeNotificationsPlugin;
     };
   };
   mgtBackgroundTick?: () => void;
@@ -94,4 +113,5 @@ interface Window {
   mgtVoiceLastResult?: string;
   __mgtPendingVoice?: string;
   mgtHandleBack?: () => boolean;
+  mgtOpenRoute?: (path: string) => void;
 }

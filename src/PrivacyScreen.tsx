@@ -54,7 +54,7 @@ export function PrivacyScreen() {
 
         <div style={sectionStyle}>
           <p>
-            Bu Gizlilik Politikası, <b>MG Takip</b> web paneli ve Android uygulamasında
+            Bu Gizlilik Politikası, <b>MG Takip</b> web paneli ve iOS uygulamasında
             (birlikte “Hizmet”) kişisel ve araç verilerinin nasıl işlendiğini açıklar. Hizmeti
             kullanarak bu politikada anlatılan veri işleme faaliyetlerini okuduğunuzu kabul
             etmiş olursunuz.
@@ -98,10 +98,9 @@ export function PrivacyScreen() {
                 gibi araç komutları, bunların durumları, otomasyon kuralları ve kısayollar.
               </li>
               <li>
-                <b>Google Play satın alma bilgileri:</b> paket/ürün, sipariş numarası,
-                satın alma token'ının tek yönlü özeti, paket bitiş tarihi ve hesap e-postanız.
-                Ödeme kartı/banka bilgileriniz MG Takip’e ulaşmaz; ödeme işlemleri Google Play
-                tarafından yürütülür.
+                <b>Üyelik bilgileri:</b> sunucu bağlantılı modda üyelik durumu ve bitiş tarihi
+                bilgileri. iOS uygulamasında uygulama içi satın alma yapılmaz; ödeme işlemleri web
+                paneli üzerinden yönetilir.
               </li>
               <li>
                 <b>Destek/geri bildirim içerikleri:</b> gönderdiğiniz mesaj ve eklediğiniz
@@ -147,13 +146,12 @@ export function PrivacyScreen() {
             <ul>
               <li>Bağladığınız iSmart/SAIC servisleri (araç verileri, oturum, komut iletimi);</li>
               <li>Etkinleştirdiğiniz ABRP (Iternio) canlı telemetri entegrasyonu (yalnızca siz açarsanız; canlı konum ve araç verileri);</li>
-              <li>Google Play ve Google Play Developer API (paket satın alma ve doğrulama);</li>
               <li>sunucu/barındırma ve yedekleme altyapısı sağlayıcıları;</li>
               <li>yönetici bildirimleri için Telegram (yalnızca e-posta, olay/ödeme özeti gibi bildirim içeriği);</li>
               <li>kanunen yetkili kamu kurumlarının açık talepleri.</li>
             </ul>
             <p>
-              Yurt dışında sunucu/Google/Telegram altyapısı kullanılması hâlinde aktarım, ilgili
+              Yurt dışında sunucu/Telegram altyapısı kullanılması hâlinde aktarım, ilgili
               mevzuatın öngördüğü güvencelerle yapılır.
             </p>
 
@@ -166,7 +164,7 @@ export function PrivacyScreen() {
               deneme hakkının kötüye kullanılmasını önlemek için VIN’e bağlı deneme süresi kaydı
               sınırlı olarak korunabilir. Hesabınızın tamamen silinmesini istediğinizde yönetici
               veya iletişim kanalı üzerinden talepte bulunabilirsiniz; hesap ve bağlı veriler
-              silinir. Ayrıca giriş yaptığınız web panelinde veya Android uygulamasının Ayarlar
+              silinir. Ayrıca giriş yaptığınız web panelinde veya iOS uygulamasının Ayarlar
               bölümünden <b>Hesabımı sil</b> ekranını açarak hesabınızı ve bağlı tüm verilerinizi
               kendiniz de kalıcı olarak silebilirsiniz.
             </p>

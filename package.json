@@ -1,19 +1,19 @@
 {
-  "name": "mgtakip-mobile",
+  "name": "mgtakip-ios",
   "version": "1.0.1",
   "private": true,
-  "description": "MG Takip Android kabuğu (Capacitor + Google Play Billing)",
+  "description": "MG Takip iOS uygulaması (Capacitor + Swift + WidgetKit)",
   "scripts": {
     "dev:web": "vite",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "build:web": "vite build",
-    "cap:sync": "vite build && cap sync android",
-    "cap:open": "cap open android",
-    "android:debug": "cd android && gradlew.bat assembleDebug"
+    "cap:sync": "vite build && cap copy ios",
+    "icons": "python3 tools/make-icons.py"
   },
   "dependencies": {
-    "@capacitor/android": "^9.2.0",
     "@capacitor/core": "^9.2.0",
+    "@capacitor/ios": "^9.2.0",
     "crypto-js": "^4.2.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -26,6 +26,7 @@
     "@vitejs/plugin-react": "latest",
     "javascript-obfuscator": "^5.12.1",
     "typescript": "^5.9.0",
-    "vite": "latest"
+    "vite": "latest",
+    "vitest": "^3.2.4"
   }
 }

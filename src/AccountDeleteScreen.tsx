@@ -78,20 +78,14 @@ export function AccountDeleteScreen({
             <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
               Silinecekler: hesap bilgileri, iSmart bağlantısı, araçlar, ölçümler, şarj ve sürüş
               geçmişi, konum kayıtları, otomasyonlar, bekleyen komutlar, cihaz token'ları,
-              oturumlar ve Google Play satın alma kayıtları. Bu telefondaki yerel veriler de
+              oturumlar ve üyelik kayıtları. Bu telefondaki yerel veriler (SQLite ve Keychain) de
               temizlenir.
             </div>
             <div className="alert alert-strong">
-              <div className="alert-strong-title">Google Play satın alımınız varsa</div>
-              Hesabı silmek Google Play satın alımını otomatik iade etmez. İade talepleri için
-              Google Play → Ödemeler ve abonelikler → Bütçe ve geçmiş bölümünü kullanın.{' '}
-              <a
-                href="https://play.google.com/store/account/orderhistory"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Siparişlerimi aç
-              </a>
+              <div className="alert-strong-title">Üyelik ve veri notu</div>
+              Telefon-yerel modda sunucuda hesabınız veya araç telemetriniz tutulmaz; çıkış
+              yaptığınızda cihazdaki yerel veriler silinir. Sunucu bağlantılı hesaplar için bu
+              işlem kalıcıdır.
             </div>
             {error ? <div className="alert error">{error}</div> : null}
             <form className="form-stack" onSubmit={submit}>

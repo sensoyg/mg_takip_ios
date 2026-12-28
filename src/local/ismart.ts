@@ -19,6 +19,7 @@ import {
 } from './store';
 import { effectiveVehicleTrim, getPollState, getSettings, isDemoVin, savePollState } from './repo';
 import { assertSecondaryIsmartAccount, MainIsmartAccountError } from './ismart-account';
+import { notifySampleTransition } from './notifications';
 
 export interface IsmartConnectInput {
   username: string;
@@ -391,6 +392,13 @@ export async function pollLocalNow(): Promise<{ ok: boolean; error?: string; pol
             vehicle.vin,
           );
         }
+        notifySampleTransition(
+          vehicle.vin,
+          vehicleTitle(vehicle),
+          previous,
+          sample,
+          sample.targetSoc ?? null,
+        );
       } catch (error) {
         const message =
           error instanceof SaicAuthError

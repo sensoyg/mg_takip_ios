@@ -210,7 +210,7 @@ export class SaicClient {
   onToken: ((token: string, expiresInSeconds: number) => void) | null = null;
   /** Admin-only request log; set by `clientForAccount` for admin accounts. */
   onApiLog: ((entry: ApiLogEntry) => void) | null = null;
-  /** Server-side Telegram warning hook; Android leaves this unset. */
+  /** Server-side Telegram warning hook; mobile clients leave this unset. */
   onRateLimit: ((detail: string) => void) | null = null;
   /** Called once the first command request was accepted and result polling starts. */
   onEventIdWait: (() => void) | null = null;

@@ -1,4 +1,8 @@
-import { vehicleTitle } from '../core/types';
+import { SERVER_URL } from '../api';
+import { chargeKindFromCode } from '../core/charging';
+import { regionByKey, type RegionKey } from '../core/saic/regions';
+import { vehicleTitle, type Sample } from '../core/types';
+import { getNotificationPrefs } from './notifications';
 import {
   getSettings,
   getVehicleImage,
@@ -7,7 +11,18 @@ import {
   visibleVehicles,
 } from './repo';
 import { syncServerNow } from './server-sync';
-import { getLocalState, latestSampleFor, metaGet, metaSet } from './store';
+import {
+  appendEvent,
+  getLocalSecret,
+  getLocalState,
+  insertLocalSample,
+  latestSampleFor,
+  metaGet,
+  metaSet,
+  notifyLocalStore,
+  saveProfile,
+  setLocalSecret,
+} from './store';
 
 export interface WidgetSnapshot {
   empty: boolean;
@@ -18,6 +33,7 @@ export interface WidgetSnapshot {
   hasCustomImage?: boolean;
   soc?: number | null;
   rangeKm?: number | null;
+  targetSoc?: number | null;
   locked?: number | null;
   climateOn?: number | null;
   charging?: boolean;
@@ -25,6 +41,8 @@ export interface WidgetSnapshot {
   driving?: boolean;
   chargingPowerKw?: number | null;
   chargeRemainingMin?: number | null;
+  isDc?: boolean;
+  etaLabel?: string | null;
   updatedAt?: number | null;
   demo?: boolean;
   profileMode?: string;
@@ -37,6 +55,16 @@ export interface WidgetSnapshot {
   chargeCommand?: string;
   chargeLabel?: string;
   chargeEnabled?: boolean;
+}
+
+function formatEta(minutes: number | null | undefined, nowMs = Date.now()): string | null {
+  if (minutes === null || minutes === undefined || !Number.isFinite(minutes) || minutes <= 0) {
+    return null;
+  }
+  const eta = new Date(nowMs + Math.round(minutes) * 60_000);
+  const hh = String(eta.getHours()).padStart(2, '0');
+  const mm = String(eta.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
 }
 
 export function buildWidgetSnapshot(preferredVin?: string | null): WidgetSnapshot {
@@ -74,6 +102,8 @@ export function buildWidgetSnapshot(preferredVin?: string | null): WidgetSnapsho
   const climateOn = sample?.climateOn ?? null;
   const charging = sample?.charging === 1;
   const driving = (sample?.speedKmh ?? 0) > 0.5 || sample?.engineOn === 1;
+  const isDc = sample ? chargeKindFromCode(sample.chargeCode) === 'DC' : false;
+  const chargeRemainingMin = sample?.chargeRemainingMin ?? null;
   const lockCommand = locked === 1 ? 'unlock' : 'lock';
   const climateCommand = climateOn === 1 ? 'climate_off' : 'climate_on';
   const chargeCommand = charging ? 'charge_stop' : 'charge_start';
@@ -87,13 +117,16 @@ export function buildWidgetSnapshot(preferredVin?: string | null): WidgetSnapsho
     hasCustomImage: Boolean(getVehicleImage(vehicle.vin)),
     soc: sample?.soc ?? null,
     rangeKm: sample?.rangeKm ?? null,
+    targetSoc: sample?.targetSoc ?? null,
     locked,
     climateOn,
     charging,
     gunConnected: sample?.gunConnected === 1,
     driving,
     chargingPowerKw: sample?.chargingPowerKw ?? null,
-    chargeRemainingMin: sample?.chargeRemainingMin ?? null,
+    chargeRemainingMin,
+    isDc,
+    etaLabel: charging ? formatEta(chargeRemainingMin) : null,
     updatedAt:
       sample?.ts ?? profile.ismart?.lastLoginAt ?? profile.serverSyncedAt ?? null,
     demo: isLocalDemo,
@@ -226,29 +259,167 @@ export function watchWidgetCommand(
   }, 1200);
 }
 
-interface MgtWidgetNative {
-  update?: (options: { snapshot: string }) => Promise<void>;
-  setVehicleImage?: (options: { vin: string; dataUrl: string }) => Promise<void>;
+function widgetNative(): NativeWidgetPlugin | undefined {
+  return window.Capacitor?.Plugins?.MgtWidget;
 }
 
-function widgetNative(): MgtWidgetNative | undefined {
-  return (window as unknown as { Capacitor?: { Plugins?: { MgtWidget?: MgtWidgetNative } } })
-    .Capacitor?.Plugins?.MgtWidget;
+export function syncLiveActivity(snapshot: WidgetSnapshot): void {
+  const plugin = widgetNative();
+  if (!plugin?.syncLiveActivity) return;
+  try {
+    void plugin.syncLiveActivity({ snapshot: JSON.stringify(snapshot) }).catch(() => undefined);
+  } catch {
+    // Live Activities are optional outside iOS.
+  }
+}
+
+export function syncBackgroundSession(preferredVin?: string | null): void {
+  const plugin = widgetNative();
+  if (!plugin?.syncSession) return;
+  const state = getLocalState();
+  const profile = state.profile;
+  const settings = getSettings();
+  const isLocalDemo = profile.mode === 'local' && settings.demo;
+  const vehicles = visibleVehicles();
+  const savedVin = preferredVin || selectedVehicleVin() || metaGet<string>('widget.vin', '');
+  const vehicle = vehicles.find((item) => item.vin === savedVin) ?? vehicles[0] ?? null;
+  const sample = vehicle ? latestSampleFor(vehicle.vin) : null;
+  const ismart = profile.ismart;
+  const region = ismart ? regionByKey((ismart.region as RegionKey) ?? 'TR') : null;
+
+  const payload = {
+    mode: profile.mode,
+    serverUrl: SERVER_URL,
+    vin: vehicle?.vin ?? '',
+    vehicleTitle: vehicle ? vehicleTitle(vehicle) : 'MG Takip',
+    colourHex: vehicle ? resolveVehicleColorHex(vehicle.vin, vehicle.colour) : '#9aa7b4',
+    allowWrite: settings.allowWrite,
+    allowSensitive: settings.allowSensitive,
+    demo: isLocalDemo,
+    targetSoc: sample?.targetSoc ?? null,
+    baseUri: region?.baseUri ?? '',
+    regionCode: region?.regionCode ?? 'tr',
+    tenantId: region?.tenantId ?? '459771',
+    username: ismart?.username ?? '',
+    usernameIsEmail: ismart?.usernameIsEmail ?? true,
+    phoneCountryCode: ismart?.phoneCountryCode ?? null,
+    ismartPassword: getLocalSecret('ismart_password'),
+    ismartToken: getLocalSecret('ismart_token'),
+    tokenExpiresAt: ismart?.tokenExpiresAt ?? null,
+    accountToken: getLocalSecret('account_token'),
+    notificationPrefs: getNotificationPrefs(),
+  };
+
+  try {
+    void plugin.syncSession({ payload: JSON.stringify(payload) }).catch(() => undefined);
+  } catch {
+    // Optional outside native iOS.
+  }
+}
+
+export function clearBackgroundSession(): void {
+  const plugin = widgetNative();
+  if (!plugin?.clearSession) return;
+  try {
+    void plugin.clearSession().catch(() => undefined);
+  } catch {
+    // ignore
+  }
+}
+
+/** Reconciles telemetry/tokens/commands produced by Swift while the app was closed. */
+export async function drainNativeUpdates(): Promise<void> {
+  const plugin = widgetNative();
+  if (!plugin?.drainNativeUpdates) return;
+  let updates: NativeSyncUpdateItem[] = [];
+  try {
+    const result = await plugin.drainNativeUpdates();
+    updates = Array.isArray(result?.updates) ? result.updates : [];
+  } catch {
+    return;
+  }
+  if (updates.length === 0) return;
+
+  let changed = false;
+  for (const item of updates) {
+    if (item.kind === 'token' && item.token) {
+      await setLocalSecret('ismart_token', item.token);
+      const current = getLocalState().profile.ismart;
+      if (current) {
+        saveProfile(
+          {
+            ismart: {
+              ...current,
+              tokenExpiresAt: item.tokenExpiresAt ?? Date.now() + 24 * 60 * 60 * 1000,
+              status: 'ok',
+              lastError: null,
+            },
+          },
+          false,
+        );
+      }
+      changed = true;
+      continue;
+    }
+
+    if (item.kind === 'command') {
+      appendEvent(
+        item.ok ? 'command' : 'command_error',
+        `Arka plan (${item.command ?? 'komut'}): ${item.message ?? (item.ok ? 'Tamamlandı.' : 'Başarısız.')}`,
+        item.vin ?? null,
+      );
+      changed = true;
+      continue;
+    }
+
+    if (item.kind === 'telemetry' && item.vin) {
+      const prev = latestSampleFor(item.vin);
+      if (prev && item.ts <= prev.ts) continue;
+      if (prev) {
+        const merged: Sample = {
+          ...prev,
+          ts: item.ts,
+          source: 'live',
+          soc: item.soc ?? prev.soc,
+          rangeKm: item.rangeKm ?? prev.rangeKm,
+          locked: item.locked ?? prev.locked,
+          climateOn: item.climateOn ?? prev.climateOn,
+          charging: item.charging === null || item.charging === undefined ? prev.charging : item.charging ? 1 : 0,
+          gunConnected:
+            item.gunConnected === null || item.gunConnected === undefined
+              ? prev.gunConnected
+              : item.gunConnected
+                ? 1
+                : 0,
+          chargingPowerKw: item.chargingPowerKw ?? prev.chargingPowerKw,
+          chargeRemainingMin: item.chargeRemainingMin ?? prev.chargeRemainingMin,
+          targetSoc: item.targetSoc ?? prev.targetSoc,
+        };
+        insertLocalSample(merged);
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) notifyLocalStore();
 }
 
 export function syncWidgetSnapshot(preferredVin?: string | null): void {
+  const snapshot = buildWidgetSnapshot(preferredVin);
   const plugin = widgetNative();
   if (!plugin?.update) return;
   try {
     void plugin
-      .update({ snapshot: JSON.stringify(buildWidgetSnapshot(preferredVin)) })
+      .update({ snapshot: JSON.stringify(snapshot) })
       .catch(() => undefined);
   } catch {
     // Widget is optional; web/dev builds have no native plugin.
   }
+  syncLiveActivity(snapshot);
+  syncBackgroundSession(preferredVin);
 }
 
-/** Copies one vehicle photo to the native widget file (or clears it). */
+/** Copies one vehicle photo to the native widget container (or clears it). */
 export async function syncWidgetVehicleImage(vin: string): Promise<void> {
   const plugin = widgetNative();
   if (!plugin?.setVehicleImage) return;

@@ -1,141 +1,87 @@
-# MG Takip Mobil Mimarisi (Android)
+# MG Takip iOS Mimarisi
 
-Bu belge Android uygulamasının mimarisini, alınan kararları ve uygulama sırasını tanımlar.
-Web ve iOS mevcut sunucu/PWA yapısında kalır; Android bu depoda ayrı ve yerel-öncelikli
-çalışır.
+Bu belge MG Takip iOS uygulamasının mimarisini, yerel eklentilerini, arka plan motorunu ve
+CI/CD derleme akışını açıklar.
 
-## Alınan kararlar
+## Genel yapı
 
-1. **Çift mod**
-   - **Telefon-yerel mod:** Kullanıcı iSmart hesabını doğrudan telefondan bağlar. Araç verileri,
-     ayarlar, planlar, otomasyonlar, komut kuyruğu ve grafikler yalnızca telefonda tutulur.
-     Sunucuya araç telemetrisi yazılmaz.
-   - **Sunucu bağlantılı mod:** Mevcut MG Takip hesabı ve sunucu polling/otomasyon kullanılır.
-     Telefon veriyi tek bir senkron uç noktasından delta olarak çeker ve yerel veritabanına yazar.
-2. **Hesap ve abonelik**
-   - Telefon-yerel modda MG Takip hesabı ve sunucu aboneliği gerekmez; kullanıcı doğrudan
-     iSmart hesabıyla başlar. Sunucuya telemetri veya lisans isteği gönderilmez.
-   - Sunucuda hesap, oturum, abonelik/ruhsat ve Play satın alma doğrulaması tutulur; bu
-     özellikler yalnızca sunucu bağlantılı modda kullanılır.
-   - Sunucu bağlantılı modda MG Takip hesabıyla giriş/kayıt yapılır; telefon verileri delta
-     senkron ile alır. Yerel mod internet olmadan (iSmart erişimi hariç) çalışır.
-3. **Sayfa kapsamı**
-   - Panel, Kontrol, Klima, Şarj, Sürüş, Grafikler, Planlama, Otomasyonlar, Ayarlar, Kurulum,
-     Gizlilik, Hesap Silme ve Yönetim/Üyelik dahil tüm sayfalar mobil arayüzle yerelleştirilir.
-   - Yönetim ve üyelik işlemleri doğası gereği sunucu gerektirir; bu sayfalar yerel arayüzle
-     çalışır ancak işlem için sunucu bağlantılı mod gerekir. Telefon-yerel modda kullanıcıya
-     açıklayıcı yönlendirme gösterilir.
-4. **Arayüz**
-   - Yerleşim ve bileşenler web ile birebir aynı olacak: aynı React görünüm bileşenleri, aynı
-     CSS sınıfları ve aynı sayfa düzeni.
-   - Fark yalnızca mobil kabukta olacak: splash, uygulama ikonu, sistem çubukları, safe-area,
-     Android geri tuşu, otomatik doldurma, dokunma geri bildirimi, pull-to-refresh.
-   - Sayfa geçişinde ağ isteği ve yükleme ekranı olmayacak.
+- **Web katmanı:** React 19 + Vite + TypeScript (`src/`), mevcut Android/web arayüzüyle birebir
+  aynı görsel bileşen ve CSS sınıflarını kullanır.
+- **Hibrit köprü:** Capacitor **9.2** iOS (Swift Package Manager, `ios/App/CapApp-SPM`).
+- **Ortak Swift çekirdeği (`ios/App/SharedCore/`):** Hem ana uygulama (`App`) hem de widget
+  uzantısı (`MgtWidgetExtension`) tarafından doğrudan derlenir.
+- **Kimlik ve hedef:** `com.mgtakip.app` + tek uzantı `com.mgtakip.app.widget` (toplam **2 App ID**),
+  minimum **iOS 17.0** (Denetim Merkezi `ControlWidget` için `#available(iOS 18.0, *)`).
 
-## Veri akışı
+## Çift mod veri akışı
 
-### Telefon-yerel mod
+1. **Telefon-yerel mod:**
+   - Arayüz `src/core/saic/` üzerinden doğrudan SAIC/iSmart API ile haberleşir (`CapacitorHttp`
+     açık olduğu için CORS sorunu oluşmaz).
+   - Veriler yerel SQLite veritabanında (`MgtLocalDb`), kimlik/token bilgileri iOS Keychain'de
+     (`MgtSecureStore`) tutulur.
+2. **Sunucu bağlantılı mod:**
+   - `/api/mobile/sync` uç noktasından delta senkron yapılır ve yerel SQLite'a yazılır.
+   - Sunucu adresi `mgtakip.online` varsayılanını veya `VITE_MGT_SERVER` CI girdisini kullanır.
+3. **Demo modu:** Örnek MG4 verileriyle gerçek araca komut göndermeden çalışır.
 
-```
-iSmart API (SAIC)  <──>  SAIC istemcisi (telefonda, CapacitorHttp/fetch)
-                                │
-                                ▼
-                        Yerel SQLite (Android)
-                                │
-                                ▼
-                        Bellek içi store
-                                │
-                                ▼
-                     Web ile aynı sayfa bileşenleri
-```
+## Native eklentiler (`ios/App/App/Plugins/`)
 
-- Uygulama açılışında yerel veritabanı belleğe yüklenir; ilk kare beklemeden çizilir.
-- Aynı anda arka planda sessiz iSmart güncellemesi başlar; gelen veri ekranda anlık güncellenir.
-- Periyodik polling ayarlardaki sıklığa göre çalışır; uygulama öne gelince anlık güncelleme yapılır.
-- Komutlar telefon içi kuyrukta yürütülür ve doğrulanır.
-- Otomasyonlar ve hızlı başlat telefon içinde değerlendirilir.
-- Grafik, şarj oturumu, sürüş ve tüketim hesapları telefonda yapılır.
+`MgtBridgeViewController` (`CAPBridgeViewController` alt sınıfı) 8 eklentiyi doğrudan kaydeder:
 
-### Sunucu bağlantılı mod
+| JS adı | Swift sınıfı | Sorumluluk |
+| --- | --- | --- |
+| `MgtLocalDb` | `MgtLocalDbPlugin` | Yerel SQLite (`libsqlite3`), WAL modu, toplu işlem (`batch`) |
+| `MgtSecureStore` | `MgtSecureStorePlugin` | iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) |
+| `MgtExternal` | `MgtExternalPlugin` | Dış `http`/`https` bağlantılarını sistem tarayıcısında açma |
+| `MgtBackground` | `MgtBackgroundPlugin` | `BGAppRefreshTask` zamanlama, bildirim/Live Activity/yenileme durumu |
+| `MgtWidget` | `MgtWidgetPlugin` | Snapshot, araç görseli, şifreli oturum senkronu, Live Activity, native güncelleme kuyruğu |
+| `MgtVoice` | `MgtVoicePlugin` | `AVSpeechSynthesizer` (`tr-TR`) sesli yanıt |
+| `MgtHaptics` | `MgtHapticsPlugin` | UIKit impact/notification/selection dokunsal geri bildirim |
+| `MgtNotifications` | `MgtNotificationsPlugin` | `UNUserNotificationCenter` izin ve yerel bildirim planlama |
 
-- Sunucu polling, otomasyon ve komut kuyruğunu işletmeye devam eder.
-- Telefon sadece tek bir `/api/mobile/sync` isteğiyle:
-  - profil/abonelik durumu,
-  - araçlar,
-  - ayarlar,
-  - otomasyonlar ve kısayol,
-  - komut durumları,
-  - cursor/since sonrası yeni ölçümleri
-  tek pakette alır.
-- Telefon bu paketi yerel veritabanına yazar; bütün sayfalar ve grafikler yine yerel veriden çizilir.
-- Sayfa başına `/api/mobile/snapshot?screen=...` gibi istekler kaldırılır.
+## SharedCore (`ios/App/SharedCore/`)
 
-## Yerel depolama
+- **`MgtSharedStore.swift`:** `embedded.mobileprovision` dosyasından aktif App Group kimliğini
+  otomatik çözer (AltStore/SideStore Team ID ekiyle uyumlu). Widget snapshot, özel araç görseli,
+  gönderim durumu, native senkron kuyruğu, bildirim tekilleştirme bayrakları ve `CryptoKit.AES.GCM`
+  ile şifreli `BackgroundSessionConfig` dosyasını yönetir.
+- **`MgtSaicCrypto.swift`:** `src/core/saic/crypto.ts` dosyasının birebir Swift portu
+  (`CryptoKit` + `CommonCrypto`). CI'da `tests/saic-crypto-vectors.json` vektörlerine karşı
+  `ios/Scripts/verify_saic_crypto.swift` ile doğrulanır.
+- **`MgtSaicClient.swift`:** `async/await` `URLSession` SAIC istemcisi (`event-id` sorgulama,
+  otomatik tek seferlik yeniden giriş, `failureType != 0` reddetme, `metrics.ts` ile eşleşen
+  telemetri çözümü).
+- **`MgtServerClient.swift`:** Sunucu bağlantılı modda arka plan `/api/mobile/action` ve
+  `/api/mobile/sync` çağrıları.
+- **`MgtChargingAttributes.swift`:** ActivityKit `ActivityAttributes` modeli ve Live Activity
+  başlatma/güncelleme/kapatma yöneticisi.
+- **`MgtBackgroundCommandRunner.swift`:** Widget butonları, Live Activity **Durdur**, Denetim
+  Merkezi, Siri/AppIntents ve `BGAppRefreshTask` için ortak komut/yenileme motoru. İzin
+  kontrollerini (`allowWrite`, `allowSensitive`), iyimser snapshot güncellemesini, native kuyruğu
+  ve yerel bildirimleri (şarj bitti + düşük batarya <%20 / %25 histerezis / 6s bekleme) yönetir.
 
-Android yerel SQLite veritabanı (native plugin):
+## WidgetKit uzantısı ve AppIntents
 
-- `vehicles`, `samples`, `poll_state`, `settings`, `meta`, `automations`, `automation_events`,
-  `command_jobs`, `events`, `location_events`, `sync_cursor`, `local_account`.
-- iSmart kullanıcı adı/şifresi ve token'lar **Android Keystore** ile şifreli saklanır.
-- WebView `localStorage` yalnızca küçük tercihler için kullanılır; telemetri/önbellek orada tutulmaz.
+- **`ios/App/MgtWidgetExtension/`:**
+  - `MgtVehicleWidget.swift` (`systemSmall`, `systemMedium`, `systemLarge`,
+    `accessoryCircular`, `accessoryRectangular`, `accessoryInline`)
+  - `MgtChargingLiveActivity.swift` (Kilit ekranı kartı + Dynamic Island)
+  - `MgtControlWidgets.swift` (`@available(iOS 18.0, *)` Kilitle, Klima, Şarj)
+  - `MgtWidgetIntents.swift` (`MgtWidgetCommandIntent`, `MgtStopChargeLiveActivityIntent`)
+  - `MgtWidgetBundle.swift`
+- **`ios/App/App/AppIntents/MgtAppIntents.swift`:** Ana uygulamada çalışan Siri ve Kestirmeler
+  intent'leri (`MgtAppShortcuts` Türkçe ifadeleriyle).
 
-## Çekirdek kod paylaşımı
+## CI/CD ve dağıtım
 
-Sunucudaki `lib/` altındaki Node/Next bağımlı kod ile saf hesaplama kodunu ayırıyoruz:
-
-- `shared/lib` ve `src/core` (taşınabilir): SAIC istemcisi ve şifreleme, bölgeler, komut
-  tanımları, metrics/grafik hesapları, şarj/sürüş oturumları, planlama, otomasyon eşleme,
-  formatlama.
-- Sunucu tarafı (`C:\mgtakip-server`): SQLite (`better-sqlite3`), Next action'ları, auth,
-  Telegram, Play doğrulaması.
-- Android tarafı: aynı çekirdek modülleri Vite/Capacitor içinde kullanır; veri erişimi için
-  yerel SQLite adaptörünü (`MgtLocalDb`) sağlar.
-- Sunucu ve Android aynı örnek veri setlerinde aynı sonuçları üretmeli; ortak altın testler.
-
-## Android arka plan
-
-- Uygulama öndeyken anlık güncelleme.
-- Periyodik arka plan: WorkManager (Android en az 15 dk) veya kullanıcı izniyle bildirimli
-  foreground service / AlarmManager.
-- Kullanıcıya pil optimizasyonu ve bildirim izni seçenekleri açıkça gösterilir.
-- Otomasyonlar telefon-yerel modda yalnızca uygulama/servis çalışırken değerlendirilir.
-
-## Sunucu uçları (hedef)
-
-- Korunacak: `/api/mobile/login`, `/api/billing/play`, hesap/abonelik uçları.
-- Sunucu bağlantılı mod: `GET /api/mobile/sync?since=...` (tek paket/delta).
-- Telefon-yerel modda sunucu uçları kullanılmaz; sunucuda araç verisi oluşmaz.
-
-## Uygulama sırası
-
-### Faz 0 — Sözleşme ve iskelet
-- [x] Mimari kararların netleştirilmesi
-- [x] SAIC istemcisinin taşınabilir hale getirilmesi (Buffer/Telegram bağımlılıkları ayrıldı)
-- [x] Yerel SQLite şeması ve JS veri erişim arayüzü (`MgtLocalDb`, `src/local/store.ts`)
-- [x] Sync paketi ve `/api/mobile/sync` sözleşmesi (sunucu + Android istemcisi)
-- [x] Ruhsat kontrolü için `/api/mobile/entitlement` (yalnız VIN lisans kaydı, telemetri yok)
-
-### Faz 1 — Çekirdek ve yerel depolama
-- [x] Android SQLite plugin'i + Keystore güvenli saklama plugin'i
-- [x] Taşınabilir hesaplama modüllerinin ayrılması (`src/core`)
-- [x] Yerel iSmart bağlantısı: giriş, araç listesi, ölçüm okuma, komut kuyruğu
-- [~] Sunucu ile karşılaştırmalı altın testler (temel akışlar mock iSmart ve dev sunucu ile doğrulandı)
-
-### Faz 2 — Telefon içi veri motoru
-- [x] Açılışta anlık güncelleme + periyodik zamanlayıcı (uygulama/ön planda)
-- [x] Yerel komut kuyruğu ve otomasyon değerlendirmesi
-- [x] Sunucu modu için tek sync ucu ve delta aktarım
-- [x] Sayfa başına snapshot isteklerinin kaldırılması
-- [x] Android arka plan foreground service (`MgtPollService` + `MgtBackground`) entegrasyonu
-
-### Faz 3 — Ortak arayüz
-- [x] Mobil router + bellek içi store; yükleme ekranlarının kaldırılması
-- [x] Ana araç ekranları, Ayarlar, Planlama/Otomasyon, Kurulum, Üyelik, Gizlilik, Hesap Silme
-- [x] Yönetim ve Üyelik yönetimi (sunucu bağlantılı mod)
-- [x] Mobil kabuk, splash, geri tuşu, otomatik doldurma, Play Billing
-- [ ] İleri düzey deneysel yönetim ekranları (untested/everything) için tam yerel port
-
-### Faz 4 — Cihaz doğrulaması ve temizlik
-- [~] Uçuş modu, arka plan izinleri, pil testleri (cihaz bağlantısı kesildiğinde kalanlar)
-- [x] Eski mobil snapshot/önbellek kodunun kaldırılması
-- [ ] Sürüm ve changelog (kullanıcı onayıyla)
+`.github/workflows/ios-build.yml` (`macos-latest`, Node 24):
+1. `npm ci`, `npm run typecheck`, `npm test`, `npm run build:web`
+2. `npx cap copy ios` → `ios/App/App/public/` ve `ios/App/App/capacitor.config.json`
+3. `swiftc` + `verify_saic_crypto.swift` ile SAIC kripto eşitlik doğrulaması
+4. `xcodegen generate --spec ios/App/project.yml`
+5. `xcodebuild` ile imzasız Release `.app` derleme
+6. `Payload/App.app` → `MG-Takip-iOS.ipa` paketleme ve zorunlu içerik doğrulaması (`App`,
+   `public/index.html`, `capacitor.config.json`, `PlugIns/MgtWidgetExtension.appex/MgtWidgetExtension`)
+7. `v*` etiketlerinde GitHub Release oluşturma ve `tools/update-altstore-source.mjs` ile
+   `docs/source.json` güncelleme.
