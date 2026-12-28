@@ -18,13 +18,23 @@ on:
         required: false
         default: false
         type: boolean
+      macos_runner:
+        description: "macOS runner etiketi"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: write
 
 jobs:
-  build-ios:
-    runs-on: macos-latest
+  web-checks:
+    runs-on: ubuntu-latest
     env:
       VITE_MGT_SERVER: ${{ github.event.inputs.server_url || '' }}
       MGT_SKIP_OBFUSCATE: ${{ github.event.inputs.skip_obfuscate == 'true' && '1' || '' }}
@@ -57,6 +67,50 @@ jobs:
           test -f ios/App/App/public/index.html
           test -f ios/App/App/capacitor.config.json
 
+      - name: Upload web assets for iOS build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-web-assets
+          path: |
+            ios/App/App/public
+            ios/App/App/capacitor.config.json
+          retention-days: 1
+          include-hidden-files: false
+          if-no-files-found: error
+
+  build-ios:
+    needs: web-checks
+    runs-on: ${{ github.event.inputs.macos_runner || 'macos-15-intel' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Print Xcode & Swift toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install runtime dependencies (@capacitor/ios for SPM)
+        run: npm ci --omit=dev
+
+      - name: Download web assets into iOS app
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-web-assets
+          path: ios/App/App
+
+      - name: Verify copied web assets
+        run: |
+          test -f ios/App/App/public/index.html
+          test -f ios/App/App/capacitor.config.json
+
       - name: Verify Swift SAIC crypto parity
         run: |
           swiftc ios/App/SharedCore/MgtSaicCrypto.swift ios/Scripts/verify_saic_crypto.swift -o /tmp/verify_saic_crypto
@@ -64,7 +118,7 @@ jobs:
 
       - name: Install XcodeGen & generate Xcode project
         run: |
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate --spec ios/App/project.yml
 
       - name: Build unsigned Release iOS app
