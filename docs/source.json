@@ -21,13 +21,31 @@
         "https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/screenshot-charge.png",
         "https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/screenshot-widget.png"
       ],
-      "versions": [],
+      "versions": [
+        {
+          "version": "1.0.1",
+          "buildVersion": "5",
+          "date": "2026-12-29T04:10:27.107Z",
+          "localizedDescription": "v1.0.1 (build 5 · d0a570f): ci: publish rolling latest release and update source.json for SideInstaller",
+          "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.0.1-b5.ipa",
+          "size": 4801629,
+          "sha256": "40d46b2995283baf82305cd1d1da9166d2c6775bbf5c64d88d33a5e94fca4516",
+          "minOSVersion": "17.0"
+        }
+      ],
       "appPermissions": {
         "entitlements": [
           "com.apple.security.application-groups"
         ],
         "privacy": {}
-      }
+      },
+      "version": "1.0.1",
+      "buildVersion": "5",
+      "versionDate": "2026-12-29T04:10:27.107Z",
+      "versionDescription": "v1.0.1 (build 5 · d0a570f): ci: publish rolling latest release and update source.json for SideInstaller",
+      "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.0.1-b5.ipa",
+      "size": 4801629,
+      "sha256": "40d46b2995283baf82305cd1d1da9166d2c6775bbf5c64d88d33a5e94fca4516"
     }
   ],
   "news": []
