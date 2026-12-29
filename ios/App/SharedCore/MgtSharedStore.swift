@@ -301,6 +301,19 @@ public final class MgtSharedStore: @unchecked Sendable {
         }
     }
 
+    public func saveVehicleImage(data: Data?, for vin: String) {
+        let target = vehicleImageURL(for: vin)
+        guard let data, !data.isEmpty, data.count <= 2_500_000 else {
+            ioQueue.sync {
+                try? FileManager.default.removeItem(at: target)
+            }
+            return
+        }
+        ioQueue.sync {
+            try? writeProtected(data, to: target)
+        }
+    }
+
     public func loadVehicleImageData(for vin: String) -> Data? {
         ioQueue.sync {
             try? Data(contentsOf: vehicleImageURL(for: vin))

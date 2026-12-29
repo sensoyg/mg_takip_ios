@@ -19,7 +19,7 @@ struct ChargingView: View {
 
     private var sample: MgtSample? { store.currentSample }
     private var charging: Bool { sample?.isCharging == true }
-    private var gunConnected: Bool { sample?.gunConnected == true }
+    private var gunConnected: Bool { sample?.gunConnected == 1 }
     private var sessions: [MgtChargeSession] {
         let cutoff = Date().timeIntervalSince1970 * 1000.0 - Double(selectedDays) * 86_400_000.0
         return MgtAnalytics.buildChargeSessions(from: store.currentSamples).filter { session in

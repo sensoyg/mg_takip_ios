@@ -297,7 +297,7 @@ struct HomeView: View {
         let locked = sample?.locked == 1
         let climateOn = sample?.climateOn == 1
         let charging = sample?.isCharging == true
-        let gun = sample?.gunConnected == true
+        let gun = sample?.gunConnected == 1
         let climateActiveColor = CarTheme.climateTint(
             targetC: Double(store.targetClimateTemp),
             interiorC: sample?.intTempC,

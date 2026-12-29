@@ -311,7 +311,7 @@ final class MgtAppStore {
     ) async throws {
         let trimmed = isEmail
             ? username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            : username.filter(\.isNumber).drop(while: { $0 == "0" }).description
+            : String(username.filter(\.isNumber).drop(while: { $0 == "0" }))
         guard !trimmed.isEmpty, !password.isEmpty else {
             throw MgtSaicError.authFailed("Kullanıcı adı ve şifre gerekli.")
         }
@@ -988,6 +988,13 @@ final class MgtAppStore {
         } else if host == "widget", let cmd = param("command"), !cmd.isEmpty {
             Task {
                 await sendCommand(cmd, slot: cmd)
+            }
+        } else if host == "voice" {
+            let cmd = (param("command") ?? "").lowercased()
+            if cmd.contains("hizli") || cmd.contains("eylem") {
+                Task {
+                    await runQuickAction()
+                }
             }
         }
     }
