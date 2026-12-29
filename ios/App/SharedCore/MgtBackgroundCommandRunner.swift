@@ -32,7 +32,12 @@ public enum MgtBackgroundCommandRunner {
     public static func executeCommand(
         vin: String? = nil,
         command: String,
-        temperatureC: Int = 22,
+        temperatureC: Int? = nil,
+        seatLeft: Int = 0,
+        seatRight: Int = 0,
+        steeringHeat: Int? = nil,
+        targetSoc: Int = 80,
+        currentLimitA: Int = 0,
         slot: String? = nil
     ) async -> (ok: Bool, message: String) {
         let store = MgtSharedStore.shared
@@ -79,13 +84,30 @@ public enum MgtBackgroundCommandRunner {
             return (false, msg)
         }
 
+        let effectiveTemp = min(33, max(17, temperatureC ?? session.targetClimateTemp ?? 22))
+
         do {
             let msg: String
             if session.mode == "server" {
                 let server = MgtServerClient(serverUrl: session.serverUrl, token: session.accountToken)
                 var extra: [String: String] = [:]
-                if command == "climate_on" {
-                    extra["temperature"] = String(min(33, max(17, temperatureC)))
+                if command == "climate_on" || command == "defrost" {
+                    extra["temperature"] = String(effectiveTemp)
+                }
+                if command == "heated_seats" || command == "heated_seats_rear" {
+                    extra["seatLeft"] = String(seatLeft)
+                    extra["seatRight"] = String(seatRight)
+                }
+                if command == "steering_wheel_heat" {
+                    let onVal = (steeringHeat ?? seatLeft) > 0 ? "1" : "0"
+                    extra["steeringHeat"] = onVal
+                    extra["seatLeft"] = onVal
+                }
+                if command == "target_soc" {
+                    extra["targetSoc"] = String(targetSoc)
+                }
+                if command == "charge_current" {
+                    extra["currentLimitA"] = String(currentLimitA)
                 }
                 msg = try await server.sendCommand(vin: targetVin, command: command, extra: extra)
             } else {
@@ -103,7 +125,16 @@ public enum MgtBackgroundCommandRunner {
                         tokenExpiresAt: expiresAt
                     ))
                 }
-                msg = try await client.executeCommand(vin: targetVin, command: command, temperatureC: temperatureC)
+                msg = try await client.executeCommand(
+                    vin: targetVin,
+                    command: command,
+                    temperatureC: effectiveTemp,
+                    seatLeft: seatLeft,
+                    seatRight: seatRight,
+                    steeringHeat: steeringHeat,
+                    targetSoc: targetSoc,
+                    currentLimitA: currentLimitA
+                )
             }
 
             applyOptimisticState(&snapshot, command: command)
@@ -122,7 +153,7 @@ public enum MgtBackgroundCommandRunner {
             ))
             return (true, msg)
         } catch {
-            let msg = error.localizedDescription
+            let msg = MgtSaicClient.friendlyErrorMessage(error.localizedDescription)
             store.enqueueUpdate(NativeSyncUpdate(
                 id: UUID().uuidString,
                 ts: Date().timeIntervalSince1970 * 1000.0,
@@ -150,7 +181,7 @@ public enum MgtBackgroundCommandRunner {
             let telemetry: MgtSaicTelemetry?
             if session.mode == "server" {
                 let server = MgtServerClient(serverUrl: session.serverUrl, token: session.accountToken)
-                telemetry = try await server.syncLatestSnapshot()
+                telemetry = try await server.syncLatestSnapshot(vin: session.vin)
             } else {
                 let client = MgtSaicClient(config: session)
                 client.onTokenUpdated = { newToken, expiresAt in

@@ -69,9 +69,15 @@ final class MgtAppStore {
     var nextPollAt: Double?
     var lastError: String?
     var toast: MgtToast?
+    var commandStatus: MgtCommandStatus?
+    var apiUsage = MgtApiUsageStats()
     var targetClimateTemp: Int = 22
     var notificationsGranted = false
     var liveActivitiesEnabled = false
+    var backgroundRefreshStatusLabel: String = "Bilinmiyor"
+    var lastBackgroundRefreshAt: Double?
+    var dbSizeBytes: Int64 = 0
+    var oldestSampleTs: Double?
 
     // MARK: - Private
     private let db = MgtLocalDatabase.shared
@@ -80,6 +86,11 @@ final class MgtAppStore {
     private let decoder = JSONDecoder()
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var commandDismissTask: Task<Void, Never>?
+    private var verifyTasksByFamily: [String: Task<Void, Never>] = [:]
+    private var rateLimitUntilMs: Double = 0
+    private var consecutivePollFailures: Int = 0
+    private var quickActionObserver: NSObjectProtocol?
     private var meta: [String: Any] = [:]
 
     // MARK: - Computed Properties
@@ -162,6 +173,18 @@ final class MgtAppStore {
 
     func boot() async {
         loadFromDatabase()
+        if quickActionObserver == nil {
+            quickActionObserver = NotificationCenter.default.addObserver(
+                forName: Notification.Name("mgt.runQuickAction"),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.runQuickAction()
+                }
+            }
+        }
+        pruneOldSamples(silent: true)
         drainNativeUpdates()
         await refreshSystemStatus()
         syncSharedBridgeAndWidget()
@@ -176,6 +199,15 @@ final class MgtAppStore {
     }
 
     private func loadFromDatabase() {
+        if let raw = db.getKv("local.usage"), let data = raw.data(using: .utf8),
+           let decoded = try? decoder.decode(MgtApiUsageStats.self, from: data) {
+            let nowMs = Date().timeIntervalSince1970 * 1000.0
+            if (nowMs - decoded.windowStartMs) <= 30.0 * 86_400_000.0 {
+                apiUsage = decoded
+            } else {
+                apiUsage = MgtApiUsageStats(requests: 0, bytes: 0, errors: 0, windowStartMs: nowMs)
+            }
+        }
         if let raw = db.getKv("local.profile"), let data = raw.data(using: .utf8),
            let decoded = try? decoder.decode(MgtProfile.self, from: data) {
             profile = decoded
@@ -360,6 +392,9 @@ final class MgtAppStore {
             targetClimateTemp = min(33, max(17, savedTemp.intValue))
         }
         syncSharedBridgeAndWidget()
+        if isServerMode {
+            Task { await refreshServerData() }
+        }
     }
 
     // MARK: - Auth & Modes
@@ -638,6 +673,7 @@ final class MgtAppStore {
 
         if profile.mode == "server" {
             await syncServer()
+            await refreshServerData()
             return
         }
 
@@ -684,17 +720,29 @@ final class MgtAppStore {
                         loc: MgtVehicleLocation(lat: lat, lon: lon, ts: nowMs, heading: t.heading, speedKmh: t.speedKmh, source: t.source)
                     )
                 }
+                consecutivePollFailures = 0
                 lastPollAt = nowMs
-                nextPollAt = nowMs + Double(max(2, settings.idleMin)) * 60_000.0
+                nextPollAt = MgtPollPlanner.nextPollTimestamp(
+                    nowMs: nowMs,
+                    settings: settings,
+                    sample: sample,
+                    failures: 0
+                )
+                recordApiUsage(bytes: 1024, isError: false)
                 notifyTransitionIfNeeded(vehicle: vehicle, prev: previous, next: sample)
             } catch MgtSaicError.authFailed(let msg) {
                 profile.ismart?.status = "auth_failed"
                 profile.ismart?.lastError = msg
                 persistProfile()
+                consecutivePollFailures += 1
+                recordApiUsage(bytes: msg.utf8.count, isError: true)
                 hadError = msg
                 break
             } catch {
-                hadError = error.localizedDescription
+                consecutivePollFailures += 1
+                let friendly = MgtSaicClient.friendlyErrorMessage(error.localizedDescription)
+                recordApiUsage(bytes: friendly.utf8.count, isError: true)
+                hadError = friendly
             }
         }
         lastError = hadError
@@ -702,9 +750,18 @@ final class MgtAppStore {
             profile.ismart?.status = "ok"
             profile.ismart?.lastError = nil
             persistProfile()
-        } else if force {
-            showToast(hadError!, isError: true)
+        } else {
+            nextPollAt = MgtPollPlanner.nextPollTimestamp(
+                nowMs: Date().timeIntervalSince1970 * 1000.0,
+                settings: settings,
+                sample: currentSample,
+                failures: consecutivePollFailures
+            )
+            if force {
+                showToast(hadError!, isError: true)
+            }
         }
+        refreshStorageMetrics()
         syncSharedBridgeAndWidget()
     }
 
@@ -712,8 +769,11 @@ final class MgtAppStore {
         let token = MgtKeychain.get("account_token")
         guard !token.isEmpty else { return }
         let client = makeServerClient(token: token)
+        let prevSample = currentSample
         do {
             let json = try await client.syncRaw(since: profile.serverCursor)
+            let approxBytes = (try? JSONSerialization.data(withJSONObject: json).count) ?? 512
+            recordApiUsage(bytes: approxBytes, isError: false)
             if let email = json["email"] as? String { profile.email = email }
             if let uid = json["userId"] as? String { profile.userId = uid }
             if let admin = json["isAdmin"] as? Bool { profile.isAdmin = admin }
@@ -734,7 +794,29 @@ final class MgtAppStore {
             if let sObj = json["settings"],
                let sData = try? JSONSerialization.data(withJSONObject: sObj),
                let decoded = try? decoder.decode(MgtPollSettings.self, from: sData) {
-                settings = decoded
+                // Preserve local device overrides so server delta sync doesn't clobber user preferences.
+                var merged = decoded
+                merged.minTripDistanceKm = settings.minTripDistanceKm
+                merged.pressureUnit = settings.pressureUnit
+                merged.saveLocations = settings.saveLocations
+                merged.allowWrite = settings.allowWrite
+                merged.allowSensitive = settings.allowSensitive
+                merged.dataPaused = settings.dataPaused
+                merged.idleMin = settings.idleMin
+                merged.idleOff = settings.idleOff
+                merged.chargingMin = settings.chargingMin
+                merged.chargingOff = settings.chargingOff
+                merged.poweredMin = settings.poweredMin
+                merged.poweredOff = settings.poweredOff
+                merged.holiday = settings.holiday
+                merged.holidayMin = settings.holidayMin
+                merged.cacheWatchMin = settings.cacheWatchMin
+                merged.quietEnabled = settings.quietEnabled
+                merged.quietStart = settings.quietStart
+                merged.quietEnd = settings.quietEnd
+                merged.retentionDays = settings.retentionDays
+                merged.demo = settings.demo
+                settings = merged
                 persistSettings()
             }
             if let samplesArr = json["samples"],
@@ -746,10 +828,16 @@ final class MgtAppStore {
             }
             lastPollAt = currentSample?.ts ?? Date().timeIntervalSince1970 * 1000.0
             lastError = nil
+            if let vehicle = currentVehicle, let next = currentSample, prevSample?.ts != next.ts {
+                notifyTransitionIfNeeded(vehicle: vehicle, prev: prevSample, next: next)
+            }
+            refreshStorageMetrics()
             syncSharedBridgeAndWidget()
         } catch {
-            lastError = error.localizedDescription
-            showToast(error.localizedDescription, isError: true)
+            let friendly = MgtSaicClient.friendlyErrorMessage(error.localizedDescription)
+            recordApiUsage(bytes: friendly.utf8.count, isError: true)
+            lastError = friendly
+            showToast(friendly, isError: true)
         }
     }
 
@@ -828,6 +916,8 @@ final class MgtAppStore {
         temperatureC: Int? = nil,
         seatLeft: Int? = nil,
         seatRight: Int? = nil,
+        seatRearLeft: Int? = nil,
+        seatRearRight: Int? = nil,
         steeringHeat: Int? = nil,
         targetSoc: Int? = nil,
         currentLimitA: Int? = nil,
@@ -838,14 +928,38 @@ final class MgtAppStore {
             showToast("Yazma izni kapalı. Ayarlar'dan açın.", isError: true)
             return
         }
-        let sensitive: Set<String> = ["unlock", "tailgate", "find_car"]
+        let sensitive: Set<String> = ["unlock", "tailgate", "find_car", "windows_open", "windows_ventilate"]
         if sensitive.contains(command) && !settings.allowSensitive {
             showToast("Hassas komut izni kapalı. Ayarlar'dan açın.", isError: true)
             return
         }
 
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        if !isDemo && rateLimitUntilMs > nowMs {
+            let mins = max(1, Int(((rateLimitUntilMs - nowMs) / 60_000.0).rounded(.up)))
+            let msg = "iSmart hız sınırı nedeniyle \(mins) dk beklemelisiniz."
+            commandStatus = MgtCommandStatus(command: command, label: commandLabel(command), state: .failed, message: msg)
+            scheduleCommandDismiss(afterSeconds: 4.0)
+            showToast(msg, isError: true)
+            return
+        }
+
+        let family = commandFamily(for: command)
+        verifyTasksByFamily[family]?.cancel()
+        verifyTasksByFamily.removeValue(forKey: family)
+
+        let baselineRealTs = (samplesByVin[vehicle.vin] ?? [])
+            .filter { $0.source != "optimistic" }
+            .map(\.ts)
+            .max() ?? 0
+
         let effectiveSlot = slot ?? command
+        let label = commandLabel(command)
         sendingSlots.insert(effectiveSlot)
+        commandDismissTask?.cancel()
+        withAnimation(CarTheme.spring) {
+            commandStatus = MgtCommandStatus(command: command, label: label, state: .sending, message: "\(label) gönderiliyor…")
+        }
         CarHaptics.medium()
         defer { sendingSlots.remove(effectiveSlot) }
 
@@ -855,6 +969,9 @@ final class MgtAppStore {
             persistMeta()
         }
 
+        let resolvedSeatLeft = seatRearLeft ?? seatLeft
+        let resolvedSeatRight = seatRearRight ?? seatRight
+
         if isDemo {
             try? await Task.sleep(nanoseconds: 350_000_000)
             applyOptimisticState(
@@ -862,12 +979,16 @@ final class MgtAppStore {
                 command: command,
                 targetSoc: targetSoc,
                 currentLimitA: currentLimitA,
-                seatLeft: seatLeft,
-                seatRight: seatRight,
+                seatLeft: resolvedSeatLeft,
+                seatRight: resolvedSeatRight,
                 steeringHeat: steeringHeat
             )
             CarHaptics.success()
-            showToast("Demo: \(commandLabel(command)) uygulandı.")
+            withAnimation(CarTheme.spring) {
+                commandStatus = MgtCommandStatus(command: command, label: label, state: .demo, message: "Demo: \(label) uygulandı.")
+            }
+            scheduleCommandDismiss(afterSeconds: 2.5)
+            showToast("Demo: \(label) uygulandı.")
             syncSharedBridgeAndWidget()
             return
         }
@@ -878,8 +999,10 @@ final class MgtAppStore {
                 let server = makeServerClient()
                 var extra: [String: String] = [:]
                 if let temperatureC { extra["temperature"] = String(temperatureC) }
-                if let seatLeft { extra["seatLeft"] = String(seatLeft) }
-                if let seatRight { extra["seatRight"] = String(seatRight) }
+                if let resolvedSeatLeft { extra["seatLeft"] = String(resolvedSeatLeft) }
+                if let resolvedSeatRight { extra["seatRight"] = String(resolvedSeatRight) }
+                if let seatRearLeft { extra["seatRearLeft"] = seatRearLeft > 0 ? "1" : "0" }
+                if let seatRearRight { extra["seatRearRight"] = seatRearRight > 0 ? "1" : "0" }
                 if let steeringHeat {
                     let normalized = steeringHeat > 0 ? "1" : "0"
                     extra["steeringHeat"] = normalized
@@ -918,28 +1041,103 @@ final class MgtAppStore {
                     vin: vehicle.vin,
                     command: command,
                     temperatureC: temperatureC ?? targetClimateTemp,
-                    seatLeft: seatLeft ?? (currentSample?.seatHeatLeft ?? 0),
-                    seatRight: seatRight ?? (currentSample?.seatHeatRight ?? 0),
+                    seatLeft: resolvedSeatLeft ?? (command == "heated_seats_rear" ? 0 : (currentSample?.seatHeatLeft ?? 0)),
+                    seatRight: resolvedSeatRight ?? (command == "heated_seats_rear" ? 0 : (currentSample?.seatHeatRight ?? 0)),
                     steeringHeat: steeringHeat,
                     targetSoc: targetSoc ?? 80,
                     currentLimitA: currentLimitA ?? 0
                 )
             }
+
+            recordApiUsage(bytes: msg.utf8.count + 256, isError: false)
             applyOptimisticState(
                 vin: vehicle.vin,
                 command: command,
                 targetSoc: targetSoc,
                 currentLimitA: currentLimitA,
-                seatLeft: seatLeft,
-                seatRight: seatRight,
+                seatLeft: resolvedSeatLeft,
+                seatRight: resolvedSeatRight,
                 steeringHeat: steeringHeat
             )
             CarHaptics.success()
             showToast(msg)
             syncSharedBridgeAndWidget()
+
+            if shouldVerifyCommand(command) {
+                withAnimation(CarTheme.spring) {
+                    commandStatus = MgtCommandStatus(
+                        command: command,
+                        label: label,
+                        state: .verifying,
+                        message: "\(label) araçtan doğrulanıyor…"
+                    )
+                }
+                let vinCopy = vehicle.vin
+                let task = Task { @MainActor [weak self] in
+                    let deadline = Date().timeIntervalSince1970 + 90.0
+                    var firstDelay = true
+                    while !Task.isCancelled && Date().timeIntervalSince1970 < deadline {
+                        let waitSec: Double = firstDelay ? 18.0 : 25.0
+                        firstDelay = false
+                        try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000.0))
+                        guard let self, !Task.isCancelled else { return }
+                        if self.profile.mode == "server" {
+                            await self.syncServer()
+                        } else {
+                            await self.pollLocalIsmart(force: false)
+                        }
+                        let realSamples = (self.samplesByVin[vinCopy] ?? []).filter { $0.source != "optimistic" }
+                        if let newestRealTs = realSamples.map(\.ts).max(),
+                           newestRealTs > baselineRealTs,
+                           let latest = MgtSample.coalesceLastValid(samples: realSamples),
+                           self.commandMatchesSample(
+                               command,
+                               sample: latest,
+                               targetSoc: targetSoc,
+                               currentLimitA: currentLimitA,
+                               seatLeft: resolvedSeatLeft,
+                               seatRight: resolvedSeatRight,
+                               steeringHeat: steeringHeat
+                           ) {
+                            withAnimation(CarTheme.spring) {
+                                self.commandStatus = MgtCommandStatus(command: command, label: label, state: .done, message: "\(label) doğrulandı.")
+                            }
+                            CarHaptics.success()
+                            self.verifyTasksByFamily.removeValue(forKey: family)
+                            self.scheduleCommandDismiss(afterSeconds: 3.5)
+                            return
+                        }
+                    }
+                    guard let self, !Task.isCancelled else { return }
+                    let unconfirmedMsg = "\(label) gönderildi ancak araçtan doğrulanamadı."
+                    withAnimation(CarTheme.spring) {
+                        self.commandStatus = MgtCommandStatus(command: command, label: label, state: .unconfirmed, message: unconfirmedMsg)
+                    }
+                    CarHaptics.warning()
+                    self.postCommandFailureNotification(command: command, detail: unconfirmedMsg)
+                    self.verifyTasksByFamily.removeValue(forKey: family)
+                    self.scheduleCommandDismiss(afterSeconds: 5.0)
+                }
+                verifyTasksByFamily[family] = task
+            } else {
+                withAnimation(CarTheme.spring) {
+                    commandStatus = MgtCommandStatus(command: command, label: label, state: .done, message: msg)
+                }
+                scheduleCommandDismiss(afterSeconds: 3.5)
+            }
         } catch {
+            if MgtSaicClient.isRateLimitError(error) {
+                rateLimitUntilMs = Date().timeIntervalSince1970 * 1000.0 + 600_000.0
+            }
+            let friendly = MgtSaicClient.friendlyErrorMessage(error.localizedDescription)
+            recordApiUsage(bytes: friendly.utf8.count, isError: true)
             CarHaptics.error()
-            showToast(error.localizedDescription, isError: true)
+            withAnimation(CarTheme.spring) {
+                commandStatus = MgtCommandStatus(command: command, label: label, state: .failed, message: friendly)
+            }
+            scheduleCommandDismiss(afterSeconds: 5.0)
+            showToast(friendly, isError: true)
+            postCommandFailureNotification(command: command, detail: friendly)
         }
     }
 
@@ -954,6 +1152,7 @@ final class MgtAppStore {
     ) {
         guard var sample = samplesByVin[vin]?.last else { return }
         sample.ts = Date().timeIntervalSince1970 * 1000.0
+        sample.source = "optimistic"
         switch command {
         case "lock": sample.locked = 1
         case "unlock": sample.locked = 0
@@ -970,6 +1169,12 @@ final class MgtAppStore {
             if let seatRight { sample.seatHeatRight = seatRight }
         case "steering_wheel_heat":
             if let val = steeringHeat ?? seatLeft { sample.steeringHeat = val > 0 ? 1 : 0 }
+        case "windows_close":
+            sample.windowsOpen = 0
+            sample.windowsOpenMask = 0
+        case "windows_open", "windows_ventilate":
+            sample.windowsOpen = 4
+            sample.windowsOpenMask = 15
         default: break
         }
         saveSample(sample, persistLocation: false)
@@ -1029,6 +1234,14 @@ final class MgtAppStore {
     func updateSettings(_ mutate: (inout MgtPollSettings) -> Void) {
         mutate(&settings)
         persistSettings()
+        if !isDemo && profile.mode == "local" {
+            nextPollAt = MgtPollPlanner.nextPollTimestamp(
+                nowMs: Date().timeIntervalSince1970 * 1000.0,
+                settings: settings,
+                sample: currentSample,
+                failures: consecutivePollFailures
+            )
+        }
         syncSharedBridgeAndWidget()
     }
 
@@ -1090,18 +1303,23 @@ final class MgtAppStore {
         syncSharedBridgeAndWidget()
     }
 
-    func pruneOldSamples() {
+    func pruneOldSamples(silent: Bool = false) {
+        guard settings.retentionDays >= 30 else { return }
         let cutoff = Int64(Date().timeIntervalSince1970 * 1000.0) - Int64(settings.retentionDays) * 86_400_000
         db.pruneSamples(olderThanTs: cutoff)
         for key in samplesByVin.keys {
             samplesByVin[key]?.removeAll { Int64($0.ts) < cutoff }
         }
-        showToast("Eski ölçümler temizlendi.")
+        refreshStorageMetrics()
+        if !silent {
+            showToast("Eski ölçümler temizlendi.")
+        }
     }
 
     func clearLocalCache() {
         db.clearSamples()
         samplesByVin = [:]
+        refreshStorageMetrics()
         showToast("Yerel önbellek temizlendi.")
     }
 
@@ -1110,10 +1328,28 @@ final class MgtAppStore {
         await refreshSystemStatus()
     }
 
+    func onAppBecameActive() async {
+        drainNativeUpdates()
+        await refreshSystemStatus()
+        syncSharedBridgeAndWidget()
+    }
+
     func refreshSystemStatus() async {
         let settingsObj = await UNUserNotificationCenter.current().notificationSettings()
         notificationsGranted = settingsObj.authorizationStatus == .authorized || settingsObj.authorizationStatus == .provisional
         liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+        switch UIApplication.shared.backgroundRefreshStatus {
+        case .available:
+            backgroundRefreshStatusLabel = "ETKİN"
+        case .restricted:
+            backgroundRefreshStatusLabel = "KISITLI"
+        case .denied:
+            backgroundRefreshStatusLabel = "KAPALI"
+        @unknown default:
+            backgroundRefreshStatusLabel = "BİLİNMİYOR"
+        }
+        lastBackgroundRefreshAt = shared.lastBackgroundRefreshAt()
+        refreshStorageMetrics()
     }
 
     // MARK: - Vehicle Display Name & Saved Places
@@ -1561,7 +1797,8 @@ final class MgtAppStore {
                 ismartToken: MgtKeychain.get("ismart_token"),
                 tokenExpiresAt: profile.ismart?.tokenExpiresAt,
                 accountToken: MgtKeychain.get("account_token"),
-                notificationPrefs: notificationPrefs
+                notificationPrefs: notificationPrefs,
+                targetClimateTemp: targetClimateTemp
             )
             try? shared.saveSession(cfg)
         }
@@ -1573,11 +1810,150 @@ final class MgtAppStore {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard let self, !Task.isCancelled, self.isSignedIn, !self.isDemo, !self.settings.dataPaused else { continue }
-                await self.refreshNow(force: false)
+                let nowMs = Date().timeIntervalSince1970 * 1000.0
+                if self.profile.mode == "server" {
+                    if let last = self.lastPollAt, (nowMs - last) < 30_000.0 {
+                        continue
+                    }
+                    await self.refreshNow(force: false)
+                } else {
+                    if let next = self.nextPollAt, nowMs < next {
+                        continue
+                    }
+                    await self.refreshNow(force: false)
+                }
             }
         }
+    }
+
+    private func recordApiUsage(bytes: Int, isError: Bool) {
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        let thirtyDaysMs = 30.0 * 86_400_000.0
+        if (nowMs - apiUsage.windowStartMs) > thirtyDaysMs {
+            apiUsage = MgtApiUsageStats(requests: 0, bytes: 0, errors: 0, windowStartMs: nowMs)
+        }
+        apiUsage.requests += 1
+        apiUsage.bytes += max(0, bytes)
+        if isError { apiUsage.errors += 1 }
+        if let data = try? encoder.encode(apiUsage),
+           let raw = String(data: data, encoding: .utf8) {
+            db.setKv("local.usage", value: raw)
+        }
+    }
+
+    private func refreshStorageMetrics() {
+        dbSizeBytes = db.databaseFileSizeBytes()
+        oldestSampleTs = samplesByVin.values.flatMap { $0 }.map(\.ts).min()
+    }
+
+    private func commandFamily(for command: String) -> String {
+        switch command {
+        case "lock", "unlock": return "lock"
+        case "climate_on", "climate_off", "defrost": return "climate"
+        case "charge_start", "charge_stop": return "charge"
+        case "heated_seats": return "heated_seats"
+        case "heated_seats_rear": return "heated_seats_rear"
+        case "steering_wheel_heat": return "steering_wheel_heat"
+        case "windows_close", "windows_ventilate", "windows_open": return "windows"
+        case "battery_heat_on", "battery_heat_off": return "battery_heat"
+        default: return command
+        }
+    }
+
+    private func commandMatchesSample(
+        _ command: String,
+        sample: MgtSample,
+        targetSoc: Int?,
+        currentLimitA: Int?,
+        seatLeft: Int?,
+        seatRight: Int?,
+        steeringHeat: Int?
+    ) -> Bool {
+        switch command {
+        case "lock": return sample.locked == 1
+        case "unlock": return sample.locked == 0
+        case "climate_on", "defrost": return sample.climateOn == 1
+        case "climate_off": return sample.climateOn == 0
+        case "charge_start": return sample.charging == 1
+        case "charge_stop": return sample.charging == 0
+        case "battery_heat_on": return sample.batteryHeat == 1
+        case "battery_heat_off": return sample.batteryHeat == 0
+        case "target_soc":
+            guard let targetSoc, let actual = sample.targetSoc else { return false }
+            return abs(actual - Double(targetSoc)) <= 2.0
+        case "charge_current":
+            guard let currentLimitA, let actual = sample.chargeCurrentLimitA else { return false }
+            return actual == currentLimitA
+        case "heated_seats":
+            if let l = seatLeft, sample.seatHeatLeft != l { return false }
+            if let r = seatRight, sample.seatHeatRight != r { return false }
+            return seatLeft != nil || seatRight != nil
+        case "steering_wheel_heat":
+            let want = (steeringHeat ?? seatLeft ?? 0) > 0 ? 1 : 0
+            return sample.steeringHeat == want
+        default:
+            return true
+        }
+    }
+
+    private func shouldVerifyCommand(_ command: String) -> Bool {
+        switch command {
+        case "lock", "unlock", "climate_on", "climate_off", "defrost",
+             "charge_start", "charge_stop", "target_soc", "charge_current",
+             "battery_heat_on", "battery_heat_off", "heated_seats", "steering_wheel_heat":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func scheduleCommandDismiss(afterSeconds seconds: Double = 3.5) {
+        commandDismissTask?.cancel()
+        commandDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000.0))
+            guard !Task.isCancelled else { return }
+            withAnimation(CarTheme.spring) {
+                if self?.commandStatus?.state != .sending && self?.commandStatus?.state != .verifying {
+                    self?.commandStatus = nil
+                }
+            }
+        }
+    }
+
+    func dismissCommandStatus() {
+        commandDismissTask?.cancel()
+        withAnimation(CarTheme.spring) {
+            commandStatus = nil
+        }
+    }
+
+    private func postCommandFailureNotification(command: String, detail: String) {
+        guard notificationPrefs.commandFailed else { return }
+        postLocalNotification(
+            id: "mgt.cmd.fail.\(Int(Date().timeIntervalSince1970))",
+            title: "Komut başarısız: \(commandLabel(command))",
+            body: detail
+        )
+    }
+
+    func sendTestNotification() async -> (ok: Bool, message: String) {
+        let center = UNUserNotificationCenter.current()
+        let current = await center.notificationSettings()
+        if current.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
+        }
+        await refreshSystemStatus()
+        guard notificationsGranted else {
+            return (false, "Bildirim izni verilmedi. iOS Ayarlar'dan etkinleştirin.")
+        }
+        postLocalNotification(
+            id: "mgt.test.\(Int(Date().timeIntervalSince1970))",
+            title: "MG Takip",
+            body: "Bildirimler çalışıyor. Şarj, düşük batarya ve komut uyarıları buradan gelecek."
+        )
+        return (true, "Test bildirimi gönderildi.")
     }
 
     private func sampleFromTelemetry(vin: String, ts: Double, t: MgtSaicTelemetry) -> MgtSample {
@@ -1690,8 +2066,13 @@ final class MgtAppStore {
         case "heated_seats": return "Koltuk ısıtma"
         case "heated_seats_rear": return "Arka koltuk ısıtma"
         case "steering_wheel_heat": return "Direksiyon ısıtma"
+        case "windows_close": return "Camları kapatma"
+        case "windows_ventilate": return "Camları havalandırma"
+        case "windows_open": return "Camları açma"
         case "charge_start": return "Şarj başlatma"
         case "charge_stop": return "Şarj durdurma"
+        case "target_soc": return "Hedef şarj"
+        case "charge_current": return "Şarj akımı"
         case "find_car": return "Korna + far"
         case "battery_heat_on": return "Pil ısıtma açma"
         case "battery_heat_off": return "Pil ısıtma kapatma"

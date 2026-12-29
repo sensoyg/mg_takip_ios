@@ -99,7 +99,10 @@ class AdaptivePoller:
             return {"ok": False, "reason": "no_vehicles"}
 
         now_ms = time.time() * 1000.0
-        active_window_ms = self.cfg.mg4control_active_window_min * 60_000.0
+        settings = self.db.get_json_kv("server.settings") or {}
+        active_window_ms = (
+            max(1, int(settings.get("mg4controlActiveWindowMin") or self.cfg.mg4control_active_window_min)) * 60_000.0
+        )
         polled = 0
         skipped = 0
         last_err: str | None = None

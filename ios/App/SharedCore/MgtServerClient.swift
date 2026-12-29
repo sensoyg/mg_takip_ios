@@ -200,7 +200,7 @@ public final class MgtServerClient: @unchecked Sendable {
         return try await callAction(action: "command", payload: payload)
     }
 
-    public func syncLatestSnapshot() async throws -> MgtSaicTelemetry? {
+    public func syncLatestSnapshot(vin: String? = nil) async throws -> MgtSaicTelemetry? {
         guard !serverUrl.isEmpty, !token.isEmpty,
               let url = URL(string: "\(serverUrl)/api/mobile/sync") else {
             return nil
@@ -213,8 +213,18 @@ public final class MgtServerClient: @unchecked Sendable {
         guard let http = response as? HTTPURLResponse, http.statusCode >= 200 && http.statusCode < 300,
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               (json["ok"] as? Bool) == true,
-              let samples = json["samples"] as? [[String: Any]],
-              let latest = samples.max(by: { (($0["ts"] as? NSNumber)?.doubleValue ?? 0) < (($1["ts"] as? NSNumber)?.doubleValue ?? 0) }) else {
+              let samples = json["samples"] as? [[String: Any]] else {
+            return nil
+        }
+        let targetVin = vin?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        let scoped: [[String: Any]]
+        if !targetVin.isEmpty {
+            let matching = samples.filter { (($0["vin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? "") == targetVin }
+            scoped = matching.isEmpty ? samples : matching
+        } else {
+            scoped = samples
+        }
+        guard let latest = scoped.max(by: { (($0["ts"] as? NSNumber)?.doubleValue ?? 0) < (($1["ts"] as? NSNumber)?.doubleValue ?? 0) }) else {
             return nil
         }
 

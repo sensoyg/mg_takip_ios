@@ -153,6 +153,7 @@ public struct BackgroundSessionConfig: Codable, Sendable {
     public var tokenExpiresAt: Double?
     public var accountToken: String
     public var notificationPrefs: MgtNotificationPrefs?
+    public var targetClimateTemp: Int?
 
     public var effectiveServerUrl: String {
         MgtServerClient.normalizeServerUrl(serverUrl) ?? MgtServerClient.defaultServerUrl

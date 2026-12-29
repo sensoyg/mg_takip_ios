@@ -61,10 +61,18 @@ struct ChargingView: View {
             VStack(spacing: 18) {
                 // Hero & headline readout
                 VStack(spacing: 10) {
-                    Image("mg4_hero")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxHeight: 150)
+                    if let custom = store.currentCustomImage {
+                        Image(uiImage: custom)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: 320, maxHeight: 160)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    } else {
+                        Image("mg4_hero")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: 150)
+                    }
 
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(sample?.rangeKm.map { "\(Int($0.rounded())) km" } ?? "— km")
@@ -216,14 +224,11 @@ struct ChargingView: View {
 
                 // Technical Live Telemetry (only when charging / plugged)
                 if charging || gunConnected {
+                    let rows = liveTelemetryRows
                     VStack(spacing: 0) {
-                        techRow("Güç", sample?.chargingPowerKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—")
-                        techRow("Batarya voltajı", sample?.chargingVoltageV.map { "\(CarFormatters.decimal($0, digits: 0)) V" } ?? "—")
-                        techRow("Batarya akımı", sample?.chargingCurrentA.map { "\(CarFormatters.decimal($0, digits: 1)) A" } ?? "—")
-                        if sample?.isDcCharge != true {
-                            techRow("AC giriş", acInputText)
+                        ForEach(Array(rows.enumerated()), id: \.offset) { idx, row in
+                            techRow(row.label, row.value, showDivider: idx < rows.count - 1)
                         }
-                        techRow("Kalan süre", CarFormatters.durationMinutes(sample?.chargeRemainingMin), showDivider: false)
                     }
                     .carSurface(cornerRadius: 16)
                 }
@@ -385,9 +390,53 @@ struct ChargingView: View {
         return "Kablo takılı değil"
     }
 
+    private var liveTelemetryRows: [(label: String, value: String)] {
+        var rows: [(label: String, value: String)] = [
+            ("Batarya", batterySummaryText),
+        ]
+        if sample?.isDcCharge == true {
+            if let req = dcRequestText {
+                rows.append(("DC Talep", req))
+            }
+        } else {
+            rows.append(("AC Giriş", acInputText))
+            if let loss = sample?.chargeLossKw {
+                rows.append(("Isıtma / Kayıp", "\(CarFormatters.decimal(loss, digits: 2)) kW"))
+            }
+        }
+        if let dur = sample?.chargingDurationMin, dur > 0 {
+            rows.append(("Geçen süre", CarFormatters.durationMinutes(dur)))
+        }
+        if let km = sample?.mileageSinceChargeKm, km > 0 {
+            rows.append(("Bu şarjda alınan yol", "\(CarFormatters.decimal(km, digits: 1)) km"))
+        }
+        rows.append(("Kalan süre", CarFormatters.durationMinutes(sample?.chargeRemainingMin)))
+        return rows
+    }
+
+    private var batterySummaryText: String {
+        let v = sample?.chargingVoltageV.map { "\(CarFormatters.decimal($0, digits: 0)) V" } ?? "—"
+        let a = sample?.chargingCurrentA.map { "\(CarFormatters.decimal($0, digits: 1)) A" } ?? "—"
+        let kw = sample?.chargingPowerKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—"
+        return "\(v) · \(a) · \(kw)"
+    }
+
+    private var dcRequestText: String? {
+        guard let reqA = sample?.chargeRequestedCurrentA, reqA > 0 else { return nil }
+        let aText = "\(CarFormatters.decimal(reqA, digits: 1)) A"
+        if let expKw = sample?.expectedPowerKw {
+            return "\(aText) · \(CarFormatters.decimal(expKw, digits: 1)) kW"
+        }
+        return aText
+    }
+
     private var acInputText: String {
         guard let v = sample?.chargeAcVoltageV, let a = sample?.chargeAcCurrentA else { return "—" }
-        return "\(Int(v.rounded())) V · \(CarFormatters.decimal(a, digits: 1)) A"
+        let base = "\(Int(v.rounded())) V · \(CarFormatters.decimal(a, digits: 1)) A"
+        if let kw = sample?.acInputKw {
+            return "\(base) · \(CarFormatters.decimal(kw, digits: 1)) kW"
+        }
+        return base
     }
 
     private func techRow(_ label: String, _ value: String, showDivider: Bool = true) -> some View {

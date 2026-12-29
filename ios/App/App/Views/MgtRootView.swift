@@ -29,8 +29,10 @@ struct MgtRootView: View {
                                 LocationView()
                             case .tripsHistory, .drive:
                                 TripsHistoryView()
-                            case .batteryReports, .charts:
-                                BatteryReportsView()
+                            case .batteryReports:
+                                BatteryReportsView(initialTab: .overview)
+                            case .charts:
+                                BatteryReportsView(initialTab: .telemetry)
                             case .schedule:
                                 ScheduleView()
                             case .settings:
@@ -42,7 +44,15 @@ struct MgtRootView: View {
                 .transition(.opacity)
             }
 
-            if let toast = store.toast {
+            if let status = store.commandStatus {
+                MgtCommandStatusBanner(status: status) {
+                    store.dismissCommandStatus()
+                }
+                .padding(.top, 8)
+                .padding(.horizontal, 16)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(55)
+            } else if let toast = store.toast {
                 MgtToastBanner(toast: toast)
                     .padding(.top, 8)
                     .padding(.horizontal, 16)
@@ -114,6 +124,61 @@ private struct MgtToastBanner: View {
         .carSurface(
             cornerRadius: 22,
             strokeColor: toast.isError ? CarTheme.warning.opacity(0.4) : CarTheme.hairlineStrong
+        )
+    }
+}
+
+private struct MgtCommandStatusBanner: View {
+    let status: MgtCommandStatus
+    let onDismiss: () -> Void
+
+    private var accentColor: Color {
+        switch status.state {
+        case .sending, .verifying: return CarTheme.textPrimary
+        case .done, .demo: return CarTheme.charging
+        case .failed, .unconfirmed: return CarTheme.warning
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Group {
+                if status.state == .sending || status.state == .verifying {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(accentColor)
+                } else if status.state == .done || status.state == .demo {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                } else {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                }
+            }
+            Text(status.message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(CarTheme.textPrimary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(CarTheme.textSecondary)
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Kapat")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 9)
+        .carSurface(
+            cornerRadius: 22,
+            strokeColor: status.state == .failed || status.state == .unconfirmed
+                ? CarTheme.warning.opacity(0.45)
+                : (status.state == .done || status.state == .demo ? CarTheme.charging.opacity(0.35) : CarTheme.hairlineStrong)
         )
     }
 }

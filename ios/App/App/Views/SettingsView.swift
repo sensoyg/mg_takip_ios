@@ -16,10 +16,15 @@ struct SettingsView: View {
     @State private var minTripKmDraft = "0,3"
     private let minTripPresets: [Double] = [0.0, 0.2, 0.3, 0.5, 1.0, 2.0]
 
-    // Self-hosted tariff settings
+    // Self-hosted tariff & polling settings
     @State private var acPriceDraft = ""
     @State private var dcPriceDraft = ""
     @State private var isSavingTariffs = false
+    @State private var pollIdleMinDraft = "20"
+    @State private var pollNightMinDraft = "60"
+    @State private var activeWindowMinDraft = "5"
+    @State private var isSavingServerPolling = false
+    @State private var isSendingTestNotification = false
     @State private var isRunningBackup = false
 
     // Device keys
@@ -236,6 +241,62 @@ struct SettingsView: View {
                     }
                     .padding(.vertical, 4)
 
+                    // Server polling frequencies
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Sunucu Veri Çekme Sıklığı (dk)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(CarTheme.textSecondary)
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Park (5–720)").font(.caption2).foregroundStyle(CarTheme.textTertiary)
+                                TextField("20", text: $pollIdleMinDraft)
+                                    .keyboardType(.numberPad)
+                                    .monospacedDigit()
+                                    .foregroundStyle(CarTheme.textPrimary)
+                                    .padding(10)
+                                    .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Gece (15–1440)").font(.caption2).foregroundStyle(CarTheme.textTertiary)
+                                TextField("60", text: $pollNightMinDraft)
+                                    .keyboardType(.numberPad)
+                                    .monospacedDigit()
+                                    .foregroundStyle(CarTheme.textPrimary)
+                                    .padding(10)
+                                    .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Canlı (1–60)").font(.caption2).foregroundStyle(CarTheme.textTertiary)
+                                TextField("5", text: $activeWindowMinDraft)
+                                    .keyboardType(.numberPad)
+                                    .monospacedDigit()
+                                    .foregroundStyle(CarTheme.textPrimary)
+                                    .padding(10)
+                                    .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+                        HStack {
+                            Text("MG4Control aktif pencere ve iSmart bekleme süreleri")
+                                .font(.caption2)
+                                .foregroundStyle(CarTheme.textTertiary)
+                                .lineLimit(2)
+                            Spacer()
+                            Button {
+                                Task { await saveServerPolling() }
+                            } label: {
+                                if isSavingServerPolling {
+                                    ProgressView().controlSize(.small).tint(CarTheme.textPrimary)
+                                } else {
+                                    Text("Kaydet")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(CarTheme.textPrimary)
+                                }
+                            }
+                            .disabled(isSavingServerPolling)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
                     // Device keys
                     NavigationLink {
                         ServerDeviceKeysView(
@@ -291,6 +352,23 @@ struct SettingsView: View {
                             Spacer()
                             Text(formatBytes(bk.size))
                                 .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
+                        }
+                    }
+                }
+                .listRowBackground(CarTheme.surface)
+            } else {
+                Section("Veri Toplama") {
+                    NavigationLink {
+                        PollingSettingsView()
+                    } label: {
+                        HStack {
+                            Label("Veri Toplama Sıklığı", systemImage: "timer")
+                                .foregroundStyle(CarTheme.textPrimary)
+                            Spacer()
+                            Text(store.settings.holiday ? "Tatil" : (store.settings.idleOff ? "Manuel" : "\(store.settings.idleMin) dk"))
+                                .font(.footnote)
                                 .monospacedDigit()
                                 .foregroundStyle(CarTheme.textSecondary)
                         }
@@ -365,8 +443,6 @@ struct SettingsView: View {
 
             // Bildirimler
             Section("Bildirimler") {
-                infoRow("Sistem İzni", store.notificationsGranted ? "Açık" : "Kapalı")
-                infoRow("Canlı Etkinlik", store.liveActivitiesEnabled ? "Hazır" : "Kapalı")
                 if !store.notificationsGranted {
                     Button("Bildirim İzni İste") {
                         Task { await store.requestNotificationsPermission() }
@@ -413,6 +489,38 @@ struct SettingsView: View {
                 )
                 .tint(CarTheme.charging)
 
+                Button {
+                    Task {
+                        isSendingTestNotification = true
+                        defer { isSendingTestNotification = false }
+                        let res = await store.sendTestNotification()
+                        store.showToast(res.message, isError: !res.ok)
+                    }
+                } label: {
+                    HStack {
+                        Label("Test Bildirimi Gönder", systemImage: "bell.badge")
+                            .foregroundStyle(CarTheme.textPrimary)
+                        Spacer()
+                        if isSendingTestNotification {
+                            ProgressView().controlSize(.small).tint(CarTheme.textSecondary)
+                        }
+                    }
+                }
+                .disabled(isSendingTestNotification)
+            }
+            .listRowBackground(CarTheme.surface)
+
+            // Arka Plan Durumu
+            Section("Arka Plan Durumu") {
+                infoRow("Bildirim İzni", store.notificationsGranted ? "AÇIK" : "KAPALI")
+                infoRow("Arka Planda Yenileme", store.backgroundRefreshStatusLabel)
+                infoRow("Canlı Etkinlik", store.liveActivitiesEnabled ? "AÇIK" : "KAPALI")
+                infoRow(
+                    "Son Arka Plan Yenileme",
+                    store.lastBackgroundRefreshAt.map {
+                        CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: $0 / 1000.0))
+                    } ?? "Henüz yok"
+                )
                 Button("iOS Uygulama Ayarlarını Aç") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         UIApplication.shared.open(url)
@@ -443,6 +551,20 @@ struct SettingsView: View {
                 .tint(CarTheme.warning)
 
                 infoRow("Toplam ölçüm", "\(store.currentSamples.count)")
+                infoRow(
+                    "Veritabanı boyutu",
+                    ByteCountFormatter.string(fromByteCount: store.dbSizeBytes, countStyle: .file)
+                )
+                infoRow(
+                    "En eski ölçüm",
+                    store.oldestSampleTs.map {
+                        CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: $0 / 1000.0))
+                    } ?? "—"
+                )
+                infoRow(
+                    "Son 30 gün API",
+                    "\(store.apiUsage.requests) istek · \(formatBytes(Int64(store.apiUsage.bytes))) · \(store.apiUsage.errors) hata"
+                )
 
                 Button("Eski ölçümleri temizle") {
                     store.pruneOldSamples()
@@ -481,6 +603,7 @@ struct SettingsView: View {
         .navigationTitle("Ayarlar")
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            await store.refreshSystemStatus()
             syncDraftsFromStore()
             if store.isServerMode {
                 await store.refreshServerData()
@@ -537,6 +660,9 @@ struct SettingsView: View {
         if let srv = store.serverSettings {
             acPriceDraft = CarFormatters.decimal(srv.acPriceTry, digits: 2)
             dcPriceDraft = CarFormatters.decimal(srv.dcPriceTry, digits: 2)
+            pollIdleMinDraft = String(srv.pollIdleMin)
+            pollNightMinDraft = String(srv.pollNightMin)
+            activeWindowMinDraft = String(srv.mg4controlActiveWindowMin)
         }
     }
 
@@ -558,7 +684,31 @@ struct SettingsView: View {
         }
     }
 
+    private func saveServerPolling() async {
+        guard let idle = Int(pollIdleMinDraft.trimmingCharacters(in: .whitespacesAndNewlines)), (5...720).contains(idle),
+              let night = Int(pollNightMinDraft.trimmingCharacters(in: .whitespacesAndNewlines)), (15...1440).contains(night),
+              let win = Int(activeWindowMinDraft.trimmingCharacters(in: .whitespacesAndNewlines)), (1...60).contains(win) else {
+            store.showToast("Geçerli değerler girin (Park 5–720, Gece 15–1440, Canlı 1–60).", isError: true)
+            return
+        }
+        isSavingServerPolling = true
+        defer { isSavingServerPolling = false }
+        do {
+            _ = try await store.updateServerSettings(
+                MgtServerSettingsPatch(
+                    pollIdleMin: idle,
+                    pollNightMin: night,
+                    mg4controlActiveWindowMin: win
+                )
+            )
+            syncDraftsFromStore()
+        } catch {
+            store.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
     private func formatBytes(_ bytes: Int64) -> String {
+        if bytes <= 0 { return "0 KB" }
         if bytes >= 1_048_576 {
             return "\(CarFormatters.decimal(Double(bytes) / 1_048_576.0, digits: 1)) MB"
         }
@@ -884,5 +1034,244 @@ private struct AddSavedPlaceSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Local Adaptive Polling Sub-View
+
+private struct PollingSettingsView: View {
+    @Environment(MgtAppStore.self) private var store
+
+    var body: some View {
+        List {
+            Section {
+                Toggle(
+                    "Parkta canlı sorguyu kapat",
+                    isOn: Binding(
+                        get: { store.settings.idleOff },
+                        set: { val in store.updateSettings { $0.idleOff = val } }
+                    )
+                )
+                .tint(CarTheme.charging)
+
+                if !store.settings.idleOff {
+                    Stepper(
+                        value: Binding(
+                            get: { min(720, max(5, store.settings.idleMin)) },
+                            set: { val in store.updateSettings { $0.idleMin = val } }
+                        ),
+                        in: 5...720,
+                        step: 5
+                    ) {
+                        HStack {
+                            Text("Park aralığı")
+                            Spacer()
+                            Text("\(store.settings.idleMin) dk")
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
+                        }
+                    }
+                }
+            } header: {
+                Text("Park Halinde")
+            }
+            .listRowBackground(CarTheme.surface)
+
+            Section {
+                Toggle(
+                    "Şarjda canlı sorguyu kapat",
+                    isOn: Binding(
+                        get: { store.settings.chargingOff },
+                        set: { val in store.updateSettings { $0.chargingOff = val } }
+                    )
+                )
+                .tint(CarTheme.charging)
+
+                if !store.settings.chargingOff {
+                    Stepper(
+                        value: Binding(
+                            get: { min(60, max(5, store.settings.chargingMin)) },
+                            set: { val in store.updateSettings { $0.chargingMin = val } }
+                        ),
+                        in: 5...60,
+                        step: 5
+                    ) {
+                        HStack {
+                            Text("Şarj aralığı")
+                            Spacer()
+                            Text("\(store.settings.chargingMin) dk")
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
+                        }
+                    }
+                }
+            } header: {
+                Text("Şarj Sırasında")
+            }
+            .listRowBackground(CarTheme.surface)
+
+            Section {
+                Toggle(
+                    "Sürüşte canlı sorguyu kapat",
+                    isOn: Binding(
+                        get: { store.settings.poweredOff },
+                        set: { val in store.updateSettings { $0.poweredOff = val } }
+                    )
+                )
+                .tint(CarTheme.charging)
+
+                if !store.settings.poweredOff {
+                    Stepper(
+                        value: Binding(
+                            get: { min(60, max(5, store.settings.poweredMin)) },
+                            set: { val in store.updateSettings { $0.poweredMin = val } }
+                        ),
+                        in: 5...60,
+                        step: 5
+                    ) {
+                        HStack {
+                            Text("Sürüş aralığı")
+                            Spacer()
+                            Text("\(store.settings.poweredMin) dk")
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
+                        }
+                    }
+                }
+            } header: {
+                Text("Sürüş / Açık")
+            }
+            .listRowBackground(CarTheme.surface)
+
+            Section {
+                Toggle(
+                    "Tatil modu",
+                    isOn: Binding(
+                        get: { store.settings.holiday },
+                        set: { val in store.updateSettings { $0.holiday = val } }
+                    )
+                )
+                .tint(CarTheme.charging)
+
+                if store.settings.holiday {
+                    Stepper(
+                        value: Binding(
+                            get: { min(1440, max(15, store.settings.holidayMin)) },
+                            set: { val in store.updateSettings { $0.holidayMin = val } }
+                        ),
+                        in: 15...1440,
+                        step: 15
+                    ) {
+                        HStack {
+                            Text("Tatil aralığı")
+                            Spacer()
+                            Text("\(store.settings.holidayMin) dk")
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
+                        }
+                    }
+                }
+
+                Stepper(
+                    value: Binding(
+                        get: { min(30, max(2, store.settings.cacheWatchMin)) },
+                        set: { val in store.updateSettings { $0.cacheWatchMin = val } }
+                    ),
+                    in: 2...30,
+                    step: 1
+                ) {
+                    HStack {
+                        Text("Önbellek kontrolü")
+                        Spacer()
+                        Text("\(store.settings.cacheWatchMin) dk")
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.textSecondary)
+                    }
+                }
+            } header: {
+                Text("Tatil ve Önbellek")
+            }
+            .listRowBackground(CarTheme.surface)
+
+            Section {
+                Toggle(
+                    "Sessiz saatler",
+                    isOn: Binding(
+                        get: { store.settings.quietEnabled },
+                        set: { val in store.updateSettings { $0.quietEnabled = val } }
+                    )
+                )
+                .tint(CarTheme.charging)
+
+                if store.settings.quietEnabled {
+                    DatePicker(
+                        "Başlangıç",
+                        selection: Binding(
+                            get: { parseTime(store.settings.quietStart, defaultHour: 23) },
+                            set: { d in store.updateSettings { $0.quietStart = formatTime(d) } }
+                        ),
+                        displayedComponents: .hourAndMinute
+                    )
+
+                    DatePicker(
+                        "Bitiş",
+                        selection: Binding(
+                            get: { parseTime(store.settings.quietEnd, defaultHour: 7) },
+                            set: { d in store.updateSettings { $0.quietEnd = formatTime(d) } }
+                        ),
+                        displayedComponents: .hourAndMinute
+                    )
+                }
+            } header: {
+                Text("Sessiz Saatler")
+            } footer: {
+                Text("Sessiz saatlerde araç park halindeyse canlı uyandırma sorgusu gönderilmez.")
+            }
+            .listRowBackground(CarTheme.surface)
+
+            Section {
+                Stepper(
+                    value: Binding(
+                        get: { min(3650, max(30, store.settings.retentionDays)) },
+                        set: { val in store.updateSettings { $0.retentionDays = val } }
+                    ),
+                    in: 30...3650,
+                    step: 30
+                ) {
+                    HStack {
+                        Text("Veri saklama süresi")
+                        Spacer()
+                        Text("\(store.settings.retentionDays) gün")
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.textSecondary)
+                    }
+                }
+            } header: {
+                Text("Saklama")
+            } footer: {
+                Text("Bu süreden eski yerel ölçümler otomatik olarak temizlenir (30–3650 gün).")
+            }
+            .listRowBackground(CarTheme.surface)
+        }
+        .scrollContentBackground(.hidden)
+        .background(CarTheme.background)
+        .navigationTitle("Veri Toplama Sıklığı")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func parseTime(_ hhmm: String, defaultHour: Int) -> Date {
+        let cal = Calendar.current
+        let parts = hhmm.split(separator: ":")
+        let h = parts.count == 2 ? (Int(parts[0]) ?? defaultHour) : defaultHour
+        let m = parts.count == 2 ? (Int(parts[1]) ?? 0) : 0
+        var comps = cal.dateComponents([.year, .month, .day], from: Date())
+        comps.hour = min(23, max(0, h))
+        comps.minute = min(59, max(0, m))
+        return cal.date(from: comps) ?? Date()
+    }
+
+    private func formatTime(_ date: Date) -> String {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
     }
 }

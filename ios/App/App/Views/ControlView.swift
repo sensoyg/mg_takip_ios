@@ -5,6 +5,8 @@ struct ControlView: View {
     @State private var showUnlockConfirm = false
     @State private var showTrunkConfirm = false
     @State private var showHornConfirm = false
+    @State private var showVentConfirm = false
+    @State private var showWindowsOpenConfirm = false
 
     private var sample: MgtSample? { store.currentSample }
     private var unit: String { store.settings.pressureUnit }
@@ -76,6 +78,46 @@ struct ControlView: View {
                 }
                 .padding(.horizontal, 20)
 
+                // Window controls (hidden on Comfort trim)
+                if !isComfort {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("CAM KONTROLÜ")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(CarTheme.textTertiary)
+                            .padding(.leading, 4)
+
+                        HStack(spacing: 10) {
+                            controlButton(
+                                icon: "arrow.up.to.line",
+                                label: "Kapat",
+                                busy: store.sendingSlots.contains("windows"),
+                                enabled: store.settings.allowWrite
+                            ) {
+                                Task { await store.sendCommand("windows_close", slot: "windows") }
+                            }
+
+                            controlButton(
+                                icon: "wind",
+                                label: "Havalandır",
+                                busy: store.sendingSlots.contains("windows"),
+                                enabled: store.settings.allowWrite && store.settings.allowSensitive
+                            ) {
+                                showVentConfirm = true
+                            }
+
+                            controlButton(
+                                icon: "arrow.down.to.line",
+                                label: "Aç",
+                                busy: store.sendingSlots.contains("windows"),
+                                enabled: store.settings.allowWrite && store.settings.allowSensitive
+                            ) {
+                                showWindowsOpenConfirm = true
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+
                 // Body & Vehicle Telemetry List
                 VStack(spacing: 0) {
                     statusRow(
@@ -88,6 +130,13 @@ struct ControlView: View {
                             "Camlar",
                             MgtAnalytics.openBodyLabel(count: sample?.windowsOpen, mask: sample?.windowsOpenMask, noun: "cam"),
                             alert: (sample?.windowsOpen ?? 0) > 0
+                        )
+                    }
+                    if let sunroof = sample?.sunroofOpen {
+                        statusRow(
+                            "Sunroof",
+                            sunroof == 1 ? "Açık" : "Kapalı",
+                            alert: sunroof == 1
                         )
                     }
                     statusRow(
@@ -138,6 +187,18 @@ struct ControlView: View {
         .confirmationDialog("Korna çalıp farlar yanacak. Emin misin?", isPresented: $showHornConfirm, titleVisibility: .visible) {
             Button("Çalıştır") {
                 Task { await store.sendCommand("find_car", slot: "find_car") }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        }
+        .confirmationDialog("Camlar havalandırma aralığına indirilecek. Emin misin?", isPresented: $showVentConfirm, titleVisibility: .visible) {
+            Button("Havalandır") {
+                Task { await store.sendCommand("windows_ventilate", slot: "windows") }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        }
+        .confirmationDialog("Tüm camlar açılacak. Emin misin?", isPresented: $showWindowsOpenConfirm, titleVisibility: .visible) {
+            Button("Camları Aç", role: .destructive) {
+                Task { await store.sendCommand("windows_open", slot: "windows") }
             }
             Button("Vazgeç", role: .cancel) {}
         }

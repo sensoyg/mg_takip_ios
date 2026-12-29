@@ -173,4 +173,19 @@ final class MgtLocalDatabase: @unchecked Sendable {
             sqlite3_exec(db, "DELETE FROM samples;", nil, nil, nil)
         }
     }
+
+    func databaseFileSizeBytes() -> Int64 {
+        let fm = FileManager.default
+        let support = (try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false))
+            ?? fm.temporaryDirectory
+        let base = support.appendingPathComponent("mgtakip-mobile.db").path
+        var total: Int64 = 0
+        for path in [base, "\(base)-wal", "\(base)-shm"] {
+            if let attrs = try? fm.attributesOfItem(atPath: path),
+               let size = attrs[.size] as? NSNumber {
+                total += size.int64Value
+            }
+        }
+        return total
+    }
 }

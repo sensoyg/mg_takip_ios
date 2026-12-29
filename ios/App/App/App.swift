@@ -30,11 +30,11 @@ struct MgtTakipApp: App {
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
-                        if store.isSignedIn && !store.isDemo {
+                        if store.isSignedIn && !store.isDemo && !store.settings.dataPaused {
                             AppDelegate.scheduleNextRefresh()
                         }
                     } else if newPhase == .active {
-                        Task { await store.refreshSystemStatus() }
+                        Task { await store.onAppBecameActive() }
                     }
                 }
         }

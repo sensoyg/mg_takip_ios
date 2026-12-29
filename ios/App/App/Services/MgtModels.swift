@@ -255,6 +255,24 @@ struct MgtSample: Codable, Identifiable, Sendable {
     var isMoving: Bool { (speedKmh ?? 0) > 1.0 }
     var isPowered: Bool { engineOn == 1 || (powerMode ?? 0) > 0 }
 
+    var acInputKw: Double? {
+        guard let v = chargeAcVoltageV, let a = chargeAcCurrentA, v > 0, a > 0 else { return nil }
+        let kw = (v * a) / 1000.0
+        return kw.isFinite && kw > 0 ? kw : nil
+    }
+
+    var expectedPowerKw: Double? {
+        guard let reqA = chargeRequestedCurrentA, let v = chargingVoltageV, reqA > 0, v > 0 else { return nil }
+        let kw = (reqA * v) / 1000.0
+        return kw.isFinite && kw > 0 ? kw : nil
+    }
+
+    var chargeLossKw: Double? {
+        guard !isDcCharge, let input = acInputKw, let pack = chargingPowerKw, pack >= 0 else { return nil }
+        let loss = input - pack
+        return loss.isFinite && loss >= 0 ? loss : 0
+    }
+
     /// Fills sleeping/omitted vehicle state and sensor fields from an older sample
     /// without overriding genuine newer transitions (e.g. charging `1->0`, power clearing).
     /// Door/window counts and their bitmasks are coalesced together so they never disagree.
@@ -706,6 +724,154 @@ enum MgtAnalytics {
         }
         flush()
         return out.reversed()
+    }
+
+    static func buildDailyBalance(
+        from samples: [MgtSample],
+        days: Int,
+        minTripDistanceKm: Double
+    ) -> [MgtDailyBalancePoint] {
+        let cal = Calendar.current
+        let now = Date()
+        let startOfToday = cal.startOfDay(for: now)
+        guard let cutoffDate = cal.date(byAdding: .day, value: -max(1, days - 1), to: startOfToday) else {
+            return []
+        }
+        let cutoffMs = cutoffDate.timeIntervalSince1970 * 1000.0
+        let filtered = samples.filter { $0.ts >= cutoffMs }
+        let trips = buildTrips(from: filtered, minDistanceKm: minTripDistanceKm)
+        let idles = buildIdleSessions(from: filtered)
+
+        var driveByDay: [Date: Double] = [:]
+        var idleByDay: [Date: Double] = [:]
+        for t in trips {
+            let day = cal.startOfDay(for: Date(timeIntervalSince1970: t.startTs / 1000.0))
+            driveByDay[day, default: 0] += t.durationMinutes
+        }
+        for i in idles {
+            let day = cal.startOfDay(for: Date(timeIntervalSince1970: i.startTs / 1000.0))
+            idleByDay[day, default: 0] += i.durationMinutes
+        }
+
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+
+        var result: [MgtDailyBalancePoint] = []
+        let allDays = Set(driveByDay.keys).union(idleByDay.keys).sorted()
+        for day in allDays {
+            result.append(
+                MgtDailyBalancePoint(
+                    id: fmt.string(from: day),
+                    date: day,
+                    driveMin: driveByDay[day] ?? 0,
+                    idleMin: idleByDay[day] ?? 0
+                )
+            )
+        }
+        return result
+    }
+}
+
+// MARK: - Command Status, API Usage & Adaptive Polling
+
+enum MgtCommandState: String, Sendable, Equatable {
+    case sending
+    case verifying
+    case done
+    case failed
+    case unconfirmed
+    case demo
+}
+
+struct MgtCommandStatus: Identifiable, Equatable, Sendable {
+    var id: UUID = UUID()
+    var command: String
+    var label: String
+    var state: MgtCommandState
+    var message: String
+    var startedAt: Double = Date().timeIntervalSince1970 * 1000.0
+}
+
+struct MgtApiUsageStats: Codable, Sendable {
+    var requests: Int = 0
+    var bytes: Int = 0
+    var errors: Int = 0
+    var windowStartMs: Double = Date().timeIntervalSince1970 * 1000.0
+}
+
+struct MgtDailyBalancePoint: Identifiable, Sendable {
+    let id: String
+    let date: Date
+    let driveMin: Double
+    let idleMin: Double
+}
+
+enum MgtPollPlanner {
+    static let watchdogMinutes: Double = 360.0
+
+    private static func minutesSinceMidnight(_ hhmm: String) -> Int? {
+        let parts = hhmm.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
+        guard parts.count == 2,
+              let h = Int(parts[0]), (0...23).contains(h),
+              let m = Int(parts[1]), (0...59).contains(m) else {
+            return nil
+        }
+        return h * 60 + m
+    }
+
+    static func inQuietHours(now: Date = Date(), start: String, end: String) -> Bool {
+        guard let startMin = minutesSinceMidnight(start),
+              let endMin = minutesSinceMidnight(end),
+              startMin != endMin else {
+            return false
+        }
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: now)
+        let curMin = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        if startMin < endMin {
+            return curMin >= startMin && curMin < endMin
+        }
+        return curMin >= startMin || curMin < endMin
+    }
+
+    static func intervalMinutes(settings: MgtPollSettings, sample: MgtSample?, now: Date = Date()) -> Double? {
+        if let sample {
+            if sample.climateOn == 1 {
+                return 5.0
+            }
+            if sample.isCharging {
+                return settings.chargingOff ? nil : max(5.0, Double(settings.chargingMin))
+            }
+            if sample.isMoving || sample.isPowered {
+                return settings.poweredOff ? nil : max(5.0, Double(settings.poweredMin))
+            }
+        }
+        if settings.quietEnabled && inQuietHours(now: now, start: settings.quietStart, end: settings.quietEnd) {
+            return nil
+        }
+        if settings.holiday {
+            return max(15.0, Double(settings.holidayMin))
+        }
+        return settings.idleOff ? nil : max(5.0, Double(settings.idleMin))
+    }
+
+    static func nextPollTimestamp(
+        nowMs: Double,
+        settings: MgtPollSettings,
+        sample: MgtSample?,
+        failures: Int
+    ) -> Double {
+        let now = Date(timeIntervalSince1970: nowMs / 1000.0)
+        let liveBase = intervalMinutes(settings: settings, sample: sample, now: now) ?? watchdogMinutes
+        let parkedOrSleeping = sample == nil || (!sample!.isCharging && !sample!.isMoving && !sample!.isPowered && sample!.climateOn != 1)
+        let chosen: Double
+        if parkedOrSleeping && settings.cacheWatchMin >= 2 && Double(settings.cacheWatchMin) < liveBase {
+            chosen = max(2.0, Double(settings.cacheWatchMin))
+        } else {
+            chosen = liveBase
+        }
+        let backoff = failures > 0 ? min(180.0, chosen * pow(2.0, Double(min(failures, 4)))) : chosen
+        return nowMs + backoff * 60_000.0
     }
 }
 

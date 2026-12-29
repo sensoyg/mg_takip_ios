@@ -425,6 +425,49 @@ public final class MgtSaicClient: @unchecked Sendable {
         }
     }
 
+    public static func isRateLimitError(_ error: Error) -> Bool {
+        let lower = error.localizedDescription.lowercased()
+        let requiresPhysicalReset = lower.contains("physical") || lower.contains("key reset") || lower.contains("fiziksel anahtar")
+        if requiresPhysicalReset { return false }
+        return lower.contains("429")
+            || lower.contains("too frequent")
+            || lower.contains("rate limit")
+            || lower.contains("çok sık")
+            || lower.contains("cok sik")
+            || lower.contains("hız sınırı")
+    }
+
+    public static func friendlyErrorMessage(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Araç komutu gönderilemedi." }
+        let lower = trimmed.lowercased()
+        if lower.contains("physical") || lower.contains("key reset") {
+            return "Güvenlik kilidi aktif: aracı fiziksel anahtarla kilitleyip açmanız gerekiyor."
+        }
+        if lower.contains("hazard") || lower.contains("dörtlü") {
+            return "Dörtlü flaşörler açıkken uzaktan komut gönderilemez."
+        }
+        if lower.contains("powered on") || lower.contains("ignition") || lower.contains("driving") || lower.contains("araç açık") {
+            return "Araç çalışır durumdayken bu komut gönderilemez."
+        }
+        if lower.contains("revoked") || lower.contains("unauthorized") || lower.contains("401") || lower.contains("403") {
+            return "iSmart oturum yetkisi geçersiz. Ayarlar'dan yeniden giriş yapın."
+        }
+        if lower.contains("429") || lower.contains("too frequent") || lower.contains("rate limit") {
+            return "iSmart istek sınırı aşıldı. 10 dakika sonra tekrar deneyin."
+        }
+        if lower.contains("not locked") || lower.contains("already locked") {
+            return "Araç zaten istenen kilit durumunda."
+        }
+        if lower.contains("timeout") || lower.contains("timed out") || lower.contains("zaman aşımı") {
+            return "Araç zamanında yanıt vermedi (uyku modunda veya kapsama dışında olabilir)."
+        }
+        if lower.contains("code 6") || lower.contains("maintenance") || lower.contains("bakım") {
+            return "SAIC iSmart servisi şu an bakımda. Lütfen biraz sonra deneyin."
+        }
+        return trimmed
+    }
+
     // MARK: - Internal helpers
 
     private func withAuthRetry<T>(_ block: () async throws -> T) async throws -> T {

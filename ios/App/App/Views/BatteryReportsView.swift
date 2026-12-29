@@ -2,7 +2,12 @@ import Charts
 import SwiftUI
 
 struct BatteryReportsView: View {
-    @Environment(MgtAppStore.self) private var store
+    enum ReportTab: String, CaseIterable, Identifiable {
+        case overview = "Özet"
+        case telemetry = "Telemetri"
+        case balance = "Klima & Denge"
+        var id: String { rawValue }
+    }
 
     private enum MonthlyMetric: String, CaseIterable, Identifiable {
         case distance = "km"
@@ -11,19 +16,55 @@ struct BatteryReportsView: View {
         var id: String { rawValue }
     }
 
+    private struct BalanceSeriesPoint: Identifiable {
+        let id: String
+        let date: Date
+        let series: String
+        let minutes: Double
+    }
+
+    @Environment(MgtAppStore.self) private var store
+
+    let initialTab: ReportTab
+    @State private var selectedTab: ReportTab
     @State private var selectedMonthlyMetric: MonthlyMetric = .distance
+    @State private var balanceDays: Int = 30
+
+    init(initialTab: ReportTab = .overview) {
+        self.initialTab = initialTab
+        _selectedTab = State(initialValue: initialTab)
+    }
 
     private var health: MgtServerHealthReport? { store.serverHealth }
     private var sample: MgtSample? { store.currentSample }
     private var unit: String { store.settings.pressureUnit }
 
+    private var filteredBalanceSamples: [MgtSample] {
+        let cutoff = Date().timeIntervalSince1970 * 1000.0 - Double(balanceDays) * 86_400_000.0
+        return store.currentSamples.filter { $0.ts >= cutoff }
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                sohCard
-                batteryTempCard
-                tyresCard
-                monthlyReportsCard
+                Picker("Sekme", selection: $selectedTab) {
+                    ForEach(ReportTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                switch selectedTab {
+                case .overview:
+                    sohCard
+                    batteryTempCard
+                    tyresCard
+                    monthlyReportsCard
+                case .telemetry:
+                    ChartsView(embedded: true)
+                case .balance:
+                    balanceTabContent
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -31,7 +72,7 @@ struct BatteryReportsView: View {
         }
         .scrollIndicators(.hidden)
         .background(CarTheme.background)
-        .navigationTitle("Batarya & Raporlar")
+        .navigationTitle(selectedTab == .telemetry ? "Telemetri" : (selectedTab == .balance ? "Klima & Denge" : "Batarya & Raporlar"))
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             if store.isServerMode {
@@ -43,6 +84,184 @@ struct BatteryReportsView: View {
                 await store.refreshServerData()
             }
         }
+    }
+
+    // MARK: - Balance & Idle Sessions Tab
+
+    private var balanceTabContent: some View {
+        let dailyPoints = MgtAnalytics.buildDailyBalance(
+            from: store.currentSamples,
+            days: balanceDays,
+            minTripDistanceKm: store.settings.minTripDistanceKm
+        )
+        let idleSessions = MgtAnalytics.buildIdleSessions(from: filteredBalanceSamples)
+        let totalDriveMin = dailyPoints.reduce(0) { $0 + $1.driveMin }
+        let totalIdleMin = dailyPoints.reduce(0) { $0 + $1.idleMin }
+
+        let seriesPoints: [BalanceSeriesPoint] = dailyPoints.flatMap { pt in
+            [
+                BalanceSeriesPoint(id: "\(pt.id)-drive", date: pt.date, series: "Sürüş", minutes: pt.driveMin),
+                BalanceSeriesPoint(id: "\(pt.id)-idle", date: pt.date, series: "Klima / Bekleme", minutes: pt.idleMin),
+            ]
+        }
+
+        return VStack(spacing: 16) {
+            // Range selector
+            Picker("Aralık", selection: $balanceDays) {
+                Text("7g").tag(7)
+                Text("30g").tag(30)
+                Text("90g").tag(90)
+                Text("1y").tag(365)
+            }
+            .pickerStyle(.segmented)
+
+            // Totals
+            HStack(spacing: 10) {
+                balanceStatTile("Sürüş", CarFormatters.durationMinutes(totalDriveMin), tint: CarTheme.charging)
+                balanceStatTile("Klima / Bekleme", CarFormatters.durationMinutes(totalIdleMin), tint: HistoryPalette.altitudeAmber)
+                balanceStatTile("Oturum", "\(idleSessions.count)", tint: CarTheme.textPrimary)
+            }
+
+            // Dual-series Chart
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Günlük Sürüş / Klima Dengesi")
+                    .font(.headline)
+                    .foregroundStyle(CarTheme.textPrimary)
+
+                if dailyPoints.isEmpty {
+                    Text("Seçili aralıkta sürüş veya klima/bekleme kaydı yok.")
+                        .font(.subheadline)
+                        .foregroundStyle(CarTheme.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                } else {
+                    Chart(seriesPoints) { pt in
+                        if balanceDays <= 35 {
+                            BarMark(
+                                x: .value("Gün", pt.date, unit: .day),
+                                y: .value("Dakika", pt.minutes)
+                            )
+                            .foregroundStyle(by: .value("Tür", pt.series))
+                            .position(by: .value("Tür", pt.series))
+                            .cornerRadius(4)
+                        } else {
+                            LineMark(
+                                x: .value("Gün", pt.date, unit: .day),
+                                y: .value("Dakika", pt.minutes)
+                            )
+                            .foregroundStyle(by: .value("Tür", pt.series))
+                            .lineStyle(StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.monotone)
+                        }
+                    }
+                    .chartForegroundStyleScale([
+                        "Sürüş": CarTheme.charging,
+                        "Klima / Bekleme": HistoryPalette.altitudeAmber,
+                    ])
+                    .chartLegend(position: .bottom, spacing: 12)
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.4)).foregroundStyle(CarTheme.hairline)
+                            AxisValueLabel().foregroundStyle(CarTheme.textTertiary)
+                        }
+                    }
+                    .chartYAxis {
+                        AxisMarks(position: .leading) { value in
+                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(CarTheme.hairline)
+                            AxisValueLabel {
+                                if let m = value.as(Double.self) {
+                                    Text("\(Int(m.rounded())) dk")
+                                        .font(.caption2)
+                                        .monospacedDigit()
+                                        .foregroundStyle(CarTheme.textTertiary)
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 210)
+                }
+            }
+            .padding(16)
+            .carSurface(cornerRadius: 16)
+
+            // Idle / Climate Sessions List
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Klima & Bekleme Oturumları")
+                        .font(.headline)
+                        .foregroundStyle(CarTheme.textPrimary)
+                    Spacer()
+                    Text("\(idleSessions.count)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textSecondary)
+                }
+
+                if idleSessions.isEmpty {
+                    Text("Seçili aralıkta park halinde klima veya bekleme oturumu kaydedilmedi.")
+                        .font(.footnote)
+                        .foregroundStyle(CarTheme.textSecondary)
+                        .padding(.vertical, 12)
+                } else {
+                    VStack(spacing: 0) {
+                        let shown = Array(idleSessions.prefix(40))
+                        ForEach(Array(shown.enumerated()), id: \.element.id) { idx, session in
+                            VStack(spacing: 4) {
+                                HStack {
+                                    Text(CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: session.startTs / 1000.0)))
+                                        .font(.subheadline.weight(.medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(CarTheme.textPrimary)
+                                    Spacer()
+                                    Text(CarFormatters.durationMinutes(session.durationMinutes))
+                                        .font(.subheadline.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(HistoryPalette.altitudeAmber)
+                                }
+                                HStack(spacing: 8) {
+                                    Text(session.kind)
+                                    if let temp = session.cabinTempC {
+                                        Text("· \(Int(temp.rounded()))°C")
+                                    }
+                                    if let s = session.startSoc, let e = session.endSoc {
+                                        Text("· %\(Int(s.rounded())) → %\(Int(e.rounded()))")
+                                    }
+                                    Spacer()
+                                }
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
+                            }
+                            .padding(.vertical, 10)
+
+                            if idx < shown.count - 1 {
+                                CarHairline()
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .carSurface(cornerRadius: 16)
+        }
+    }
+
+    private func balanceStatTile(_ label: String, _ value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(CarTheme.textTertiary)
+                .lineLimit(1)
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .carSurface(cornerRadius: 12)
     }
 
     // MARK: - SoH Health Card

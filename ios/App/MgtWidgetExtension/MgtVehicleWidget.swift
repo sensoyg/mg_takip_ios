@@ -199,7 +199,7 @@ private struct MgtVehicleWidgetView: View {
             } else {
                 Spacer(minLength: 2)
                 carArtwork
-                    .frame(maxWidth: .infinity, maxHeight: 56)
+                    .frame(maxWidth: .infinity, maxHeight: 64)
                 Spacer(minLength: 2)
 
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -234,100 +234,110 @@ private struct MgtVehicleWidgetView: View {
     }
 
     private var mediumView: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(spacing: 10) {
+            if snap.empty {
                 HStack(spacing: 6) {
                     Text(snap.resolvedTitle)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CarTheme.textPrimary)
                         .lineLimit(1)
-                    if snap.demo == true {
-                        Text("DEMO")
-                            .font(.system(size: 9, weight: .semibold))
-                            .tracking(0.6)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(CarTheme.surface, in: Capsule())
-                            .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
-                            .foregroundStyle(CarTheme.textSecondary)
-                    }
+                    Spacer()
                 }
-
-                if snap.empty {
-                    Spacer()
-                    Text(snap.message ?? "Uygulamayı açıp aracınızı bağlayın.")
-                        .font(.caption)
-                        .foregroundStyle(CarTheme.textSecondary)
-                    Spacer()
-                } else {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("%\(socInt)")
-                            .font(.title.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(CarTheme.textPrimary)
-                        if snap.charging == true {
-                            Image(systemName: "bolt.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(CarTheme.charging)
+                Spacer()
+                Text(snap.message ?? "Uygulamayı açıp aracınızı bağlayın.")
+                    .font(.caption)
+                    .foregroundStyle(CarTheme.textSecondary)
+                Spacer()
+            } else {
+                HStack(alignment: .center, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Text(snap.resolvedTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CarTheme.textPrimary)
+                                .lineLimit(1)
+                            if snap.demo == true {
+                                Text("DEMO")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .tracking(0.5)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(CarTheme.surface, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+                                    .foregroundStyle(CarTheme.textSecondary)
+                            }
                         }
-                        Text(rangeText)
-                            .font(.subheadline.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(CarTheme.textSecondary)
-                    }
 
-                    ProgressView(value: socFraction)
-                        .tint(progressTint)
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text("%\(socInt)")
+                                .font(.title2.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textPrimary)
+                            if snap.charging == true {
+                                Image(systemName: "bolt.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(CarTheme.charging)
+                            }
+                            Text(rangeText)
+                                .font(.footnote.weight(.medium))
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
+                                .lineLimit(1)
+                        }
 
-                    HStack(spacing: 4) {
-                        Text(statusText)
-                            .font(.caption2)
-                            .monospacedDigit()
-                            .foregroundStyle(snap.charging == true ? CarTheme.charging : CarTheme.textSecondary)
-                            .lineLimit(1)
-                        if !updatedText.isEmpty {
-                            Text("· \(updatedText)")
+                        ProgressView(value: socFraction)
+                            .tint(progressTint)
+
+                        HStack(spacing: 4) {
+                            Text(statusText)
                                 .font(.caption2)
                                 .monospacedDigit()
-                                .foregroundStyle(CarTheme.textTertiary)
+                                .foregroundStyle(snap.charging == true ? CarTheme.charging : CarTheme.textSecondary)
+                                .lineLimit(1)
+                            if !updatedText.isEmpty {
+                                Text("· \(updatedText)")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(CarTheme.textTertiary)
+                                    .lineLimit(1)
+                            }
                         }
                     }
+                    .frame(minWidth: 118, maxWidth: 142, alignment: .leading)
+                    .layoutPriority(1)
 
-                    Spacer(minLength: 4)
+                    carArtwork
+                        .frame(maxWidth: .infinity, maxHeight: 94, alignment: .trailing)
+                }
+                .frame(maxHeight: .infinity)
 
-                    HStack(spacing: 8) {
-                        quickActionButton(
-                            slot: "lock",
-                            command: snap.lockCommand ?? (snap.locked == 1 ? "unlock" : "lock"),
-                            systemImage: snap.locked == 1 ? "lock.fill" : "lock.open.fill",
-                            accentColor: snap.locked == 0 ? CarTheme.warning : nil,
-                            enabled: snap.lockEnabled ?? true
-                        )
-                        quickActionButton(
-                            slot: "climate",
-                            command: snap.climateCommand ?? (snap.climateOn == 1 ? "climate_off" : "climate_on"),
-                            systemImage: "fan",
-                            accentColor: snap.climateOn == 1 ? CarTheme.heating : nil,
-                            enabled: snap.climateEnabled ?? true
-                        )
-                        quickActionButton(
-                            slot: "charge",
-                            command: snap.chargeCommand ?? (snap.charging == true ? "charge_stop" : "charge_start"),
-                            systemImage: "bolt.fill",
-                            accentColor: snap.charging == true ? CarTheme.charging : nil,
-                            enabled: snap.chargeEnabled ?? true
-                        )
-                    }
+                HStack(spacing: 8) {
+                    quickActionButton(
+                        slot: "lock",
+                        command: snap.lockCommand ?? (snap.locked == 1 ? "unlock" : "lock"),
+                        systemImage: snap.locked == 1 ? "lock.fill" : "lock.open.fill",
+                        accentColor: snap.locked == 0 ? CarTheme.warning : nil,
+                        enabled: snap.lockEnabled ?? true
+                    )
+                    quickActionButton(
+                        slot: "climate",
+                        command: snap.climateCommand ?? (snap.climateOn == 1 ? "climate_off" : "climate_on"),
+                        systemImage: "fan",
+                        accentColor: snap.climateOn == 1 ? CarTheme.heating : nil,
+                        enabled: snap.climateEnabled ?? true
+                    )
+                    quickActionButton(
+                        slot: "charge",
+                        command: snap.chargeCommand ?? (snap.charging == true ? "charge_stop" : "charge_start"),
+                        systemImage: "bolt.fill",
+                        accentColor: snap.charging == true ? CarTheme.charging : nil,
+                        enabled: snap.chargeEnabled ?? true
+                    )
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if !snap.empty {
-                carArtwork
-                    .frame(width: 126)
-            }
         }
-        .padding(16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .widgetURL(URL(string: "mgtakip://open?path=/"))
     }
 
@@ -376,7 +386,7 @@ private struct MgtVehicleWidgetView: View {
             } else {
                 Spacer(minLength: 4)
                 carArtwork
-                    .frame(maxWidth: .infinity, maxHeight: 136)
+                    .frame(maxWidth: .infinity, maxHeight: 154)
                 Spacer(minLength: 4)
 
                 HStack(alignment: .firstTextBaseline) {
@@ -461,12 +471,12 @@ private struct MgtVehicleWidgetView: View {
                         .scaleEffect(0.75)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 14.5, weight: .medium))
                         .foregroundStyle(foreground)
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 34)
+            .frame(height: 36)
             .background(accentColor == nil ? CarTheme.surface : CarTheme.surfacePressed, in: shape)
             .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
         }
@@ -516,18 +526,40 @@ private struct MgtVehicleWidgetView: View {
     // MARK: - Lock Screen Accessories
 
     private var accessoryCircularView: some View {
-        ZStack {
+        let isCharging = snap.charging == true
+        let arcColor: Color = isCharging ? CarTheme.charging : .primary
+        let carWidth: CGFloat = 30
+        let carHeight: CGFloat = carWidth / 1.38
+
+        return ZStack {
             AccessoryWidgetBackground()
-            Gauge(value: socFraction) {
-                Image(systemName: snap.charging == true ? "bolt.fill" : "car.fill")
-                    .font(.system(size: 10, weight: .semibold))
-            } currentValueLabel: {
-                Text(snap.empty ? "—" : "\(socInt)")
-                    .font(.system(size: 16, weight: .bold))
-                    .monospacedDigit()
+
+            Circle()
+                .stroke(Color.primary.opacity(0.28), lineWidth: 5.5)
+                .padding(3)
+
+            Circle()
+                .trim(from: 0, to: snap.empty ? 0 : socFraction)
+                .stroke(
+                    arcColor,
+                    style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .padding(3)
+                .widgetAccentable()
+
+            MG4FrontSilhouetteShape()
+                .fill(Color.primary, style: FillStyle(eoFill: true))
+                .frame(width: carWidth, height: carHeight)
+                .offset(y: isCharging ? -2 : 0)
+
+            if isCharging {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(CarTheme.charging)
+                    .offset(y: carHeight * 0.45)
+                    .widgetAccentable()
             }
-            .gaugeStyle(.accessoryCircularCapacity)
-            .tint(snap.charging == true ? CarTheme.charging : .white)
         }
         .widgetURL(URL(string: "mgtakip://open?path=/"))
     }
@@ -566,5 +598,88 @@ private struct MgtVehicleWidgetView: View {
         )
         .monospacedDigit()
         .widgetURL(URL(string: "mgtakip://open?path=/"))
+    }
+}
+
+/// Symmetrical MG4 EV front silhouette drawn with even-odd cutouts so the
+/// windshield and signature angled headlights remain transparent across all
+/// iOS Lock Screen vibrant/accented rendering modes.
+private struct MG4FrontSilhouetteShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * w, y: rect.minY + y * h)
+        }
+        func mpt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + (1.0 - x) * w, y: rect.minY + y * h)
+        }
+
+        var path = Path()
+
+        // 1. Outer body contour (top center -> left side -> underbody -> mirrored right side)
+        path.move(to: pt(0.50, 0.08))
+        path.addCurve(to: pt(0.215, 0.165), control1: pt(0.36, 0.08), control2: pt(0.26, 0.095))
+        path.addCurve(to: pt(0.145, 0.355), control1: pt(0.18, 0.225), control2: pt(0.155, 0.305))
+        path.addLine(to: pt(0.115, 0.345))
+        path.addCurve(to: pt(0.045, 0.372), control1: pt(0.065, 0.335), control2: pt(0.045, 0.345))
+        path.addCurve(to: pt(0.105, 0.408), control1: pt(0.045, 0.398), control2: pt(0.065, 0.408))
+        path.addLine(to: pt(0.130, 0.405))
+        path.addCurve(to: pt(0.065, 0.590), control1: pt(0.095, 0.445), control2: pt(0.070, 0.505))
+        path.addCurve(to: pt(0.080, 0.805), control1: pt(0.060, 0.665), control2: pt(0.064, 0.755))
+        path.addLine(to: pt(0.080, 0.905))
+        path.addQuadCurve(to: pt(0.125, 0.950), control: pt(0.080, 0.950))
+        path.addLine(to: pt(0.205, 0.950))
+        path.addQuadCurve(to: pt(0.248, 0.905), control: pt(0.245, 0.950))
+        path.addLine(to: pt(0.252, 0.835))
+        path.addLine(to: pt(0.50, 0.835))
+        // Right half (exact mirror in reverse)
+        path.addLine(to: mpt(0.252, 0.835))
+        path.addLine(to: mpt(0.248, 0.905))
+        path.addQuadCurve(to: mpt(0.205, 0.950), control: mpt(0.245, 0.950))
+        path.addLine(to: mpt(0.125, 0.950))
+        path.addQuadCurve(to: mpt(0.080, 0.905), control: mpt(0.080, 0.950))
+        path.addLine(to: mpt(0.080, 0.805))
+        path.addCurve(to: mpt(0.065, 0.590), control1: mpt(0.064, 0.755), control2: mpt(0.060, 0.665))
+        path.addCurve(to: mpt(0.130, 0.405), control1: mpt(0.070, 0.505), control2: mpt(0.095, 0.445))
+        path.addLine(to: mpt(0.105, 0.408))
+        path.addCurve(to: mpt(0.045, 0.372), control1: mpt(0.065, 0.408), control2: mpt(0.045, 0.398))
+        path.addCurve(to: mpt(0.115, 0.345), control1: mpt(0.045, 0.345), control2: mpt(0.065, 0.335))
+        path.addLine(to: mpt(0.145, 0.355))
+        path.addCurve(to: mpt(0.215, 0.165), control1: mpt(0.155, 0.305), control2: mpt(0.18, 0.225))
+        path.addCurve(to: pt(0.50, 0.08), control1: mpt(0.26, 0.095), control2: mpt(0.36, 0.08))
+        path.closeSubpath()
+
+        // 2. Windshield cutout (even-odd)
+        path.move(to: pt(0.50, 0.155))
+        path.addCurve(to: pt(0.250, 0.215), control1: pt(0.37, 0.155), control2: pt(0.285, 0.165))
+        path.addCurve(to: pt(0.185, 0.362), control1: pt(0.222, 0.258), control2: pt(0.198, 0.320))
+        path.addQuadCurve(to: pt(0.218, 0.400), control: pt(0.175, 0.398))
+        path.addCurve(to: pt(0.50, 0.382), control1: pt(0.31, 0.388), control2: pt(0.41, 0.382))
+        path.addCurve(to: mpt(0.218, 0.400), control1: mpt(0.41, 0.382), control2: mpt(0.31, 0.388))
+        path.addQuadCurve(to: mpt(0.185, 0.362), control: mpt(0.175, 0.398))
+        path.addCurve(to: mpt(0.250, 0.215), control1: mpt(0.198, 0.320), control2: mpt(0.222, 0.258))
+        path.addCurve(to: pt(0.50, 0.155), control1: mpt(0.285, 0.165), control2: mpt(0.37, 0.155))
+        path.closeSubpath()
+
+        // 3. Left MG4 sharp LED headlight cutout
+        path.move(to: pt(0.115, 0.502))
+        path.addCurve(to: pt(0.332, 0.596), control1: pt(0.180, 0.518), control2: pt(0.268, 0.550))
+        path.addQuadCurve(to: pt(0.322, 0.618), control: pt(0.342, 0.608))
+        path.addCurve(to: pt(0.120, 0.588), control1: pt(0.242, 0.624), control2: pt(0.168, 0.615))
+        path.addQuadCurve(to: pt(0.105, 0.522), control: pt(0.102, 0.562))
+        path.addQuadCurve(to: pt(0.115, 0.502), control: pt(0.106, 0.500))
+        path.closeSubpath()
+
+        // 4. Right MG4 sharp LED headlight cutout (mirrored)
+        path.move(to: mpt(0.115, 0.502))
+        path.addCurve(to: mpt(0.332, 0.596), control1: mpt(0.180, 0.518), control2: mpt(0.268, 0.550))
+        path.addQuadCurve(to: mpt(0.322, 0.618), control: mpt(0.342, 0.608))
+        path.addCurve(to: mpt(0.120, 0.588), control1: mpt(0.242, 0.624), control2: mpt(0.168, 0.615))
+        path.addQuadCurve(to: mpt(0.105, 0.522), control: mpt(0.102, 0.562))
+        path.addQuadCurve(to: mpt(0.115, 0.502), control: mpt(0.106, 0.500))
+        path.closeSubpath()
+
+        return path
     }
 }
