@@ -11,6 +11,13 @@ DerivedData/
 .DS_Store
 .env
 .env.*
+!server/.env.example
 *.pem
 *.key
 *.mobileprovision
+server/.venv/
+server/data/
+server/__pycache__/
+server/**/__pycache__/
+*.pyc
+.pytest_cache/

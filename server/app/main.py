@@ -1,0 +1,903 @@
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+import logging
+import re
+import time
+import zlib
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, AsyncIterator
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import ServerConfig, load_config
+from .cost import apply_charge_cost, compute_weighted_energy_price, get_tariffs, recalculate_weighted_trips
+from .db import Database
+from .poller import AdaptivePoller
+from .saic.client import SaicClient, SaicError
+from .saic.regions import REGIONS
+from .security import SecretBox, load_or_create_secret_key
+from .telemetry import (
+    _charge_dict,
+    _trip_dict,
+    build_charge_comparison,
+    build_health_report,
+    export_charge_csv,
+    export_trip_csv,
+    export_trip_gpx,
+    get_charge_detail,
+    get_trip_detail,
+    ingest_batch,
+)
+
+logger = logging.getLogger("mgtakip.api")
+
+MAX_COMPRESSED_BODY_BYTES = 5 * 1024 * 1024  # 5 MiB
+MAX_DECOMPRESSED_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB
+BACKUP_FILENAME_RE = re.compile(r"^mgtakip-\d{8}-\d{6}\.sqlite\.gz$")
+SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+LOGIN_WINDOW_SEC = 600.0
+LOGIN_MAX_FAILS = 15
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=1, max_length=300)
+    name: str | None = Field(default="MG Takip", max_length=80)
+
+
+class ActionRequest(BaseModel):
+    action: str = Field(min_length=1, max_length=40)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class ChargeCostPatch(BaseModel):
+    costTry: float | None = Field(default=None, ge=0)
+    unitPriceTry: float | None = Field(default=None, ge=0)
+    currency: str | None = Field(default="TRY", max_length=8)
+
+
+class SettingsPatch(BaseModel):
+    acPriceTry: float | None = Field(default=None, ge=0, le=500)
+    dcPriceTry: float | None = Field(default=None, ge=0, le=500)
+    pollIdleMin: int | None = Field(default=None, ge=5, le=720)
+    pollNightMin: int | None = Field(default=None, ge=15, le=1440)
+    mg4controlActiveWindowMin: int | None = Field(default=None, ge=1, le=60)
+
+
+class IsmartConfigRequest(BaseModel):
+    region: str = Field(default="TR", max_length=8)
+    username: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=1, max_length=300)
+    usernameIsEmail: bool = True
+    phoneCountryCode: str | None = Field(default=None, max_length=12)
+
+
+class DeviceKeyCreateRequest(BaseModel):
+    label: str = Field(default="MG4Control", min_length=1, max_length=80)
+    vin: str | None = Field(default=None, max_length=32)
+
+
+def _safe_filename_part(value: str) -> str:
+    return SAFE_ID_RE.sub("_", value)[:64] or "export"
+
+
+def _decompress_gzip_limited(raw: bytes, max_bytes: int) -> bytes:
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    chunks: list[bytes] = []
+    total = 0
+    mv = memoryview(raw)
+    step = 65536
+    try:
+        for offset in range(0, len(mv), step):
+            out = decompressor.decompress(mv[offset : offset + step], max_length=max_bytes + 1 - total)
+            total += len(out)
+            if total > max_bytes:
+                raise HTTPException(status_code=413, detail="Decompressed payload exceeds 10 MB limit")
+            chunks.append(out)
+            while decompressor.unconsumed_tail:
+                out = decompressor.decompress(decompressor.unconsumed_tail, max_length=max_bytes + 1 - total)
+                total += len(out)
+                if total > max_bytes:
+                    raise HTTPException(status_code=413, detail="Decompressed payload exceeds 10 MB limit")
+                chunks.append(out)
+        tail = decompressor.flush()
+        total += len(tail)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail="Decompressed payload exceeds 10 MB limit")
+        chunks.append(tail)
+        if not decompressor.eof:
+            raise HTTPException(status_code=400, detail="Truncated gzip payload")
+    except HTTPException:
+        raise
+    except (zlib.error, gzip.BadGzipFile, OSError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid gzip payload: {exc}") from exc
+    return b"".join(chunks)
+
+
+async def _read_json_maybe_gzip(request: Request) -> dict[str, Any]:
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_DECOMPRESSED_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="Request payload too large")
+        except ValueError:
+            pass
+
+    raw = await request.body()
+    encoding = (request.headers.get("content-encoding") or "").lower()
+    is_gzip = "gzip" in encoding or (len(raw) >= 2 and raw[0] == 0x1F and raw[1] == 0x8B)
+    if is_gzip:
+        if len(raw) > MAX_COMPRESSED_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Compressed payload exceeds 5 MB limit")
+        raw = _decompress_gzip_limited(raw, MAX_DECOMPRESSED_BODY_BYTES)
+    elif len(raw) > MAX_DECOMPRESSED_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="Request payload exceeds 10 MB limit")
+
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail="JSON root must be an object")
+    return parsed
+
+
+def _get_settings_dict(db: Database, cfg: ServerConfig) -> dict[str, Any]:
+    stored = db.get_json_kv("server.settings") or {}
+    tariffs = get_tariffs(db, cfg)
+    return {
+        "acPriceTry": tariffs["acPriceTry"],
+        "dcPriceTry": tariffs["dcPriceTry"],
+        "pollIdleMin": max(5, int(stored.get("pollIdleMin") or cfg.poll_idle_min)),
+        "pollNightMin": max(15, int(stored.get("pollNightMin") or cfg.poll_night_min)),
+        "mg4controlActiveWindowMin": max(
+            1, int(stored.get("mg4controlActiveWindowMin") or cfg.mg4control_active_window_min)
+        ),
+        "timezone": cfg.timezone,
+        "domain": cfg.domain,
+        "backupRetainCount": cfg.backup_retain_count,
+    }
+
+
+def _resolve_vin(db: Database, requested_vin: str | None) -> str | None:
+    if requested_vin and requested_vin.strip():
+        return requested_vin.strip().upper()
+    vehicles = db.list_vehicles()
+    if vehicles:
+        return vehicles[0]["vin"]
+    return None
+
+
+def _seconds_until_next_backup(tz_name: str, target_hour: int = 4) -> float:
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = ZoneInfo("UTC")
+    now = datetime.now(tz)
+    nxt = now.replace(hour=target_hour, minute=0, second=0, microsecond=0)
+    if nxt <= now:
+        nxt += timedelta(days=1)
+    return max(60.0, (nxt - now).total_seconds())
+
+
+def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
+    cfg = load_config(config_overrides)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        db = Database(cfg.db_path, cfg.backup_dir)
+        box = SecretBox(load_or_create_secret_key(cfg.secret_key, cfg.secret_key_path))
+        db.ensure_admin_user(cfg.admin_email, cfg.admin_password)
+        poller = AdaptivePoller(db, box, cfg)
+
+        app.state.cfg = cfg
+        app.state.db = db
+        app.state.box = box
+        app.state.poller = poller
+        app.state.login_failures = defaultdict(deque)
+
+        backup_task: asyncio.Task[None] | None = None
+
+        async def _backup_loop() -> None:
+            while True:
+                wait_s = _seconds_until_next_backup(cfg.timezone, target_hour=4)
+                await asyncio.sleep(wait_s)
+                try:
+                    path = await asyncio.to_thread(db.create_backup, cfg.backup_retain_count)
+                    logger.info("Created daily backup: %s", path.name)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.exception("Daily backup failed: %s", exc)
+
+        if not cfg.disable_background:
+            poller.start()
+            backup_task = asyncio.create_task(_backup_loop(), name="mgt-daily-backup")
+
+        try:
+            yield
+        finally:
+            if backup_task:
+                backup_task.cancel()
+                try:
+                    await backup_task
+                except asyncio.CancelledError:
+                    pass
+            await poller.stop()
+            db.close()
+
+    app = FastAPI(title="MG Takip Self-Hosted", version="1.0.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next: Any) -> Response:
+        response: Response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
+        return response
+
+    def _get_db(request: Request) -> Database:
+        return request.app.state.db
+
+    def _get_cfg(request: Request) -> ServerConfig:
+        return request.app.state.cfg
+
+    def _get_box(request: Request) -> SecretBox:
+        return request.app.state.box
+
+    def _get_poller(request: Request) -> AdaptivePoller:
+        return request.app.state.poller
+
+    def require_user(request: Request, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        if not authorization or not authorization.lower().startswith("bearer "):
+            raise HTTPException(status_code=401, detail="Authentication required")
+        token = authorization[7:].strip()
+        user = _get_db(request).get_session_user(token)
+        if not user:
+            raise HTTPException(status_code=401, detail="Invalid or expired session token")
+        user["_token"] = token
+        return user
+
+    def require_device_key(
+        request: Request,
+        x_device_key: str | None = Header(default=None, alias="X-Device-Key"),
+    ) -> dict[str, Any]:
+        if not x_device_key:
+            raise HTTPException(status_code=401, detail="X-Device-Key header required")
+        dk = _get_db(request).verify_device_key(x_device_key.strip())
+        if not dk:
+            raise HTTPException(status_code=401, detail="Invalid or revoked device key")
+        return dk
+
+    # --- Health ---
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, Any]:
+        return {"ok": True, "status": "healthy", "version": "1.0.0", "serverTime": time.time() * 1000.0}
+
+    # --- Mobile / Web Auth ---
+
+    @app.post("/api/mobile/login")
+    async def mobile_login(body: LoginRequest, request: Request) -> JSONResponse:
+        client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
+            request.client.host if request.client else "unknown"
+        )
+        now = time.monotonic()
+        fails: deque[float] = request.app.state.login_failures[client_ip]
+        while fails and (now - fails[0]) > LOGIN_WINDOW_SEC:
+            fails.popleft()
+        if len(fails) >= LOGIN_MAX_FAILS:
+            return JSONResponse(
+                status_code=429,
+                content={"ok": False, "error": "too_many_attempts", "message": "Çok fazla deneme yapıldı."},
+            )
+
+        db = _get_db(request)
+        user = db.authenticate_user(body.email, body.password)
+        if not user:
+            fails.append(now)
+            return JSONResponse(
+                status_code=401,
+                content={"ok": False, "error": "invalid_credentials", "message": "E-posta veya şifre hatalı."},
+            )
+
+        fails.clear()
+        token = db.create_session(user["id"], name=body.name or "MG Takip")
+        return JSONResponse(
+            content={
+                "ok": True,
+                "pending": False,
+                "token": token,
+                "email": user["email"],
+                "userId": user["id"],
+                "isAdmin": user["isAdmin"],
+                "frozen": False,
+            }
+        )
+
+    @app.post("/api/mobile/register")
+    async def mobile_register() -> JSONResponse:
+        return JSONResponse(
+            status_code=403,
+            content={"ok": False, "error": "registration_closed", "message": "Yeni kayıtlar kapalı."},
+        )
+
+    @app.post("/api/v1/logout")
+    async def logout(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        _get_db(request).revoke_session(user["_token"])
+        return {"ok": True}
+
+    # --- Mobile Sync & Command Bridge (compatible with MgtServerClient.swift) ---
+
+    @app.get("/api/mobile/sync")
+    async def mobile_sync(
+        request: Request,
+        since: str | None = Query(default=None),
+        limit: int = Query(default=500, ge=1, le=2000),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        db = _get_db(request)
+        since_ms: float | None = None
+        if since and since.strip():
+            try:
+                since_ms = float(since.strip())
+            except ValueError:
+                since_ms = None
+        samples = db.list_samples_since(since_ms, limit=limit)
+        vehicles = db.list_vehicles()
+        max_ts = max((float(s.get("ts") or 0) for s in samples), default=since_ms or 0.0)
+        return {
+            "ok": True,
+            "cursor": str(int(max_ts)) if max_ts > 0 else "",
+            "vehicles": vehicles,
+            "samples": samples,
+            "serverTime": time.time() * 1000.0,
+        }
+
+    @app.post("/api/mobile/action")
+    async def mobile_action(
+        body: ActionRequest,
+        request: Request,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> JSONResponse:
+        db = _get_db(request)
+        poller = _get_poller(request)
+        action = body.action.strip().lower()
+        payload = body.payload or {}
+
+        if action in ("refresh", "poll"):
+            vin = _resolve_vin(db, str(payload.get("vin") or ""))
+            only = {vin} if vin else None
+            res = await poller.poll_once(force=True, only_vins=only)
+            if not res.get("ok"):
+                return JSONResponse(
+                    status_code=502,
+                    content={"ok": False, "error": res.get("reason") or "poll_failed", "message": res.get("error") or "Durum yenilenemedi."},
+                )
+            return JSONResponse(content={"ok": True, "message": "Araç durumu yenilendi.", "result": res})
+
+        if action != "command":
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "unsupported_action", "message": f"Desteklenmeyen işlem: {action}"},
+            )
+
+        vin = _resolve_vin(db, str(payload.get("vin") or ""))
+        command = str(payload.get("command") or "").strip()
+        if not vin or not command:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "missing_params", "message": "VIN veya komut eksik."},
+            )
+
+        client = poller.build_client()
+        if client is None:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "ismart_not_configured", "message": "Sunucuda SAIC iSmart hesabı bağlı değil."},
+            )
+
+        try:
+            msg = await client.execute_command(vin, command, payload)
+        except SaicError as err:
+            return JSONResponse(
+                status_code=401 if err.auth_failed else 502,
+                content={"ok": False, "error": "saic_error", "message": str(err)},
+            )
+
+        poller.trigger_poll_now(vin)
+        return JSONResponse(content={"ok": True, "message": msg})
+
+    # --- Write-Only MG4Control Ingest Endpoints (X-Device-Key ONLY) ---
+
+    @app.get("/api/ingest/mg4control/ping")
+    async def ingest_ping(dk: dict[str, Any] = Depends(require_device_key)) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "label": dk["label"],
+            "vin": dk["vin"],
+            "serverTime": time.time() * 1000.0,
+        }
+
+    @app.post("/api/ingest/mg4control/batch")
+    async def ingest_mg4control_batch(
+        request: Request,
+        dk: dict[str, Any] = Depends(require_device_key),
+    ) -> JSONResponse:
+        payload = await _read_json_maybe_gzip(request)
+        try:
+            result = ingest_batch(_get_db(request), _get_cfg(request), payload, bound_vin=dk["vin"])
+        except ValueError as exc:
+            status = 403 if "different VIN" in str(exc) else 400
+            return JSONResponse(status_code=status, content={"ok": False, "error": str(exc)})
+        return JSONResponse(content=result)
+
+    @app.post("/api/ingest/mg4control/history")
+    async def ingest_mg4control_history(
+        request: Request,
+        dk: dict[str, Any] = Depends(require_device_key),
+    ) -> JSONResponse:
+        payload = await _read_json_maybe_gzip(request)
+        try:
+            result = ingest_batch(_get_db(request), _get_cfg(request), payload, bound_vin=dk["vin"])
+        except ValueError as exc:
+            status = 403 if "different VIN" in str(exc) else 400
+            return JSONResponse(status_code=status, content={"ok": False, "error": str(exc)})
+        return JSONResponse(content=result)
+
+    # --- Authenticated Web Dashboard API (/api/v1/*) ---
+
+    @app.get("/api/v1/overview")
+    async def v1_overview(
+        request: Request,
+        vin: str | None = Query(default=None),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        db = _get_db(request)
+        cfg = _get_cfg(request)
+        poller = _get_poller(request)
+        vehicles = db.list_vehicles()
+        active_vin = _resolve_vin(db, vin)
+        now_ms = time.time() * 1000.0
+        settings = _get_settings_dict(db, cfg)
+        active_window_ms = settings["mg4controlActiveWindowMin"] * 60_000.0
+
+        latest_sample = db.latest_sample(active_vin) if active_vin else None
+        latest_1hz_row = (
+            db.query_one("SELECT * FROM telemetry_1hz WHERE vin = ? ORDER BY ts DESC LIMIT 1", (active_vin,))
+            if active_vin
+            else None
+        )
+        latest_1hz = dict(latest_1hz_row) if latest_1hz_row else None
+        last_1hz_ts = float(latest_1hz["ts"]) if latest_1hz and latest_1hz.get("ts") else None
+        mg4_live = bool(last_1hz_ts and (now_ms - last_1hz_ts) <= active_window_ms)
+
+        trip_stats = (
+            db.query_one(
+                """
+                SELECT COUNT(*) AS cnt,
+                       COALESCE(SUM(distance_km), 0) AS km,
+                       COALESCE(SUM(net_kwh), 0) AS net_kwh,
+                       COALESCE(SUM(regen_kwh), 0) AS regen_kwh,
+                       COALESCE(SUM(cost_try), 0) AS cost_try
+                FROM trips WHERE vin = ?
+                """,
+                (active_vin,),
+            )
+            if active_vin
+            else None
+        )
+        charge_stats = (
+            db.query_one(
+                """
+                SELECT COUNT(*) AS cnt,
+                       COALESCE(SUM(energy_kwh), 0) AS kwh,
+                       COALESCE(SUM(cost_try), 0) AS cost_try
+                FROM charges WHERE vin = ?
+                """,
+                (active_vin,),
+            )
+            if active_vin
+            else None
+        )
+        point_count_row = (
+            db.query_one("SELECT COUNT(*) AS cnt FROM telemetry_1hz WHERE vin = ?", (active_vin,))
+            if active_vin
+            else None
+        )
+        weighted_price = compute_weighted_energy_price(db, cfg, active_vin) if active_vin else settings["acPriceTry"]
+
+        acct = db.get_json_kv("ismart.account")
+        ismart_summary = {
+            "linked": bool(acct and acct.get("username")),
+            "region": acct.get("region") if acct else None,
+            "username": acct.get("username") if acct else None,
+            "status": acct.get("status") if acct else "unconfigured",
+            "lastError": acct.get("lastError") if acct else None,
+            "tokenExpiresAt": acct.get("tokenExpiresAt") if acct else None,
+        }
+
+        db_size = cfg.db_path.stat().st_size if cfg.db_path.exists() else 0
+        backups = db.list_backups()
+
+        return {
+            "ok": True,
+            "user": {"email": user["email"], "isAdmin": user["isAdmin"]},
+            "vehicles": vehicles,
+            "activeVin": active_vin,
+            "latestSample": latest_sample,
+            "latest1hz": latest_1hz,
+            "mg4controlLastSeenAt": last_1hz_ts,
+            "mg4controlLive": mg4_live,
+            "poller": poller.last_status,
+            "ismart": ismart_summary,
+            "totals": {
+                "tripCount": int(trip_stats["cnt"]) if trip_stats else 0,
+                "distanceKm": round(float(trip_stats["km"]), 1) if trip_stats else 0.0,
+                "netKwh": round(float(trip_stats["net_kwh"]), 2) if trip_stats else 0.0,
+                "regenKwh": round(float(trip_stats["regen_kwh"]), 2) if trip_stats else 0.0,
+                "tripCostTry": round(float(trip_stats["cost_try"]), 2) if trip_stats else 0.0,
+                "chargeCount": int(charge_stats["cnt"]) if charge_stats else 0,
+                "chargedKwh": round(float(charge_stats["kwh"]), 2) if charge_stats else 0.0,
+                "chargeCostTry": round(float(charge_stats["cost_try"]), 2) if charge_stats else 0.0,
+                "raw1hzPoints": int(point_count_row["cnt"]) if point_count_row else 0,
+                "weightedEnergyPriceTry": weighted_price,
+            },
+            "storage": {
+                "dbSizeBytes": db_size,
+                "backupCount": len(backups),
+                "latestBackupAt": backups[0]["createdAt"] if backups else None,
+            },
+            "serverTime": now_ms,
+        }
+
+    @app.get("/api/v1/charges")
+    async def v1_charges(
+        request: Request,
+        vin: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        db = _get_db(request)
+        active_vin = _resolve_vin(db, vin)
+        if not active_vin:
+            return {"ok": True, "charges": []}
+        rows = db.query_all(
+            "SELECT * FROM charges WHERE vin = ? ORDER BY start_ts DESC LIMIT ?",
+            (active_vin, limit),
+        )
+        return {"ok": True, "charges": [_charge_dict(r) for r in rows]}
+
+    @app.get("/api/v1/charges/compare")
+    async def v1_charges_compare(
+        request: Request,
+        a: str = Query(min_length=1),
+        b: str = Query(min_length=1),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        comp = build_charge_comparison(_get_db(request), a, b)
+        if not comp["a"] or not comp["b"]:
+            raise HTTPException(status_code=404, detail="One or both charge sessions not found")
+        return {"ok": True, **comp}
+
+    @app.get("/api/v1/charges/{charge_id}")
+    async def v1_charge_detail(
+        charge_id: str,
+        request: Request,
+        maxPoints: int = Query(default=360, ge=20, le=2000),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        detail = get_charge_detail(_get_db(request), charge_id, max_points=maxPoints)
+        if not detail:
+            raise HTTPException(status_code=404, detail="Charge session not found")
+        return {"ok": True, **detail}
+
+    @app.patch("/api/v1/charges/{charge_id}/cost")
+    async def v1_charge_cost_patch(
+        charge_id: str,
+        body: ChargeCostPatch,
+        request: Request,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        updated = apply_charge_cost(
+            _get_db(request),
+            _get_cfg(request),
+            charge_id,
+            cost_try=body.costTry,
+            unit_price_try=body.unitPriceTry,
+            currency=body.currency,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Charge session not found")
+        return {"ok": True, "charge": _charge_dict(updated)}
+
+    @app.get("/api/v1/charges/{charge_id}/export")
+    async def v1_charge_export(
+        charge_id: str,
+        request: Request,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> Response:
+        csv_text = export_charge_csv(_get_db(request), charge_id)
+        if csv_text is None:
+            raise HTTPException(status_code=404, detail="Charge session not found")
+        fname = f"charge_{_safe_filename_part(charge_id)}.csv"
+        return PlainTextResponse(
+            content=csv_text,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+
+    @app.get("/api/v1/trips")
+    async def v1_trips(
+        request: Request,
+        vin: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        db = _get_db(request)
+        active_vin = _resolve_vin(db, vin)
+        if not active_vin:
+            return {"ok": True, "trips": []}
+        rows = db.query_all(
+            "SELECT * FROM trips WHERE vin = ? ORDER BY start_ts DESC LIMIT ?",
+            (active_vin, limit),
+        )
+        return {"ok": True, "trips": [_trip_dict(r) for r in rows]}
+
+    @app.get("/api/v1/trips/{trip_id}")
+    async def v1_trip_detail(
+        trip_id: str,
+        request: Request,
+        maxPoints: int = Query(default=360, ge=20, le=2000),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        detail = get_trip_detail(_get_db(request), trip_id, max_points=maxPoints)
+        if not detail:
+            raise HTTPException(status_code=404, detail="Trip not found")
+        return {"ok": True, **detail}
+
+    @app.get("/api/v1/trips/{trip_id}/export")
+    async def v1_trip_export(
+        trip_id: str,
+        request: Request,
+        fmt: str = Query(default="csv", alias="format"),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> Response:
+        db = _get_db(request)
+        safe_id = _safe_filename_part(trip_id)
+        if fmt.lower() == "gpx":
+            gpx_text = export_trip_gpx(db, trip_id)
+            if gpx_text is None:
+                raise HTTPException(status_code=404, detail="Trip not found")
+            return PlainTextResponse(
+                content=gpx_text,
+                media_type="application/gpx+xml; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="trip_{safe_id}.gpx"'},
+            )
+        csv_text = export_trip_csv(db, trip_id)
+        if csv_text is None:
+            raise HTTPException(status_code=404, detail="Trip not found")
+        return PlainTextResponse(
+            content=csv_text,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="trip_{safe_id}.csv"'},
+        )
+
+    @app.get("/api/v1/health")
+    async def v1_health(
+        request: Request,
+        vin: str | None = Query(default=None),
+        months: int = Query(default=12, ge=1, le=60),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        db = _get_db(request)
+        cfg = _get_cfg(request)
+        active_vin = _resolve_vin(db, vin)
+        if not active_vin:
+            return {
+                "ok": True,
+                "vin": None,
+                "latestSohPct": None,
+                "sohTrend": [],
+                "tyres": None,
+                "batteryTemp": None,
+                "weightedEnergyPriceTry": get_tariffs(db, cfg)["acPriceTry"],
+                "monthly": [],
+            }
+        return {"ok": True, **build_health_report(db, cfg, active_vin, months=months)}
+
+    @app.get("/api/v1/settings")
+    async def v1_settings_get(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        db = _get_db(request)
+        cfg = _get_cfg(request)
+        vin = _resolve_vin(db, None)
+        weighted = compute_weighted_energy_price(db, cfg, vin) if vin else get_tariffs(db, cfg)["acPriceTry"]
+        return {"ok": True, "settings": _get_settings_dict(db, cfg), "weightedEnergyPriceTry": weighted}
+
+    @app.put("/api/v1/settings")
+    async def v1_settings_put(
+        body: SettingsPatch,
+        request: Request,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        db = _get_db(request)
+        cfg = _get_cfg(request)
+        current = db.get_json_kv("server.settings") or {}
+        tariff_changed = False
+        for field_name in ("acPriceTry", "dcPriceTry", "pollIdleMin", "pollNightMin", "mg4controlActiveWindowMin"):
+            val = getattr(body, field_name)
+            if val is not None:
+                if field_name in ("acPriceTry", "dcPriceTry") and current.get(field_name) != val:
+                    tariff_changed = True
+                current[field_name] = val
+        db.set_json_kv("server.settings", current)
+        if tariff_changed:
+            for v in db.list_vehicles():
+                recalculate_weighted_trips(db, cfg, v["vin"])
+        vin = _resolve_vin(db, None)
+        weighted = compute_weighted_energy_price(db, cfg, vin) if vin else get_tariffs(db, cfg)["acPriceTry"]
+        return {"ok": True, "settings": _get_settings_dict(db, cfg), "weightedEnergyPriceTry": weighted}
+
+    # --- SAIC iSmart Account ---
+
+    @app.get("/api/v1/ismart")
+    async def v1_ismart_get(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        acct = _get_db(request).get_json_kv("ismart.account") or {}
+        return {
+            "ok": True,
+            "linked": bool(acct.get("username")),
+            "region": acct.get("region") or "TR",
+            "username": acct.get("username") or "",
+            "usernameIsEmail": bool(acct.get("usernameIsEmail", True)),
+            "phoneCountryCode": acct.get("phoneCountryCode") or "+90",
+            "status": acct.get("status") or "unconfigured",
+            "lastError": acct.get("lastError"),
+            "tokenExpiresAt": acct.get("tokenExpiresAt"),
+            "regions": [{"key": k, "label": spec.label} for k, spec in REGIONS.items()],
+        }
+
+    @app.post("/api/v1/ismart")
+    async def v1_ismart_set(
+        body: IsmartConfigRequest,
+        request: Request,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> JSONResponse:
+        db = _get_db(request)
+        box = _get_box(request)
+        poller = _get_poller(request)
+        region_key = body.region.strip().upper()
+        if region_key not in REGIONS:
+            return JSONResponse(status_code=400, content={"ok": False, "error": "invalid_region"})
+
+        client = SaicClient(
+            region=region_key,
+            username=body.username.strip(),
+            password=body.password,
+            username_is_email=body.usernameIsEmail,
+            phone_country_code=body.phoneCountryCode,
+        )
+        try:
+            access_token, expires_at_ms = await client.login()
+            vehicles = await client.list_vehicles()
+        except SaicError as err:
+            return JSONResponse(
+                status_code=401 if err.auth_failed else 502,
+                content={"ok": False, "error": "saic_login_failed", "message": str(err)},
+            )
+
+        db.set_kv("ismart.password.enc", box.encrypt(body.password))
+        db.set_kv("ismart.token.enc", box.encrypt(access_token))
+        db.set_json_kv(
+            "ismart.account",
+            {
+                "region": region_key,
+                "username": body.username.strip(),
+                "usernameIsEmail": body.usernameIsEmail,
+                "phoneCountryCode": body.phoneCountryCode,
+                "tokenExpiresAt": expires_at_ms,
+                "status": "ok",
+                "lastError": None,
+            },
+        )
+        for v in vehicles:
+            db.upsert_vehicle(v)
+        poller.trigger_poll_now()
+        return JSONResponse(content={"ok": True, "vehicles": vehicles})
+
+    @app.delete("/api/v1/ismart")
+    async def v1_ismart_delete(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        db = _get_db(request)
+        db.delete_kv("ismart.account")
+        db.delete_kv("ismart.password.enc")
+        db.delete_kv("ismart.token.enc")
+        return {"ok": True}
+
+    # --- MG4Control Write-Only Device Keys ---
+
+    @app.get("/api/v1/device-keys")
+    async def v1_device_keys_list(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        return {"ok": True, "keys": _get_db(request).list_device_keys()}
+
+    @app.post("/api/v1/device-keys")
+    async def v1_device_keys_create(
+        body: DeviceKeyCreateRequest,
+        request: Request,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        created = _get_db(request).create_device_key(body.label, body.vin)
+        return {"ok": True, "key": created}
+
+    @app.delete("/api/v1/device-keys/{key_id}")
+    async def v1_device_keys_delete(
+        key_id: str,
+        request: Request,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        revoked = _get_db(request).revoke_device_key(key_id)
+        if not revoked:
+            raise HTTPException(status_code=404, detail="Device key not found")
+        return {"ok": True}
+
+    # --- Hot SQLite Backups ---
+
+    @app.get("/api/v1/backups")
+    async def v1_backups_list(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        return {"ok": True, "backups": _get_db(request).list_backups()}
+
+    @app.post("/api/v1/backups/run")
+    async def v1_backups_run(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        db = _get_db(request)
+        cfg = _get_cfg(request)
+        path = await asyncio.to_thread(db.create_backup, cfg.backup_retain_count)
+        return {
+            "ok": True,
+            "created": {
+                "filename": path.name,
+                "size": path.stat().st_size,
+                "createdAt": path.stat().st_mtime * 1000.0,
+            },
+            "backups": db.list_backups(),
+        }
+
+    @app.get("/api/v1/backups/{filename}")
+    async def v1_backups_download(
+        filename: str,
+        request: Request,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> FileResponse:
+        if not BACKUP_FILENAME_RE.match(filename):
+            raise HTTPException(status_code=400, detail="Invalid backup filename")
+        cfg = _get_cfg(request)
+        backup_dir = cfg.backup_dir.resolve()
+        candidate = (backup_dir / filename).resolve()
+        if candidate.parent != backup_dir or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Backup file not found")
+        return FileResponse(
+            path=candidate,
+            media_type="application/gzip",
+            filename=filename,
+        )
+
+    # --- Web Dashboard Static Mount ---
+    if WEB_DIR.is_dir():
+        app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
+
+    return app
+
+
+app = create_app()

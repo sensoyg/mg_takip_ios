@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <title>MG Takip · Öz Sunucu</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
+
+  <!-- Login View -->
+  <main id="login-view" class="login-shell" hidden>
+    <section class="login-card">
+      <div class="brand-row">
+        <span class="brand-mark" aria-hidden="true">MG</span>
+        <div>
+          <h1 class="login-title">MG Takip</h1>
+          <p class="muted">Öz Sunucu · 1 Hz Telemetri</p>
+        </div>
+      </div>
+      <form id="login-form" class="stack-md" autocomplete="on">
+        <label class="field">
+          <span>E-posta</span>
+          <input id="login-email" name="email" type="email" autocomplete="username" required placeholder="admin@example.com">
+        </label>
+        <label class="field">
+          <span>Şifre</span>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required placeholder="••••••••">
+        </label>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button id="login-submit" class="btn btn-primary" type="submit">Giriş Yap</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- App Shell -->
+  <div id="app-view" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-brand">
+          <span class="brand-dot" id="live-dot" aria-hidden="true"></span>
+          <div>
+            <div class="topbar-title" id="vehicle-title">MG4</div>
+            <div class="topbar-subtitle" id="vehicle-subtitle">Yükleniyor…</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <select id="vehicle-select" class="select-compact" aria-label="Araç seç" hidden></select>
+          <button id="btn-refresh" class="btn btn-ghost" type="button" title="Araç durumunu yenile">Yenile</button>
+          <button id="btn-logout" class="btn btn-ghost" type="button">Çıkış</button>
+        </div>
+      </div>
+      <nav class="tab-bar" role="tablist" aria-label="Ana sekmeler">
+        <button class="tab-btn is-active" type="button" role="tab" aria-selected="true" data-tab="overview">Özet</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="charges">Şarj Eğrisi</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="trips">Yolculuklar</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="health">Sağlık &amp; Rapor</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="settings">Ayarlar</button>
+      </nav>
+    </header>
+
+    <main class="main-content">
+      <!-- Özet -->
+      <section id="tab-overview" class="tab-panel" role="tabpanel">
+        <div class="hero-card">
+          <div class="hero-main">
+            <div>
+              <div class="eyebrow" id="hero-status-label">Durum</div>
+              <div class="hero-soc"><span id="hero-soc">—</span><span class="hero-unit">%</span></div>
+              <div class="hero-range"><span id="hero-range">—</span> km menzil</div>
+            </div>
+            <div class="hero-meta-grid">
+              <div class="mini-stat"><span class="label">Kilometre</span><span class="val" id="hero-odo">—</span></div>
+              <div class="mini-stat"><span class="label">Dış / Batarya</span><span class="val" id="hero-temp">—</span></div>
+              <div class="mini-stat"><span class="label">Şarj Gücü</span><span class="val" id="hero-power">—</span></div>
+              <div class="mini-stat"><span class="label">Veri Kaynağı</span><span class="val" id="hero-source">—</span></div>
+            </div>
+          </div>
+          <div class="soc-track" aria-hidden="true"><div class="soc-fill" id="hero-soc-fill"></div></div>
+        </div>
+
+        <div class="kpi-grid">
+          <article class="surface stat-card">
+            <span class="label">Toplam Mesafe</span>
+            <span class="kpi-val" id="kpi-distance">—</span>
+            <span class="kpi-sub" id="kpi-trip-count">0 yolculuk</span>
+          </article>
+          <article class="surface stat-card">
+            <span class="label">Net Tüketim / Rejen</span>
+            <span class="kpi-val" id="kpi-net-kwh">—</span>
+            <span class="kpi-sub" id="kpi-regen-kwh">Rejen: —</span>
+          </article>
+          <article class="surface stat-card">
+            <span class="label">Toplam Şarj</span>
+            <span class="kpi-val" id="kpi-charged-kwh">—</span>
+            <span class="kpi-sub" id="kpi-charge-cost">0,00 TL</span>
+          </article>
+          <article class="surface stat-card">
+            <span class="label">Ağırlıklı Maliyet</span>
+            <span class="kpi-val" id="kpi-weighted-price">—</span>
+            <span class="kpi-sub" id="kpi-trip-cost">Yolculuk: —</span>
+          </article>
+          <article class="surface stat-card">
+            <span class="label">1 Hz Kayıt Sayısı</span>
+            <span class="kpi-val" id="kpi-raw-points">—</span>
+            <span class="kpi-sub" id="kpi-storage">DB: —</span>
+          </article>
+          <article class="surface stat-card">
+            <span class="label">Bağlantı</span>
+            <span class="kpi-val kpi-sm" id="kpi-ismart">—</span>
+            <span class="kpi-sub" id="kpi-mg4-seen">MG4Control: —</span>
+          </article>
+        </div>
+
+        <div class="split-2">
+          <article class="surface panel-card">
+            <div class="panel-head">
+              <h2>Son Şarjlar</h2>
+              <button class="link-btn" type="button" data-goto="charges">Tümü</button>
+            </div>
+            <div id="overview-charges" class="list-rows"></div>
+          </article>
+          <article class="surface panel-card">
+            <div class="panel-head">
+              <h2>Son Yolculuklar</h2>
+              <button class="link-btn" type="button" data-goto="trips">Tümü</button>
+            </div>
+            <div id="overview-trips" class="list-rows"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Şarj Eğrisi -->
+      <section id="tab-charges" class="tab-panel" role="tabpanel" hidden>
+        <div class="master-detail">
+          <aside class="surface list-pane">
+            <div class="panel-head">
+              <h2>Şarj Oturumları</h2>
+              <span class="muted" id="charges-count">0</span>
+            </div>
+            <div id="charges-list" class="session-list"></div>
+          </aside>
+
+          <div class="detail-pane stack-md">
+            <article class="surface panel-card">
+              <div class="panel-head wrap-head">
+                <div>
+                  <h2 id="charge-detail-title">Şarj seçin</h2>
+                  <p class="muted" id="charge-detail-sub">SoC → kW eğrisi ve batarya sıcaklığı</p>
+                </div>
+                <div class="btn-group">
+                  <button id="btn-charge-cost" class="btn btn-secondary" type="button" disabled>Fatura Düzenle</button>
+                  <button id="btn-charge-csv" class="btn btn-secondary" type="button" disabled>CSV</button>
+                </div>
+              </div>
+
+              <div class="metric-strip" id="charge-metrics"></div>
+
+              <div class="chart-toolbar">
+                <label class="inline-field">
+                  <span>Karşılaştır:</span>
+                  <select id="charge-compare-select" class="select-compact">
+                    <option value="">Tek oturum</option>
+                  </select>
+                </label>
+                <div class="legend-row">
+                  <span class="legend-item"><i class="swatch swatch-green"></i>Oturum A (kW)</span>
+                  <span class="legend-item"><i class="swatch swatch-orange"></i>Batarya (°C)</span>
+                  <span class="legend-item" id="compare-legend" hidden><i class="swatch swatch-blue"></i>Oturum B (kW)</span>
+                </div>
+              </div>
+
+              <div id="charge-chart" class="chart-box" aria-label="Şarj eğrisi grafiği"></div>
+              <div id="charge-readout" class="chart-readout muted">Eğri üzerinde gezerek anlık değerleri inceleyin.</div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Yolculuklar -->
+      <section id="tab-trips" class="tab-panel" role="tabpanel" hidden>
+        <div class="master-detail">
+          <aside class="surface list-pane">
+            <div class="panel-head">
+              <h2>Yolculuklar</h2>
+              <span class="muted" id="trips-count">0</span>
+            </div>
+            <div id="trips-list" class="session-list"></div>
+          </aside>
+
+          <div class="detail-pane stack-md">
+            <article class="surface panel-card">
+              <div class="panel-head wrap-head">
+                <div>
+                  <h2 id="trip-detail-title">Yolculuk seçin</h2>
+                  <p class="muted" id="trip-detail-sub">Rota, rakım, rejenerasyon ve maliyet</p>
+                </div>
+                <div class="btn-group">
+                  <button id="btn-trip-csv" class="btn btn-secondary" type="button" disabled>CSV</button>
+                  <button id="btn-trip-gpx" class="btn btn-secondary" type="button" disabled>GPX</button>
+                </div>
+              </div>
+
+              <div class="metric-strip" id="trip-metrics"></div>
+
+              <div class="chart-toolbar">
+                <div class="seg-group" role="group" aria-label="Rota renklendirme">
+                  <button class="seg-btn is-active" type="button" data-route-mode="speed">Hız</button>
+                  <button class="seg-btn" type="button" data-route-mode="power">Güç</button>
+                  <button class="seg-btn" type="button" data-route-mode="regen">Rejen / Tüketim</button>
+                </div>
+                <span class="muted" id="route-legend">—</span>
+              </div>
+
+              <div id="trip-map" class="map-box" aria-label="Yolculuk rota haritası"></div>
+
+              <div class="panel-subhead">
+                <h3>Hız / Güç / Rakım Profili</h3>
+              </div>
+              <div id="trip-chart" class="chart-box" aria-label="Yolculuk telemetri grafiği"></div>
+              <div id="trip-readout" class="chart-readout muted">Grafik üzerinde gezerek anlık değerleri inceleyin.</div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sağlık & Rapor -->
+      <section id="tab-health" class="tab-panel" role="tabpanel" hidden>
+        <div class="health-grid">
+          <article class="surface panel-card">
+            <div class="panel-head">
+              <h2>Batarya Sağlığı (SoH)</h2>
+              <span class="badge badge-green" id="health-soh-badge">—</span>
+            </div>
+            <div class="big-readout"><span id="health-soh-val">—</span><span class="hero-unit">%</span></div>
+            <p class="muted" id="health-batt-temp">Sıcaklık min / ort / maks: —</p>
+            <div id="soh-chart" class="chart-box chart-sm"></div>
+          </article>
+
+          <article class="surface panel-card">
+            <div class="panel-head">
+              <h2>Lastik Basıncı ve Sıcaklığı</h2>
+              <span class="muted" id="health-tyre-ts">—</span>
+            </div>
+            <div class="tyre-grid" id="tyre-grid">
+              <div class="tyre-card" id="tyre-fl"><span class="label">Ön Sol</span><span class="val">—</span><span class="sub">—</span></div>
+              <div class="tyre-card" id="tyre-fr"><span class="label">Ön Sağ</span><span class="val">—</span><span class="sub">—</span></div>
+              <div class="tyre-card" id="tyre-rl"><span class="label">Arka Sol</span><span class="val">—</span><span class="sub">—</span></div>
+              <div class="tyre-card" id="tyre-rr"><span class="label">Arka Sağ</span><span class="val">—</span><span class="sub">—</span></div>
+            </div>
+            <p class="muted" id="health-weighted-note">Ağırlıklı enerji birim fiyatı: —</p>
+          </article>
+        </div>
+
+        <article class="surface panel-card">
+          <div class="panel-head">
+            <h2 id="monthly-table-title">Aylık Özet</h2>
+          </div>
+          <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="monthly-table-title">
+            <table id="monthly-table">
+              <thead>
+                <tr>
+                  <th>Ay</th>
+                  <th class="num">Mesafe</th>
+                  <th class="num">Tüketim</th>
+                  <th class="num">Rejen</th>
+                  <th class="num">Ort.</th>
+                  <th class="num">Yolculuk TL</th>
+                  <th class="num">Şarj kWh</th>
+                  <th class="num">Şarj TL</th>
+                </tr>
+              </thead>
+              <tbody id="monthly-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- Ayarlar -->
+      <section id="tab-settings" class="tab-panel" role="tabpanel" hidden>
+        <div class="settings-grid">
+          <article class="surface panel-card">
+            <h2>Tarife &amp; Sorgulama</h2>
+            <form id="settings-form" class="stack-md">
+              <div class="form-row-2">
+                <label class="field">
+                  <span>AC Tarife (TL/kWh)</span>
+                  <input id="set-ac-price" type="number" step="0.01" min="0" required>
+                </label>
+                <label class="field">
+                  <span>DC Tarife (TL/kWh)</span>
+                  <input id="set-dc-price" type="number" step="0.01" min="0" required>
+                </label>
+              </div>
+              <div class="form-row-3">
+                <label class="field">
+                  <span>Park Sorgu (dk)</span>
+                  <input id="set-poll-idle" type="number" min="5" max="720" required>
+                </label>
+                <label class="field">
+                  <span>Gece 00–07 (dk)</span>
+                  <input id="set-poll-night" type="number" min="15" max="1440" required>
+                </label>
+                <label class="field">
+                  <span>MG4Control Pencere (dk)</span>
+                  <input id="set-mg4-win" type="number" min="1" max="60" required>
+                </label>
+              </div>
+              <p class="muted" id="settings-meta">—</p>
+              <div class="btn-group">
+                <button class="btn btn-primary" type="submit">Kaydet</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="surface panel-card">
+            <div class="panel-head">
+              <h2>SAIC iSmart Hesabı</h2>
+              <span class="badge" id="ismart-badge">Bağlı değil</span>
+            </div>
+            <p class="muted" id="ismart-desc">Uzaktan komut ve park hâlinde 12V dostu durum takibi için gereklidir. Şifre AES-256-GCM ile şifrelenir.</p>
+            <form id="ismart-form" class="stack-md">
+              <div class="form-row-2">
+                <label class="field">
+                  <span>Bölge</span>
+                  <select id="ismart-region"></select>
+                </label>
+                <label class="field">
+                  <span>Giriş Tipi</span>
+                  <select id="ismart-type">
+                    <option value="email">E-posta</option>
+                    <option value="phone">Telefon</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-row-2">
+                <label class="field">
+                  <span>E-posta / Telefon</span>
+                  <input id="ismart-user" type="text" required placeholder="driver@example.com">
+                </label>
+                <label class="field">
+                  <span>Ülke Kodu (tel.)</span>
+                  <input id="ismart-cc" type="text" value="+90" placeholder="+90">
+                </label>
+              </div>
+              <label class="field">
+                <span>iSmart Şifresi</span>
+                <input id="ismart-pass" type="password" required placeholder="••••••••">
+              </label>
+              <div class="btn-group">
+                <button class="btn btn-primary" type="submit">Doğrula ve Bağla</button>
+                <button id="btn-ismart-unlink" class="btn btn-danger" type="button" hidden>Bağlantıyı Kes</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="surface panel-card span-2">
+            <div class="panel-head wrap-head">
+              <div>
+                <h2>MG4Control Yazma Anahtarları (X-Device-Key)</h2>
+                <p class="muted">Yalnızca <code>/api/ingest/mg4control/*</code> uç noktalarına yazabilir. Araç komutu gönderemez veya veri okuyamaz.</p>
+              </div>
+            </div>
+            <form id="key-form" class="inline-form">
+              <input id="key-label" type="text" placeholder="Etiket (ör. MG4 Ekran)" required>
+              <input id="key-vin" type="text" placeholder="VIN kısıtı (opsiyonel)">
+              <button class="btn btn-primary" type="submit">Anahtar Oluştur</button>
+            </form>
+            <div class="table-wrapper" tabindex="0" role="region" aria-label="Cihaz anahtarları">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Etiket</th>
+                    <th>Önek</th>
+                    <th>VIN</th>
+                    <th>Son Kullanım</th>
+                    <th>Durum</th>
+                    <th>İşlem</th>
+                  </tr>
+                </thead>
+                <tbody id="keys-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="surface panel-card span-2">
+            <div class="panel-head wrap-head">
+              <div>
+                <h2>SQLite Yedekleri</h2>
+                <p class="muted">Her gün otomatik çevrimiçi gzip yedek alınır; en yeni 7 yedek saklanır.</p>
+              </div>
+              <button id="btn-backup-run" class="btn btn-secondary" type="button">Şimdi Yedekle</button>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-label="SQLite yedekleri">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Dosya</th>
+                    <th class="num">Boyut</th>
+                    <th>Tarih</th>
+                    <th>İndir</th>
+                  </tr>
+                </thead>
+                <tbody id="backups-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Native Modal Dialog: Charge Invoice Override -->
+  <dialog id="dialog-charge-cost" closedby="any">
+    <form id="charge-cost-form" class="dialog-body stack-md">
+      <div class="panel-head">
+        <h2>Şarj Faturası Düzenle</h2>
+        <button class="icon-close" type="button" data-close-dialog aria-label="Kapat">×</button>
+      </div>
+      <p class="muted" id="cost-dialog-meta">—</p>
+      <label class="field">
+        <span>Toplam Tutar (TL)</span>
+        <input id="cost-total-input" type="number" step="0.01" min="0" placeholder="ör. 412.50">
+      </label>
+      <label class="field">
+        <span>Birim Fiyat (TL/kWh) — toplam boşsa</span>
+        <input id="cost-unit-input" type="number" step="0.0001" min="0" placeholder="ör. 9.85">
+      </label>
+      <div class="btn-group end">
+        <button class="btn btn-ghost" type="button" data-close-dialog>Vazgeç</button>
+        <button class="btn btn-primary" type="submit">Güncelle</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Newly Created Device Key -->
+  <dialog id="dialog-new-key" closedby="any">
+    <div class="dialog-body stack-md">
+      <div class="panel-head">
+        <h2>Yeni Cihaz Anahtarı</h2>
+        <button class="icon-close" type="button" data-close-dialog aria-label="Kapat">×</button>
+      </div>
+      <p class="muted">Bu anahtar yalnızca bir kez gösterilir. MG4Control Bulut Eşitleme ayarlarına yapıştırın.</p>
+      <pre id="new-key-value" class="code-box"></pre>
+      <div class="btn-group end">
+        <button id="btn-copy-key" class="btn btn-secondary" type="button">Kopyala</button>
+        <button class="btn btn-primary" type="button" data-close-dialog>Tamam</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

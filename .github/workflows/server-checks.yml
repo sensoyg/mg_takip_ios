@@ -1,0 +1,54 @@
+name: Server Checks
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "server/**"
+      - "tests/saic-crypto-vectors.json"
+      - ".github/workflows/server-checks.yml"
+  pull_request:
+    paths:
+      - "server/**"
+      - "tests/saic-crypto-vectors.json"
+      - ".github/workflows/server-checks.yml"
+
+jobs:
+  pytest-and-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: server/requirements.txt
+
+      - name: Install server dependencies
+        run: python -m pip install -r server/requirements.txt
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check dashboard JS syntax
+        run: node --check server/app/web/app.js
+
+      - name: Run pytest suite
+        run: python -m pytest server/tests -v
+
+      - name: Validate Compose & workflow YAML
+        run: |
+          python -m pip install --quiet pyyaml
+          python - <<'PY'
+          import yaml
+          for path in ("server/docker-compose.yml", ".github/workflows/server-checks.yml", ".github/workflows/ios-build.yml"):
+              with open(path, "r", encoding="utf-8") as fh:
+                  yaml.safe_load(fh)
+          print("YAML files valid.")
+          PY

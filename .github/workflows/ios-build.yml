@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "server/**"
+      - ".github/workflows/server-checks.yml"
     tags:
       - "v*"
   workflow_dispatch:

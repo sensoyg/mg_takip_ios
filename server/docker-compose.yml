@@ -1,0 +1,57 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mgtakip-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      MGT_DATA_DIR: /data
+      TZ: ${MGT_TZ:-Europe/Istanbul}
+    volumes:
+      - ./data:/data
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: mgtakip-caddy
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      MGT_DOMAIN: ${MGT_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  duckdns:
+    image: lscr.io/linuxserver/duckdns:latest
+    container_name: mgtakip-duckdns
+    profiles: ["duckdns"]
+    restart: unless-stopped
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: ${MGT_TZ:-Europe/Istanbul}
+      SUBDOMAINS: ${MGT_DUCKDNS_SUBDOMAIN:-}
+      TOKEN: ${MGT_DUCKDNS_TOKEN:-}
+      LOG_FILE: "false"
+
+volumes:
+  caddy_data:
+  caddy_config:
