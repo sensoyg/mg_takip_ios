@@ -92,8 +92,15 @@ export interface StatusResp {
   basicVehicleStatus?: BasicStatus | null;
   statusTime?: number | null;
   gpsPosition?: {
+    gpsStatus?: number | null;
+    timeStamp?: number | null;
     wayPoint?: {
-      position?: { latitude?: number | null; longitude?: number | null } | null;
+      heading?: number | null;
+      position?: {
+        latitude?: number | null;
+        longitude?: number | null;
+        altitude?: number | null;
+      } | null;
       /** GPS speed in 0.1 km/h steps. */
       speed?: number | null;
     } | null;

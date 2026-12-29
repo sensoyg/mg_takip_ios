@@ -19,7 +19,13 @@ import {
   SaicUnreachableError,
   describeError,
 } from '../core/saic/client';
-import { executeIsmartCommand, pollLocalNow, refreshIsmartVehicles, probeIsmart } from './ismart';
+import {
+  executeIsmartCommand,
+  fetchVehicleLocation,
+  pollLocalNow,
+  refreshIsmartVehicles,
+  probeIsmart,
+} from './ismart';
 import {
   CANCELLED_MESSAGE,
   COMMAND_COOLDOWN_MS,
@@ -64,11 +70,13 @@ import {
   getQuickAction,
   getSettings,
   savePollState,
+  selectedVehicleVin,
   setChargeEnergy,
   setChargeUnitPrice,
   setQuickAction,
   setVirtualChargeLimit,
   unsupportedAutomationActions,
+  visibleVehicles,
 } from './repo';
 import { hapticError, hapticSuccess } from './haptics';
 import { notifyAutomationRan, notifyCommandFailed } from './notifications';
@@ -995,6 +1003,19 @@ export async function runLocalAction(action: string, payload: Payload): Promise<
     saveSettings({ saveLocations: enabled });
     appendEvent('settings', enabled ? 'Konum kaydı açıldı.' : 'Konum kaydı kapatıldı.');
     return { ok: true, message: 'Konum kaydı kaydedildi.' };
+  }
+
+  if (action === 'refresh_location') {
+    const requestedVin = String(payload.vin ?? '').trim();
+    const vin = requestedVin || selectedVehicleVin() || visibleVehicles()[0]?.vin || '';
+    if (!vin) {
+      return { ok: false, error: 'Araç bulunamadı.' };
+    }
+    const res = await fetchVehicleLocation(vin);
+    if (!res.ok) {
+      return { ok: false, error: res.error ?? 'Araç konumu alınamadı.' };
+    }
+    return { ok: true, message: 'Araç konumu güncellendi.' };
   }
 
   if (action === 'settings_polling') {

@@ -98,6 +98,7 @@ function parseRoute(): Route {
   if (path === '/kontrol') return make('control');
   if (path === '/klima') return make('climate');
   if (path === '/sarj' || path === '/charging') return make('charge');
+  if (path === '/konum' || path === '/location') return make('location');
   if (path === '/surus' || path === '/driving') return make('drive');
   if (path === '/grafik' || path === '/charts') return make('charts');
   if (path === '/settings') return { kind: 'settings', key };
@@ -778,6 +779,11 @@ export function App() {
       return result;
     }
     if (current.mode === 'server' && current.serverSyncedAt !== null) {
+      if (actionName === 'refresh_location') {
+        const synced = await syncServerNow();
+        if (!synced.ok) throw new ApiError(synced.error ?? 'Konum sunucudan yenilenemedi.', 0);
+        return { ok: true, message: 'Konum sunucudan yenilendi.' };
+      }
       const token = getLocalSecret('account_token');
       const result = await callAction(token, actionName, formData);
       await syncServerNow();
@@ -903,6 +909,41 @@ export function App() {
     }
     return () => {
       delete window.mgtVoiceCommand;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const locPlugin = window.Capacitor?.Plugins?.MgtLocation;
+    if (!locPlugin?.addListener) return;
+    let handle: { remove: () => Promise<void> } | null = null;
+    let cancelled = false;
+    void locPlugin
+      .addListener('mapAction', (data) => {
+        if (data?.action === 'find_car' && data.vin) {
+          const formData = new FormData();
+          formData.set('vin', data.vin);
+          formData.set('command', 'find_car');
+          formData.set('back', '/konum');
+          formData.set('inline', '1');
+          void handleAction('command', formData).catch((err) => {
+            console.warn('[mapAction]', err);
+          });
+        }
+      })
+      .then((listener) => {
+        if (cancelled) {
+          void listener.remove();
+        } else {
+          handle = listener;
+        }
+      })
+      .catch(() => {
+        // Native plugin listener is optional outside iOS.
+      });
+    return () => {
+      cancelled = true;
+      if (handle) void handle.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1244,6 +1285,34 @@ export function App() {
     return <EmptyScreen reason={view.reason} onLogout={logout} />;
   }
   const data = view.props as unknown as DataProps;
+  const refreshLocationAction = async (formData: FormData) => {
+    try {
+      const res = await handleAction('refresh_location', formData);
+      return { ok: res.ok !== false, message: res.message, error: res.error };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'Konum güncellenemedi.',
+      };
+    }
+  };
+  const enableLocationsAction = async () => {
+    try {
+      const formData = new FormData();
+      formData.set('enabled', '1');
+      const res = await handleAction('settings_set_save_locations', formData);
+      if (res.ok === false) {
+        return { ok: false, error: res.error ?? 'Konum kaydı açılamadı.' };
+      }
+      await syncNow(true);
+      return { ok: true, message: 'Konum kaydı açıldı.' };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'Konum kaydı açılamadı.',
+      };
+    }
+  };
   return (
     <TeslaApp
       {...data}
@@ -1260,6 +1329,8 @@ export function App() {
       virtualLimitAction={runAction('virtual_limit')}
       chargeUnitPriceAction={runAction('charge_unit_price')}
       chargeEnergyAction={runAction('charge_energy')}
+      refreshLocationAction={refreshLocationAction}
+      enableLocationsAction={enableLocationsAction}
     />
   );
 }

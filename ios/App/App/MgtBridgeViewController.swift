@@ -89,6 +89,7 @@ final class MgtBridgeViewController: CAPBridgeViewController, UIGestureRecognize
         bridge?.registerPluginInstance(MgtVoicePlugin())
         bridge?.registerPluginInstance(MgtHapticsPlugin())
         bridge?.registerPluginInstance(MgtNotificationsPlugin())
+        bridge?.registerPluginInstance(MgtLocationPlugin())
 
         webView?.configuration.userContentController.addUserScript(
             WKUserScript(

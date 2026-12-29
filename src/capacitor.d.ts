@@ -92,6 +92,59 @@ interface NativeNotificationsPlugin {
   cancelAll?: () => Promise<void>;
 }
 
+interface NativeLocationPlugin {
+  renderMapSnapshot?: (options: {
+    lat: number;
+    lon: number;
+    width?: number;
+    height?: number;
+    mapStyle?: 'standard' | 'satellite' | 'hybrid';
+  }) => Promise<{ dataUrl: string }>;
+  reverseGeocode?: (options: { lat: number; lon: number }) => Promise<{
+    address: string;
+    shortAddress: string;
+    district: string;
+    city: string;
+  }>;
+  getUserDistance?: (options: {
+    lat: number;
+    lon: number;
+    requestPermission?: boolean;
+  }) => Promise<{ distanceMeters: number | null; permission: string }>;
+  openNativeMap?: (options: {
+    vin: string;
+    lat: number;
+    lon: number;
+    title: string;
+    subtitle?: string;
+    address?: string;
+    updatedLabel?: string;
+    speedLabel?: string;
+    canHorn?: boolean;
+  }) => Promise<void>;
+  openDirections?: (options: {
+    lat: number;
+    lon: number;
+    label?: string;
+    app: 'apple' | 'google' | 'yandex';
+  }) => Promise<void>;
+  shareLocation?: (options: {
+    lat: number;
+    lon: number;
+    title?: string;
+    address?: string;
+  }) => Promise<void>;
+  availableMapApps?: () => Promise<{
+    apple: boolean;
+    google: boolean;
+    yandex: boolean;
+  }>;
+  addListener?: (
+    eventName: 'mapAction',
+    listener: (data: { action: string; vin?: string }) => void,
+  ) => Promise<{ remove: () => Promise<void> }>;
+}
+
 interface Window {
   Capacitor?: {
     isNativePlatform?: () => boolean;
@@ -105,6 +158,7 @@ interface Window {
       MgtVoice?: NativeVoicePlugin;
       MgtHaptics?: NativeHapticsPlugin;
       MgtNotifications?: NativeNotificationsPlugin;
+      MgtLocation?: NativeLocationPlugin;
     };
   };
   mgtBackgroundTick?: () => void;

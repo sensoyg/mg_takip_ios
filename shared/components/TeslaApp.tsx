@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import Link from 'next/link';
 import { Fragment, useEffect, useRef, useState, useTransition, type CSSProperties, type ReactNode } from 'react';
@@ -18,7 +18,7 @@ const tryCurrency = new Intl.NumberFormat('tr-TR', {
   maximumFractionDigits: 2,
 });
 
-type Screen = 'home' | 'control' | 'climate' | 'charge' | 'drive' | 'charts';
+type Screen = 'home' | 'control' | 'climate' | 'charge' | 'drive' | 'charts' | 'location';
 
 export type TeslaScreenName = Screen;
 
@@ -117,6 +117,48 @@ const IconGear = () => (
 const IconChevron = () => (
   <Svg size={20}>
     <path d="m9 5 7 7-7 7" />
+  </Svg>
+);
+const IconLocation = ({ size = 22 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M12 21s7-6.1 7-11.2A7 7 0 0 0 5 9.8C5 14.9 12 21 12 21Z" />
+    <circle cx="12" cy="9.8" r="2.5" />
+  </Svg>
+);
+const IconNavigation = ({ size = 18 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M3 11.2 20.5 3.5l-7.7 17.5-2.1-7.7L3 11.2Z" />
+  </Svg>
+);
+const IconShare = ({ size = 17 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M12 3.5v11" />
+    <path d="m7.8 7.7 4.2-4.2 4.2 4.2" />
+    <path d="M5 13.5v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" />
+  </Svg>
+);
+const IconRefresh = ({ size = 19 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M20 12a8 8 0 1 1-2.3-5.6" />
+    <path d="M20 4v4.5h-4.5" />
+  </Svg>
+);
+const IconExpand = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6" />
+  </Svg>
+);
+const IconCopy = ({ size = 17 }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+  </Svg>
+);
+const IconHorn = ({ size = 17 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M11 5 6.5 9H3.5v6h3L11 19V5Z" />
+    <path d="M15.2 8.8a4.5 4.5 0 0 1 0 6.4" />
+    <path d="M18.2 6.2a8.2 8.2 0 0 1 0 11.6" />
   </Svg>
 );
 function HeatToggle({
@@ -328,6 +370,16 @@ export interface TeslaRangeOption {
   active: boolean;
 }
 
+export interface TeslaLocationInfo {
+  lat: number;
+  lon: number;
+  ts: number;
+  updatedLabel: string;
+  speedKmh: number | null;
+  heading: number | null;
+  source: 'live' | 'cached' | 'demo' | 'server';
+}
+
 export interface TeslaAppProps {
   screen: TeslaScreenName;
   vin: string;
@@ -408,12 +460,17 @@ export interface TeslaAppProps {
   balanceStats: TeslaStat[];
   balanceDrivePoints: { ts: number; value: number }[];
   balanceIdlePoints: { ts: number; value: number }[];
+  location: TeslaLocationInfo | null;
+  saveLocations: boolean;
+  appMode: 'local' | 'server' | 'demo';
   commandAction: (formData: FormData) => Promise<void>;
   comfortAction: (formData: FormData) => Promise<void>;
   seatAction: (formData: FormData) => Promise<void>;
   virtualLimitAction: (formData: FormData) => Promise<void>;
   chargeUnitPriceAction: (formData: FormData) => Promise<void>;
   chargeEnergyAction: (formData: FormData) => Promise<void>;
+  refreshLocationAction: (formData: FormData) => Promise<{ ok: boolean; error?: string; message?: string }>;
+  enableLocationsAction: () => Promise<{ ok: boolean; error?: string; message?: string }>;
 }
 
 const OPEN_BODY_SLOTS = ['Sol ön', 'Sağ ön', 'Sol arka', 'Sağ arka'] as const;
@@ -532,12 +589,17 @@ export function TeslaApp({
   balanceStats,
   balanceDrivePoints,
   balanceIdlePoints,
+  location,
+  saveLocations,
+  appMode,
   commandAction,
   comfortAction,
   seatAction,
   virtualLimitAction,
   chargeUnitPriceAction,
   chargeEnergyAction,
+  refreshLocationAction,
+  enableLocationsAction,
 }: TeslaAppProps) {
   const paint = vehicleColorHex(colour);
   const style = { '--car-color': paint } as CSSProperties;
@@ -569,6 +631,258 @@ export function TeslaApp({
     if (demoNoticeTimer.current) clearTimeout(demoNoticeTimer.current);
     demoNoticeTimer.current = setTimeout(() => setDemoNotice(null), 2200);
   };
+
+  // -------------------------------------------------------------- location UI
+  const [mapStyle, setMapStyle] = useState<'standard' | 'satellite'>('standard');
+  const [mapSnapshot, setMapSnapshot] = useState<string | null>(null);
+  const [geoAddress, setGeoAddress] = useState<{ address: string; shortAddress: string } | null>(null);
+  const [distanceMeters, setDistanceMeters] = useState<number | null>(null);
+  const [distanceBusy, setDistanceBusy] = useState(false);
+  const [distancePerm, setDistancePerm] = useState<string | null>(null);
+  const [locBusy, setLocBusy] = useState(false);
+  const [locNotice, setLocNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const autoLocFetchedVin = useRef<string | null>(null);
+
+  const locLat = location?.lat ?? null;
+  const locLon = location?.lon ?? null;
+  const locSpeed = location?.speedKmh ?? null;
+  const locMoving = (locSpeed ?? 0) > 1.0;
+  const locSpeedLabel = locMoving ? `${fixed(locSpeed, 0)} km/s` : 'Park halinde';
+  const locGeoKey =
+    locLat !== null && locLon !== null
+      ? `mgt_geo_${locLat.toFixed(4)}_${locLon.toFixed(4)}`
+      : null;
+
+  useEffect(() => {
+    if (!locGeoKey || locLat === null || locLon === null) {
+      setGeoAddress(null);
+      return;
+    }
+    try {
+      const cached = localStorage.getItem(locGeoKey);
+      if (cached) {
+        const parsed = JSON.parse(cached) as { address?: string; shortAddress?: string };
+        if (parsed.address || parsed.shortAddress) {
+          setGeoAddress({
+            address: parsed.address ?? parsed.shortAddress ?? '',
+            shortAddress: parsed.shortAddress ?? parsed.address ?? '',
+          });
+          return;
+        }
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    const locPlugin = window.Capacitor?.Plugins?.MgtLocation;
+    if (!locPlugin?.reverseGeocode) {
+      setGeoAddress(null);
+      return;
+    }
+    let cancelled = false;
+    void locPlugin
+      .reverseGeocode({ lat: locLat, lon: locLon })
+      .then((res) => {
+        if (cancelled) return;
+        const full = (res?.address ?? '').trim();
+        const short = (res?.shortAddress ?? '').trim() || full;
+        if (full || short) {
+          const next = { address: full || short, shortAddress: short };
+          setGeoAddress(next);
+          try {
+            localStorage.setItem(locGeoKey, JSON.stringify(next));
+          } catch {
+            // ignore storage quota
+          }
+        }
+      })
+      .catch(() => {
+        // leave coordinates displayed without error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [locGeoKey, locLat, locLon]);
+
+  useEffect(() => {
+    if (screen !== 'location' || locLat === null || locLon === null) return;
+    const locPlugin = window.Capacitor?.Plugins?.MgtLocation;
+    if (!locPlugin?.renderMapSnapshot) {
+      setMapSnapshot(null);
+      return;
+    }
+    let cancelled = false;
+    void locPlugin
+      .renderMapSnapshot({
+        lat: locLat,
+        lon: locLon,
+        width: 390,
+        height: 230,
+        mapStyle,
+      })
+      .then((res) => {
+        if (!cancelled && res?.dataUrl) {
+          setMapSnapshot(res.dataUrl);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMapSnapshot(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [screen, locLat, locLon, mapStyle]);
+
+  useEffect(() => {
+    if (screen !== 'location' || locLat === null || locLon === null) return;
+    const locPlugin = window.Capacitor?.Plugins?.MgtLocation;
+    if (!locPlugin?.getUserDistance) return;
+    let cancelled = false;
+    void locPlugin
+      .getUserDistance({ lat: locLat, lon: locLon, requestPermission: false })
+      .then((res) => {
+        if (cancelled) return;
+        setDistancePerm(res?.permission ?? null);
+        if (typeof res?.distanceMeters === 'number' && Number.isFinite(res.distanceMeters)) {
+          setDistanceMeters(res.distanceMeters);
+        }
+      })
+      .catch(() => {
+        // best-effort silent distance refresh
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [screen, locLat, locLon]);
+
+  const triggerLocationRefresh = async () => {
+    if (locBusy) return;
+    setLocBusy(true);
+    setLocNotice(null);
+    try {
+      const formData = new FormData();
+      formData.set('vin', vin);
+      const res = await refreshLocationAction(formData);
+      if (res.ok) {
+        setLocNotice({ text: res.message ?? 'Araç konumu güncellendi.' });
+      } else {
+        setLocNotice({ text: res.error ?? 'Araç konumu alınamadı.', error: true });
+      }
+    } finally {
+      setLocBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (screen !== 'location') return;
+    if (location) return;
+    if (appMode !== 'local' && appMode !== 'demo') return;
+    if (autoLocFetchedVin.current === vin) return;
+    autoLocFetchedVin.current = vin;
+    void triggerLocationRefresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, vin, location, appMode]);
+
+  const formatDist = (meters: number) => {
+    if (meters < 1000) return `${Math.round(meters)} m`;
+    return `${fixed(meters / 1000, 1)} km`;
+  };
+
+  const measureDistance = async () => {
+    if (locLat === null || locLon === null || distanceBusy) return;
+    const locPlugin = window.Capacitor?.Plugins?.MgtLocation;
+    if (!locPlugin?.getUserDistance) {
+      setLocNotice({ text: 'Mesafe ölçümü iOS uygulamasında desteklenir.', error: true });
+      return;
+    }
+    setDistanceBusy(true);
+    setLocNotice(null);
+    try {
+      const res = await locPlugin.getUserDistance({
+        lat: locLat,
+        lon: locLon,
+        requestPermission: true,
+      });
+      setDistancePerm(res?.permission ?? null);
+      if (typeof res?.distanceMeters === 'number' && Number.isFinite(res.distanceMeters)) {
+        setDistanceMeters(res.distanceMeters);
+      } else if (res?.permission === 'denied' || res?.permission === 'restricted') {
+        setLocNotice({
+          text: 'Mesafe için Ayarlar → MG Takip → Konum iznini açın.',
+          error: true,
+        });
+      }
+    } catch {
+      setLocNotice({ text: 'Telefon konumu alınamadı.', error: true });
+    } finally {
+      setDistanceBusy(false);
+    }
+  };
+
+  const openFullMap = () => {
+    if (locLat === null || locLon === null || !location) return;
+    const locPlugin = window.Capacitor?.Plugins?.MgtLocation;
+    if (locPlugin?.openNativeMap) {
+      void locPlugin.openNativeMap({
+        vin,
+        lat: locLat,
+        lon: locLon,
+        title,
+        subtitle: geoAddress?.shortAddress ?? locSpeedLabel,
+        address: geoAddress?.address ?? undefined,
+        updatedLabel: location.updatedLabel,
+        speedLabel: locSpeedLabel,
+        canHorn: allowWrite && allowSensitive,
+      });
+      return;
+    }
+    openMapDirections('apple');
+  };
+
+  const openMapDirections = (app: 'apple' | 'google' | 'yandex') => {
+    if (locLat === null || locLon === null) return;
+    const locPlugin = window.Capacitor?.Plugins?.MgtLocation;
+    if (locPlugin?.openDirections) {
+      void locPlugin.openDirections({ lat: locLat, lon: locLon, label: title, app });
+      return;
+    }
+    const urls = {
+      apple: `https://maps.apple.com/?daddr=${locLat},${locLon}&dirflg=w`,
+      google: `https://www.google.com/maps/dir/?api=1&destination=${locLat},${locLon}`,
+      yandex: `https://yandex.com.tr/harita/?rtext=~${locLat}%2C${locLon}&rtt=auto`,
+    };
+    window.open(urls[app], '_blank');
+  };
+
+  const shareCurrentLocation = () => {
+    if (locLat === null || locLon === null) return;
+    const locPlugin = window.Capacitor?.Plugins?.MgtLocation;
+    if (locPlugin?.shareLocation) {
+      void locPlugin.shareLocation({
+        lat: locLat,
+        lon: locLon,
+        title,
+        address: geoAddress?.address ?? undefined,
+      });
+      return;
+    }
+    const text = `${title}\n${geoAddress?.address ? `${geoAddress.address}\n` : ''}https://www.google.com/maps/search/?api=1&query=${locLat},${locLon}`;
+    void navigator.clipboard?.writeText(text).then(() => {
+      setLocNotice({ text: 'Konum bağlantısı kopyalandı.' });
+    });
+  };
+
+  const copyCoordinates = () => {
+    if (locLat === null || locLon === null) return;
+    const coords = `${locLat.toFixed(6)}, ${locLon.toFixed(6)}`;
+    void navigator.clipboard?.writeText(coords).then(
+      () => setLocNotice({ text: `Koordinat kopyalandı: ${coords}` }),
+      () => setLocNotice({ text: 'Koordinat kopyalanamadı.', error: true }),
+    );
+  };
+
+  const locationSubtitle = location
+    ? [geoAddress?.shortAddress ?? locSpeedLabel, location.updatedLabel].filter(Boolean).join(' · ')
+    : 'Aracın konumunu haritada gör';
   const visibleChargeHistory = chargeHistory.filter(
     (session) => historyKind === 'all' || session.kind === historyKind,
   );
@@ -642,6 +956,7 @@ export function TeslaApp({
       charge: '/sarj',
       drive: '/surus',
       charts: '/grafik',
+      location: '/konum',
     };
     return `${slugs[next] || '/'}?vin=${encodeURIComponent(vin)}`;
   };
@@ -1225,6 +1540,17 @@ export function TeslaApp({
                   <IconChevron />
                 </Link>
               ) : null}
+
+              <Link className="tv-row" href={hrefFor('location')}>
+                <span className="tv-row-icon">
+                  <IconLocation />
+                </span>
+                <span className="tv-row-main">
+                  <b>Konum</b>
+                  <small>{locationSubtitle}</small>
+                </span>
+                <IconChevron />
+              </Link>
 
               <Link className="tv-row" href={hrefFor('drive')}>
                 <span className="tv-row-icon">
@@ -2280,6 +2606,251 @@ export function TeslaApp({
                 ) : null}
               </>
             ) : null}
+          </div>
+        ) : null}
+
+        {screen === 'location' ? (
+          <div className="tv-screen" key="location">
+            {headerBack(
+              'Konum',
+              <button
+                type="button"
+                className={`tv-icon-btn${locBusy ? ' is-spinning' : ''}`}
+                aria-label="Konumu yenile"
+                disabled={locBusy}
+                onClick={() => void triggerLocationRefresh()}
+              >
+                <IconRefresh />
+              </button>,
+            )}
+
+            <div className="tv-loc-stack">
+              {locNotice ? (
+                <div className={`tv-loc-notice${locNotice.error ? ' is-error' : ''}`} role="status">
+                  {locNotice.text}
+                </div>
+              ) : null}
+
+              {location ? (
+                <>
+                  <div
+                    className="tv-map-card"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Haritayı tam ekran aç"
+                    onClick={openFullMap}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        openFullMap();
+                      }
+                    }}
+                  >
+                    {mapSnapshot ? (
+                      <img className="tv-map-card-img" src={mapSnapshot} alt={`${title} konumu`} />
+                    ) : (
+                      <div className="tv-map-card-fallback">
+                        <span className="tv-map-card-pin">
+                          <IconLocation size={22} />
+                        </span>
+                        <span className="tv-map-card-coords">
+                          {location.lat.toFixed(5)}, {location.lon.toFixed(5)}
+                        </span>
+                        <span>Harita önizlemesi iOS cihazda yüklenir</span>
+                      </div>
+                    )}
+
+                    <div className="tv-map-card-top">
+                      <div
+                        className="tv-map-style-toggle"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className={mapStyle === 'standard' ? 'is-active' : ''}
+                          onClick={() => setMapStyle('standard')}
+                        >
+                          Harita
+                        </button>
+                        <button
+                          type="button"
+                          className={mapStyle === 'satellite' ? 'is-active' : ''}
+                          onClick={() => setMapStyle('satellite')}
+                        >
+                          Uydu
+                        </button>
+                      </div>
+                    </div>
+
+                    <span className="tv-map-card-badge">
+                      <IconExpand size={14} />
+                      <span>Tam ekran aç</span>
+                    </span>
+                  </div>
+
+                  <section className="tv-loc-card">
+                    <div className="tv-loc-card-head">
+                      <span className={`tv-loc-status${locMoving ? ' is-moving' : ''}`}>
+                        {locSpeedLabel}
+                      </span>
+                      <span className="tv-loc-time">
+                        Güncelleme: {location.updatedLabel}
+                        {location.source === 'cached' ? ' (önbellek)' : ''}
+                        {location.source === 'demo' ? ' (demo)' : ''}
+                      </span>
+                    </div>
+
+                    <div className="tv-loc-address">
+                      {geoAddress?.address || 'Adres çözümleniyor…'}
+                    </div>
+
+                    <div className="tv-loc-meta-row">
+                      <span className="tv-loc-coords">
+                        {location.lat.toFixed(5)}, {location.lon.toFixed(5)}
+                      </span>
+                      <button
+                        type="button"
+                        className="tv-loc-dist-pill"
+                        disabled={distanceBusy}
+                        onClick={() => void measureDistance()}
+                      >
+                        <IconNavigation size={13} />
+                        <span>
+                          {distanceBusy
+                            ? 'Ölçülüyor…'
+                            : distanceMeters !== null
+                              ? `${formatDist(distanceMeters)} uzakta`
+                              : distancePerm === 'denied'
+                                ? 'Konum izni kapalı'
+                                : 'Mesafeyi ölç'}
+                        </span>
+                      </button>
+                    </div>
+                  </section>
+
+                  <button type="button" className="tv-loc-primary-btn" onClick={openFullMap}>
+                    <IconExpand size={17} />
+                    <span>Tam Ekran Haritada İncele</span>
+                  </button>
+
+                  <div className="tv-loc-section-label">Yol Tarifi</div>
+                  <div className="tv-loc-nav-grid">
+                    <button
+                      type="button"
+                      className="tv-loc-nav-btn"
+                      onClick={() => openMapDirections('apple')}
+                    >
+                      <IconNavigation size={18} />
+                      <span>Apple Harita</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tv-loc-nav-btn"
+                      onClick={() => openMapDirections('google')}
+                    >
+                      <IconLocation size={18} />
+                      <span>Google Maps</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tv-loc-nav-btn"
+                      onClick={() => openMapDirections('yandex')}
+                    >
+                      <IconRoute />
+                      <span>Yandex</span>
+                    </button>
+                  </div>
+
+                  <div className="tv-loc-util-row">
+                    <form action={commandAction}>
+                      <input type="hidden" name="vin" value={vin} />
+                      <input type="hidden" name="back" value="/konum" />
+                      <input type="hidden" name="inline" value="1" />
+                      <input type="hidden" name="command" value="find_car" />
+                      <CommandButton
+                        className={`tv-loc-util-btn${hornBusy ? ' is-busy' : justDone('find_car') ? ' is-done' : ''}`}
+                        pendingLabel=""
+                        title="Korna çalıp farlar yansın"
+                        ariaLabel="Korna ve far"
+                        disabled={!allowWrite || !allowSensitive}
+                        confirm="Korna çalıp farlar yanacak. Emin misin?"
+                      >
+                        {hornBusy ? (
+                          <span className="spinner" />
+                        ) : (
+                          <IconHorn size={16} />
+                        )}
+                        <span>Korna + Far</span>
+                      </CommandButton>
+                    </form>
+
+                    <button type="button" className="tv-loc-util-btn" onClick={shareCurrentLocation}>
+                      <IconShare size={16} />
+                      <span>Paylaş</span>
+                    </button>
+
+                    <button type="button" className="tv-loc-util-btn" onClick={copyCoordinates}>
+                      <IconCopy size={16} />
+                      <span>Kopyala</span>
+                    </button>
+                  </div>
+                </>
+              ) : appMode === 'server' && !saveLocations ? (
+                <section className="tv-loc-empty">
+                  <span className="tv-loc-empty-icon">
+                    <IconLocation size={24} />
+                  </span>
+                  <h3>Konum kaydı kapalı</h3>
+                  <p>
+                    Sunucu modunda araç konumunun görünmesi için Ayarlar altındaki konum kaydını
+                    açmanız gerekir.
+                  </p>
+                  <button
+                    type="button"
+                    className="tv-loc-primary-btn"
+                    disabled={locBusy}
+                    onClick={() => {
+                      void (async () => {
+                        setLocBusy(true);
+                        setLocNotice(null);
+                        try {
+                          const res = await enableLocationsAction();
+                          if (!res.ok) {
+                            setLocNotice({ text: res.error ?? 'Açılamadı.', error: true });
+                          } else {
+                            setLocNotice({ text: res.message ?? 'Konum kaydı açıldı.' });
+                          }
+                        } finally {
+                          setLocBusy(false);
+                        }
+                      })();
+                    }}
+                  >
+                    {locBusy ? 'Açılıyor…' : 'Konum kaydını aç ve bul'}
+                  </button>
+                </section>
+              ) : (
+                <section className="tv-loc-empty">
+                  <span className="tv-loc-empty-icon">
+                    <IconLocation size={24} />
+                  </span>
+                  <h3>{locBusy ? 'Konum sorgulanıyor…' : 'Henüz konum bilgisi yok'}</h3>
+                  <p>
+                    {locBusy
+                      ? 'Aracınızdan güncel GPS koordinatı alınıyor.'
+                      : 'Aracın son GPS konumunu şimdi iSmart üzerinden sorgulayabilirsiniz.'}
+                  </p>
+                  <button
+                    type="button"
+                    className="tv-loc-primary-btn"
+                    disabled={locBusy}
+                    onClick={() => void triggerLocationRefresh()}
+                  >
+                    {locBusy ? 'Sorgulanıyor…' : 'Konumu Şimdi Sorgula'}
+                  </button>
+                </section>
+              )}
+            </div>
           </div>
         ) : null}
       </div>

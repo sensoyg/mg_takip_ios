@@ -194,6 +194,7 @@ jobs:
           assert app_plist.get("CFBundleVersion") == expected_build, f"Bad app build: {app_plist.get('CFBundleVersion')} != {expected_build}"
           assert app_plist.get("NSSupportsLiveActivities") is True, "Missing NSSupportsLiveActivities on App"
           assert app_plist.get("MgtAppGroup") == "group.com.mgtakip.app", "Missing MgtAppGroup on App"
+          assert bool(str(app_plist.get("NSLocationWhenInUseUsageDescription") or "").strip()), "Missing NSLocationWhenInUseUsageDescription on App"
           assert "com.mgtakip.app.refresh" in app_plist.get("BGTaskSchedulerPermittedIdentifiers", []), "Missing BGTask identifier"
           schemes = [s for entry in app_plist.get("CFBundleURLTypes", []) for s in entry.get("CFBundleURLSchemes", [])]
           assert "mgtakip" in schemes, f"Missing mgtakip URL scheme: {schemes}"

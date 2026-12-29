@@ -24,11 +24,13 @@ import {
   getVehicleImage,
   getVirtualChargeLimit,
   latestCommandStatus,
+  latestVehicleLocation,
   metaGet,
   pendingCommandJobCount,
   recentCommandJobs,
   samplesBetween,
 } from '../local/repo';
+import { getLocalState } from '../local/store';
 import { clock, durationLabel, fixed, formatTime, hoursLabel, nextPollLabel, timeSuffix } from './format';
 import {
   balanceView,
@@ -67,6 +69,8 @@ export type TeslaViewDataProps = Omit<
   | 'virtualLimitAction'
   | 'chargeUnitPriceAction'
   | 'chargeEnergyAction'
+  | 'refreshLocationAction'
+  | 'enableLocationsAction'
 >;
 
 export type TeslaViewResult =
@@ -622,6 +626,11 @@ export function loadTeslaView({
       ? `${fixed(converted, pressureDecimals(pressureUnit))} ${pressureUnitShort}`
       : '—';
   };
+  const loc = latestVehicleLocation(vehicle.vin);
+  const appMode: 'local' | 'server' | 'demo' = settings.demo
+    ? 'demo'
+    : getLocalState().profile.mode;
+
   return {
     kind: 'ready',
     props: {
@@ -698,6 +707,19 @@ export function loadTeslaView({
       balanceStats: balanceStats,
       balanceDrivePoints: balanceDrivePoints,
       balanceIdlePoints: balanceIdlePoints,
+      location: loc
+        ? {
+            lat: loc.lat,
+            lon: loc.lon,
+            ts: loc.ts,
+            updatedLabel: clock(loc.ts),
+            speedKmh: loc.speedKmh,
+            heading: loc.heading,
+            source: loc.source,
+          }
+        : null,
+      saveLocations: settings.saveLocations,
+      appMode,
     },
   };
 }

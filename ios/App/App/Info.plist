@@ -39,8 +39,16 @@
 	<array>
 		<string>com.mgtakip.app.refresh</string>
 	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>comgooglemaps</string>
+		<string>yandexnavi</string>
+		<string>yandexmaps</string>
+	</array>
 	<key>MgtAppGroup</key>
 	<string>group.com.mgtakip.app</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Haritada aracınıza olan mesafenizi ve yürüyüş yönünüzü göstermek için konumunuza erişilir.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>

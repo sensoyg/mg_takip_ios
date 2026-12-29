@@ -404,8 +404,17 @@ export function buildSample(args: {
   const isDcCharge = chargingState === 10 || chargingState === 11 || chargingState === 12;
 
   const gps = status?.gpsPosition?.wayPoint?.position;
-  const lat = gps?.latitude ? gps.latitude / 1e6 : null;
-  const lon = gps?.longitude ? gps.longitude / 1e6 : null;
+  const rawLat =
+    typeof gps?.latitude === 'number' && Number.isFinite(gps.latitude)
+      ? gps.latitude / 1e6
+      : null;
+  const rawLon =
+    typeof gps?.longitude === 'number' && Number.isFinite(gps.longitude)
+      ? gps.longitude / 1e6
+      : null;
+  const gpsValid = isValidGpsCoordinate(rawLat, rawLon);
+  const lat = gpsValid ? rawLat : null;
+  const lon = gpsValid ? rawLon : null;
 
   // The car reports speed in 0.1 km/h steps (e.g. 972 = 97.2 km/h).
   const rawSpeed = status?.gpsPosition?.wayPoint?.speed;
@@ -690,3 +699,15 @@ export function isPowered(sample: Sample | null): boolean {
 export function isChargingSample(sample: Sample | null): boolean {
   return sample?.charging === 1;
 }
+
+export function isValidGpsCoordinate(
+  lat: number | null | undefined,
+  lon: number | null | undefined,
+): boolean {
+  if (typeof lat !== 'number' || typeof lon !== 'number') return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return false;
+  if (Math.abs(lat) < 0.0001 && Math.abs(lon) < 0.0001) return false;
+  return true;
+}
+

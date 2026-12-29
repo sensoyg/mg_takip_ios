@@ -1,7 +1,8 @@
 import { describeError, SaicAuthError, SaicClient, type VinInfo } from '../core/saic/client';
 import { COMMAND_LABELS, executeCommand, type CommandKind } from '../core/saic/commands';
 import { REGIONS, regionByKey, type RegionKey } from '../core/saic/regions';
-import { buildSample, sanitizeSample } from '../core/metrics';
+import { buildSample, isValidGpsCoordinate, sanitizeSample } from '../core/metrics';
+import { demoSampleAt } from '../core/demo';
 import { WATCHDOG_MINUTES, intervalMinutes, nextPollAt } from '../core/plan';
 import { climateRangeFor, vehicleTitle, type Sample, type VehicleRow } from '../core/types';
 import {
@@ -17,7 +18,15 @@ import {
   setLocalSecret,
   type LocalIsmartAccount,
 } from './store';
-import { effectiveVehicleTrim, getPollState, getSettings, isDemoVin, savePollState } from './repo';
+import {
+  effectiveVehicleTrim,
+  getPollState,
+  getSettings,
+  isDemoVin,
+  savePollState,
+  saveVehicleLocation,
+  type VehicleLocationSnapshot,
+} from './repo';
 import { assertSecondaryIsmartAccount, MainIsmartAccountError } from './ismart-account';
 import { notifySampleTransition } from './notifications';
 
@@ -366,6 +375,21 @@ export async function pollLocalNow(): Promise<{ ok: boolean; error?: string; pol
         }
         const sample: Sample = checked.sample;
         sample.bytes = JSON.stringify(sample).length;
+        if (isValidGpsCoordinate(sample.lat, sample.lon)) {
+          const rawHeading = status?.gpsPosition?.wayPoint?.heading;
+          const heading =
+            typeof rawHeading === 'number' && Number.isFinite(rawHeading) && rawHeading >= 0 && rawHeading <= 360
+              ? rawHeading
+              : null;
+          saveVehicleLocation(vehicle.vin, {
+            lat: sample.lat as number,
+            lon: sample.lon as number,
+            ts: sample.ts,
+            heading,
+            speedKmh: sample.speedKmh ?? null,
+            source: sample.source === 'cached' ? 'cached' : 'live',
+          });
+        }
         insertLocalSample(
           settings.saveLocations ? sample : { ...sample, lat: null, lon: null },
         );
@@ -469,6 +493,113 @@ export async function executeIsmartCommand(
     basicStatus: basic,
     eventIdConfirmed,
   };
+}
+
+export async function fetchVehicleLocation(vin: string): Promise<{
+  ok: boolean;
+  location?: VehicleLocationSnapshot;
+  error?: string;
+}> {
+  if (!vin) return { ok: false, error: 'Araç seçili değil.' };
+
+  if (getSettings().demo || isDemoVin(vin)) {
+    const sample = demoSampleAt(vin, Date.now());
+    if (!isValidGpsCoordinate(sample.lat, sample.lon)) {
+      return { ok: false, error: 'Demo konum verisi alınamadı.' };
+    }
+    const location: VehicleLocationSnapshot = {
+      lat: sample.lat as number,
+      lon: sample.lon as number,
+      ts: sample.ts,
+      heading: null,
+      speedKmh: sample.speedKmh ?? null,
+      source: 'demo',
+    };
+    saveVehicleLocation(vin, location);
+    notifyLocalStore();
+    return { ok: true, location };
+  }
+
+  const account = getLocalState().profile.ismart;
+  if (!account) {
+    return { ok: false, error: 'iSmart hesabı bağlı değil.' };
+  }
+  const password = getLocalSecret('ismart_password');
+  if (!password) {
+    return { ok: false, error: 'iSmart şifresi bulunamadı.' };
+  }
+
+  try {
+    const client = makeIsmartClient(account);
+    if (!client.hasToken) {
+      await client.login();
+    }
+    let source: 'live' | 'cached' = 'live';
+    let status;
+    try {
+      status = await client.getStatus(vin, { cached: false, attempts: 2 });
+    } catch (error) {
+      if (error instanceof SaicAuthError) throw error;
+      source = 'cached';
+      status = await client.getStatus(vin, { cached: true });
+    }
+
+    const pos = status?.gpsPosition?.wayPoint?.position;
+    const rawLat =
+      typeof pos?.latitude === 'number' && Number.isFinite(pos.latitude)
+        ? pos.latitude / 1e6
+        : null;
+    const rawLon =
+      typeof pos?.longitude === 'number' && Number.isFinite(pos.longitude)
+        ? pos.longitude / 1e6
+        : null;
+    if (!isValidGpsCoordinate(rawLat, rawLon)) {
+      return {
+        ok: false,
+        error:
+          'Araç şu an GPS konumu bildirmiyor (kapalı otoparkta veya uyku modunda olabilir).',
+      };
+    }
+
+    const rawSpeed = status?.gpsPosition?.wayPoint?.speed;
+    const speedKmh =
+      rawSpeed !== null &&
+      rawSpeed !== undefined &&
+      Number.isFinite(rawSpeed) &&
+      rawSpeed >= 0 &&
+      rawSpeed <= 3000
+        ? Math.round(rawSpeed) / 10
+        : null;
+    const rawHeading = status?.gpsPosition?.wayPoint?.heading;
+    const heading =
+      typeof rawHeading === 'number' &&
+      Number.isFinite(rawHeading) &&
+      rawHeading >= 0 &&
+      rawHeading <= 360
+        ? rawHeading
+        : null;
+
+    const location: VehicleLocationSnapshot = {
+      lat: rawLat as number,
+      lon: rawLon as number,
+      ts: Date.now(),
+      heading,
+      speedKmh,
+      source,
+    };
+    saveVehicleLocation(vin, location);
+    notifyLocalStore();
+    return { ok: true, location };
+  } catch (error) {
+    if (error instanceof SaicAuthError) {
+      await setLocalSecret('ismart_token', '');
+      return {
+        ok: false,
+        error: 'iSmart oturumu sona erdi; şifreyle yeniden giriş yapılmalı.',
+      };
+    }
+    return { ok: false, error: describeError(error) };
+  }
 }
 
 export function regionOptions() {

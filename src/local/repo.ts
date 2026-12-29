@@ -1,7 +1,7 @@
 import type { AutomationAction, QuickAction } from '@/lib/mobile-types';
 import { COMMAND_LABELS, type CommandKind } from '../core/saic/commands';
 import { normalizeVehicleColorHex, vehicleColorHex } from '@/lib/vehicle-color';
-import { buildSample } from '../core/metrics';
+import { buildSample, isValidGpsCoordinate } from '../core/metrics';
 import { metricColumns, metricValueFromRow, type MetricKey } from '../core/metrics';
 import {
   getLocalState,
@@ -478,3 +478,58 @@ export function getLocalEvents(): LocalEvent[] {
 export function getLocalStateSnapshot(): LocalStoreState {
   return getLocalState();
 }
+
+export interface VehicleLocationSnapshot {
+  lat: number;
+  lon: number;
+  ts: number;
+  heading: number | null;
+  speedKmh: number | null;
+  source: 'live' | 'cached' | 'demo' | 'server';
+}
+
+export function saveVehicleLocation(vin: string, loc: VehicleLocationSnapshot): void {
+  if (!vin || !isValidGpsCoordinate(loc.lat, loc.lon)) return;
+  storeMetaSet(`lastLocation.${vin}`, loc);
+}
+
+export function latestVehicleLocation(vin: string): VehicleLocationSnapshot | null {
+  if (!vin) return null;
+  const saved = storeMetaGet<VehicleLocationSnapshot | null>(`lastLocation.${vin}`, null);
+  const validSaved =
+    saved &&
+    typeof saved.ts === 'number' &&
+    Number.isFinite(saved.ts) &&
+    isValidGpsCoordinate(saved.lat, saved.lon)
+      ? saved
+      : null;
+
+  let latestFromSamples: VehicleLocationSnapshot | null = null;
+  const samples = getSamples(vin);
+  for (let i = samples.length - 1; i >= 0; i -= 1) {
+    const sample = samples[i];
+    if (isValidGpsCoordinate(sample.lat, sample.lon)) {
+      const source: VehicleLocationSnapshot['source'] =
+        sample.source === 'demo'
+          ? 'demo'
+          : sample.source === 'cached'
+            ? 'cached'
+            : 'live';
+      latestFromSamples = {
+        lat: sample.lat as number,
+        lon: sample.lon as number,
+        ts: sample.ts,
+        heading: null,
+        speedKmh: sample.speedKmh ?? null,
+        source,
+      };
+      break;
+    }
+  }
+
+  if (validSaved && latestFromSamples) {
+    return validSaved.ts >= latestFromSamples.ts ? validSaved : latestFromSamples;
+  }
+  return validSaved ?? latestFromSamples;
+}
+
