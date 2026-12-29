@@ -41,10 +41,6 @@ targets:
         type: folder
       - path: App/capacitor.config.json
         buildPhase: resources
-    info:
-      path: App/Info.plist
-    entitlements:
-      path: App/App.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mgtakip.app
@@ -78,10 +74,6 @@ targets:
           - "Info.plist"
           - "MgtWidgetExtension.entitlements"
       - path: SharedCore
-    info:
-      path: MgtWidgetExtension/Info.plist
-    entitlements:
-      path: MgtWidgetExtension/MgtWidgetExtension.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mgtakip.app.widget

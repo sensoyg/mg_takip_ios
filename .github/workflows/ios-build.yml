@@ -118,8 +118,21 @@ jobs:
 
       - name: Install XcodeGen & generate Xcode project
         run: |
-          brew list xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          xcodegen generate --spec ios/App/project.yml
+          rm -rf /tmp/xcodegen /tmp/xcodegen.zip
+          if curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o /tmp/xcodegen.zip \
+             && unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen \
+             && /tmp/xcodegen/xcodegen/bin/xcodegen --version; then
+            /tmp/xcodegen/xcodegen/bin/xcodegen generate --spec ios/App/project.yml
+          else
+            echo "Prebuilt XcodeGen failed; falling back to Homebrew."
+            brew list xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+            xcodegen generate --spec ios/App/project.yml
+          fi
+          git diff --exit-code \
+            ios/App/App/Info.plist \
+            ios/App/App/App.entitlements \
+            ios/App/MgtWidgetExtension/Info.plist \
+            ios/App/MgtWidgetExtension/MgtWidgetExtension.entitlements
 
       - name: Build unsigned Release iOS app
         run: |
@@ -141,6 +154,10 @@ jobs:
           rm -rf /tmp/ipa-stage MG-Takip-iOS.ipa
           mkdir -p /tmp/ipa-stage/Payload
           cp -R ios/build/Build/Products/Release-iphoneos/App.app /tmp/ipa-stage/Payload/App.app
+          codesign --force --sign - --entitlements ios/App/MgtWidgetExtension/MgtWidgetExtension.entitlements /tmp/ipa-stage/Payload/App.app/PlugIns/MgtWidgetExtension.appex
+          codesign --force --sign - --entitlements ios/App/App/App.entitlements /tmp/ipa-stage/Payload/App.app
+          codesign -d --entitlements :- /tmp/ipa-stage/Payload/App.app/PlugIns/MgtWidgetExtension.appex | grep -F "group.com.mgtakip.app" >/dev/null
+          codesign -d --entitlements :- /tmp/ipa-stage/Payload/App.app | grep -F "group.com.mgtakip.app" >/dev/null
           ditto -c -k --sequesterRsrc --keepParent /tmp/ipa-stage/Payload MG-Takip-iOS.ipa
           ls -lh MG-Takip-iOS.ipa
           CONTENTS="$(unzip -l MG-Takip-iOS.ipa)"
@@ -148,6 +165,28 @@ jobs:
           echo "$CONTENTS" | grep -F "Payload/App.app/public/index.html" >/dev/null
           echo "$CONTENTS" | grep -F "Payload/App.app/capacitor.config.json" >/dev/null
           echo "$CONTENTS" | grep -F "Payload/App.app/PlugIns/MgtWidgetExtension.appex/MgtWidgetExtension" >/dev/null
+          python3 - <<'PY'
+          import plistlib, zipfile
+
+          with zipfile.ZipFile("MG-Takip-iOS.ipa") as zf:
+              app_plist = plistlib.loads(zf.read("Payload/App.app/Info.plist"))
+              ext_plist = plistlib.loads(zf.read("Payload/App.app/PlugIns/MgtWidgetExtension.appex/Info.plist"))
+
+          assert app_plist.get("CFBundleDisplayName") == "MG Takip", f"Bad app display name: {app_plist.get('CFBundleDisplayName')}"
+          assert app_plist.get("CFBundleShortVersionString") == "1.0.1", f"Bad app version: {app_plist.get('CFBundleShortVersionString')}"
+          assert app_plist.get("NSSupportsLiveActivities") is True, "Missing NSSupportsLiveActivities on App"
+          assert app_plist.get("MgtAppGroup") == "group.com.mgtakip.app", "Missing MgtAppGroup on App"
+          assert "com.mgtakip.app.refresh" in app_plist.get("BGTaskSchedulerPermittedIdentifiers", []), "Missing BGTask identifier"
+          schemes = [s for entry in app_plist.get("CFBundleURLTypes", []) for s in entry.get("CFBundleURLSchemes", [])]
+          assert "mgtakip" in schemes, f"Missing mgtakip URL scheme: {schemes}"
+
+          assert ext_plist.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.widgetkit-extension", f"Missing/bad NSExtension: {ext_plist.get('NSExtension')}"
+          assert ext_plist.get("CFBundleDisplayName") == "MG Takip Widget", f"Bad widget display name: {ext_plist.get('CFBundleDisplayName')}"
+          assert ext_plist.get("NSSupportsLiveActivities") is True, "Missing NSSupportsLiveActivities on Widget"
+          assert ext_plist.get("MgtAppGroup") == "group.com.mgtakip.app", "Missing MgtAppGroup on Widget"
+
+          print("IPA Info.plist & entitlements checks passed!")
+          PY
           echo "All required IPA entries verified."
 
       - name: Upload MG-Takip-iOS.ipa artifact
