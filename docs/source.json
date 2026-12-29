@@ -23,6 +23,16 @@
       ],
       "versions": [
         {
+          "version": "1.1.0",
+          "buildVersion": "13",
+          "date": "2026-12-29T23:05:26.046Z",
+          "localizedDescription": "v1.1.0 (build 13 · 7d1fb6c): ci(ios): use macos-26-intel default runner for reliable Xcode 26.6 / iOS 26 SDK builds",
+          "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.1.0-b13.ipa",
+          "size": 7844846,
+          "sha256": "c9c1e7b56809a1842612ae5bd04992b651a7323fe9c5557d998ece011d5658c1",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.1",
           "buildVersion": "10",
           "date": "2026-12-29T09:28:58.295Z",
@@ -41,16 +51,6 @@
           "size": 4903769,
           "sha256": "e9c378ef3f1e5f4256fa462242b87bce54fd003322ef7285b4f0d740ca42bf70",
           "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.1",
-          "buildVersion": "5",
-          "date": "2026-12-29T04:10:27.107Z",
-          "localizedDescription": "v1.0.1 (build 5 · d0a570f): ci: publish rolling latest release and update source.json for SideInstaller",
-          "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.0.1-b5.ipa",
-          "size": 4801629,
-          "sha256": "40d46b2995283baf82305cd1d1da9166d2c6775bbf5c64d88d33a5e94fca4516",
-          "minOSVersion": "17.0"
         }
       ],
       "appPermissions": {
@@ -61,13 +61,13 @@
           "NSLocationWhenInUseUsageDescription": "Haritada aracınıza olan mesafenizi ve yürüyüş yönünüzü göstermek için konumunuza erişilir."
         }
       },
-      "version": "1.0.1",
-      "buildVersion": "10",
-      "versionDate": "2026-12-29T09:28:58.295Z",
-      "versionDescription": "v1.0.1 (build 10 · ab27027): fix(ios): fix gunConnected Int comparisons and add MgtSharedStore.saveVehicleImage(data:for:)",
-      "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.0.1-b10.ipa",
-      "size": 6805530,
-      "sha256": "24d8f883d4f1c3d2fb743ef80aaec47cb522bf37fb2b993ca6add1f977b16bc0"
+      "version": "1.1.0",
+      "buildVersion": "13",
+      "versionDate": "2026-12-29T23:05:26.046Z",
+      "versionDescription": "v1.1.0 (build 13 · 7d1fb6c): ci(ios): use macos-26-intel default runner for reliable Xcode 26.6 / iOS 26 SDK builds",
+      "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.1.0-b13.ipa",
+      "size": 7844846,
+      "sha256": "c9c1e7b56809a1842612ae5bd04992b651a7323fe9c5557d998ece011d5658c1"
     }
   ],
   "news": []
