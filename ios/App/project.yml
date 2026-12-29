@@ -65,6 +65,8 @@ targets:
       - sdk: Security.framework
       - sdk: MapKit.framework
       - sdk: CoreLocation.framework
+      - sdk: Charts.framework
+      - sdk: PhotosUI.framework
 
   MgtWidgetExtension:
     type: app-extension

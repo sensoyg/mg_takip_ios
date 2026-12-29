@@ -20,7 +20,7 @@ struct MgtClimateControlWidget: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.mgtakip.app.control.climate") {
             ControlWidgetButton(action: MgtWidgetCommandIntent(command: "climate_on", slot: "climate")) {
-                Label("MG Klima", systemImage: "fan.fill")
+                Label("MG Klima", systemImage: "fan")
             }
         }
         .displayName("MG Klima")

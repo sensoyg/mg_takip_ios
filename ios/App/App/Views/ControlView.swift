@@ -1,0 +1,213 @@
+import SwiftUI
+
+struct ControlView: View {
+    @Environment(MgtAppStore.self) private var store
+    @State private var showUnlockConfirm = false
+    @State private var showTrunkConfirm = false
+    @State private var showHornConfirm = false
+
+    private var sample: MgtSample? { store.currentSample }
+    private var unit: String { store.settings.pressureUnit }
+    private var isComfort: Bool { store.currentVehicle?.isComfortTrim == true }
+    private var isLocked: Bool { sample?.locked == 1 }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                // Top-down rim-lit black MG4 with 4 corner tyre pressure pills
+                ZStack {
+                    Image("mg4_control")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 260)
+                        .frame(minHeight: 330, maxHeight: 400)
+
+                    VStack {
+                        HStack {
+                            tyrePill("Sol ön", bar: sample?.tyreFlBar)
+                            Spacer()
+                            tyrePill("Sağ ön", bar: sample?.tyreFrBar)
+                        }
+                        Spacer()
+                        HStack {
+                            tyrePill("Sol arka", bar: sample?.tyreRlBar)
+                            Spacer()
+                            tyrePill("Sağ arka", bar: sample?.tyreRrBar)
+                        }
+                    }
+                    .padding(.vertical, 64)
+                    .padding(.horizontal, 8)
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+
+                // Primary 3-button controls
+                HStack(spacing: 10) {
+                    controlButton(
+                        icon: isLocked ? "lock.open" : "lock.fill",
+                        label: isLocked ? "Kilidi Aç" : "Kilitle",
+                        busy: store.sendingSlots.contains("lock"),
+                        enabled: store.settings.allowWrite && (!isLocked || store.settings.allowSensitive)
+                    ) {
+                        if isLocked {
+                            showUnlockConfirm = true
+                        } else {
+                            Task { await store.sendCommand("lock", slot: "lock") }
+                        }
+                    }
+
+                    controlButton(
+                        icon: "car.side.rear.open",
+                        label: "Bagaj",
+                        busy: store.sendingSlots.contains("tailgate"),
+                        enabled: store.settings.allowWrite && store.settings.allowSensitive
+                    ) {
+                        showTrunkConfirm = true
+                    }
+
+                    controlButton(
+                        icon: "speaker.wave.2",
+                        label: "Korna + Far",
+                        busy: store.sendingSlots.contains("find_car"),
+                        enabled: store.settings.allowWrite && store.settings.allowSensitive
+                    ) {
+                        showHornConfirm = true
+                    }
+                }
+                .padding(.horizontal, 20)
+
+                // Body & Vehicle Telemetry List
+                VStack(spacing: 0) {
+                    statusRow(
+                        "Kapılar",
+                        MgtAnalytics.openBodyLabel(count: sample?.doorsOpen, mask: sample?.doorsOpenMask, noun: "kapı"),
+                        alert: (sample?.doorsOpen ?? 0) > 0
+                    )
+                    if !isComfort {
+                        statusRow(
+                            "Camlar",
+                            MgtAnalytics.openBodyLabel(count: sample?.windowsOpen, mask: sample?.windowsOpenMask, noun: "cam"),
+                            alert: (sample?.windowsOpen ?? 0) > 0
+                        )
+                    }
+                    statusRow(
+                        "Bagaj",
+                        sample?.bootOpen.map { $0 == 1 ? "Açık" : "Kapalı" } ?? "—",
+                        alert: sample?.bootOpen == 1
+                    )
+                    statusRow(
+                        "Kaput",
+                        sample?.bonnetOpen.map { $0 == 1 ? "Açık" : "Kapalı" } ?? "—",
+                        alert: sample?.bonnetOpen == 1
+                    )
+                    statusRow(
+                        "El freni",
+                        sample?.handbrake.map { $0 == 1 ? "Çekili" : "Bırakılı" } ?? "—"
+                    )
+                    statusRow(
+                        "12V akü",
+                        sample?.auxV.map { "\(CarFormatters.decimal($0, digits: 1)) V" } ?? "—"
+                    )
+                    statusRow(
+                        "Kilometre",
+                        sample?.odometerKm.map { "\(Int($0.rounded())) km" } ?? "—",
+                        showDivider: false
+                    )
+                }
+                .carSurface(cornerRadius: 16)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 28)
+            }
+        }
+        .scrollIndicators(.hidden)
+        .background(CarTheme.background)
+        .navigationTitle("Kontrol")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Kapı kilitleri açılacak. Emin misin?", isPresented: $showUnlockConfirm, titleVisibility: .visible) {
+            Button("Kilidi Aç", role: .destructive) {
+                Task { await store.sendCommand("unlock", slot: "lock") }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        }
+        .confirmationDialog("Bagaj kilidi açılacak. Emin misin?", isPresented: $showTrunkConfirm, titleVisibility: .visible) {
+            Button("Bagajı Aç") {
+                Task { await store.sendCommand("tailgate", slot: "tailgate") }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        }
+        .confirmationDialog("Korna çalıp farlar yanacak. Emin misin?", isPresented: $showHornConfirm, titleVisibility: .visible) {
+            Button("Çalıştır") {
+                Task { await store.sendCommand("find_car", slot: "find_car") }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        }
+    }
+
+    private func tyrePill(_ label: String, bar: Double?) -> some View {
+        let abnormal = MgtAnalytics.isPressureAbnormal(bar: bar)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(MgtAnalytics.formatPressure(bar: bar, unit: unit))
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(abnormal ? CarTheme.warning : CarTheme.textPrimary)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(CarTheme.textTertiary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .carSurface(cornerRadius: 12, strokeColor: abnormal ? CarTheme.warning.opacity(0.45) : CarTheme.hairline)
+    }
+
+    private func controlButton(
+        icon: String,
+        label: String,
+        busy: Bool,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                if busy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(CarTheme.textPrimary)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(CarTheme.textPrimary)
+                }
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CarTheme.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 68)
+            .carSurface(cornerRadius: 14)
+            .opacity(enabled ? 1.0 : 0.35)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled || busy)
+    }
+
+    private func statusRow(_ label: String, _ value: String, alert: Bool = false, showDivider: Bool = true) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(label)
+                    .font(.subheadline)
+                    .foregroundStyle(CarTheme.textSecondary)
+                Spacer()
+                Text(value)
+                    .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(alert ? CarTheme.warning : CarTheme.textPrimary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            if showDivider {
+                CarHairline().padding(.horizontal, 16)
+            }
+        }
+    }
+}

@@ -3,30 +3,6 @@ import SwiftUI
 import UIKit
 import WidgetKit
 
-private extension Color {
-    init(hex: String) {
-        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var int: UInt64 = 0
-        Scanner(string: cleaned).scanHexInt64(&int)
-        let r, g, b: UInt64
-        switch cleaned.count {
-        case 6:
-            (r, g, b) = (int >> 16, int >> 8 & 0xFF, int & 0xFF)
-        case 3:
-            (r, g, b) = ((int >> 8) * 17, (int >> 4 & 0xF) * 17, (int & 0xF) * 17)
-        default:
-            (r, g, b) = (53, 211, 153)
-        }
-        self.init(
-            .sRGB,
-            red: Double(r) / 255.0,
-            green: Double(g) / 255.0,
-            blue: Double(b) / 255.0,
-            opacity: 1.0
-        )
-    }
-}
-
 struct MgtVehicleEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetSnapshot
@@ -94,11 +70,12 @@ struct MgtVehicleWidget: Widget {
         StaticConfiguration(kind: kind, provider: MgtVehicleProvider()) { entry in
             MgtVehicleWidgetView(entry: entry)
                 .containerBackground(for: .widget) {
-                    Color(hex: "#0A0E14")
+                    CarTheme.background
                 }
         }
         .configurationDisplayName("MG Takip")
         .description("Batarya, menzil ve hızlı araç kontrolleri.")
+        .contentMarginsDisabled()
         .supportedFamilies([
             .systemSmall,
             .systemMedium,
@@ -134,18 +111,23 @@ private struct MgtVehicleWidgetView: View {
     }
 
     private var snap: WidgetSnapshot { entry.snapshot }
-    private var accent: Color { snap.charging == true ? Color(hex: "#35D399") : Color(hex: "#3DDC97") }
     private var socInt: Int { Int((snap.soc ?? 0).rounded()) }
     private var socFraction: Double { min(1.0, max(0.0, (snap.soc ?? 0) / 100.0)) }
+
+    private var progressTint: Color {
+        snap.charging == true ? CarTheme.charging : CarTheme.textPrimary
+    }
+
     private var rangeText: String {
         guard let r = snap.rangeKm, r.isFinite else { return "—" }
         return "\(Int(r.rounded())) km"
     }
+
     private var statusText: String {
         if snap.empty { return snap.message ?? "Uygulamayı açın" }
         if snap.charging == true {
             if let kw = snap.chargingPowerKw, kw > 0 {
-                return String(format: "%@ · %.1f kW", snap.isDc == true ? "DC Şarj" : "AC Şarj", kw)
+                return "\(snap.isDc == true ? "DC Şarj" : "AC Şarj") · \(CarFormatters.decimal(kw, digits: 1)) kW"
             }
             return snap.isDc == true ? "DC Şarj" : "Şarj oluyor"
         }
@@ -153,12 +135,15 @@ private struct MgtVehicleWidgetView: View {
         if snap.driving == true { return "Sürüşte" }
         return snap.locked == 1 ? "Kilitli" : (snap.locked == 0 ? "Açık" : "Hazır")
     }
+
     private var updatedText: String {
         guard let ts = snap.updatedAt, ts > 0 else { return "" }
-        let date = Date(timeIntervalSince1970: ts / 1000.0)
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f.string(from: date)
+        return CarFormatters.timeString(ms: ts)
+    }
+
+    private var lockStateColor: Color {
+        if snap.locked == 0 { return CarTheme.warning }
+        return CarTheme.textTertiary
     }
 
     @ViewBuilder
@@ -168,21 +153,9 @@ private struct MgtVehicleWidgetView: View {
                 .resizable()
                 .scaledToFit()
         } else {
-            ZStack {
-                Image("mg4_hero")
-                    .resizable()
-                    .scaledToFit()
-                Image("mg4_hero_paint")
-                    .resizable()
-                    .renderingMode(.template)
-                    .foregroundStyle(Color(hex: snap.colourHex ?? "#C8D0DC"))
-                    .blendMode(.multiply)
-                    .scaledToFit()
-                Image("mg4_hero_glow")
-                    .resizable()
-                    .scaledToFit()
-                    .opacity(0.65)
-            }
+            Image("mg4_hero")
+                .resizable()
+                .scaledToFit()
         }
     }
 
@@ -190,20 +163,20 @@ private struct MgtVehicleWidgetView: View {
 
     private var smallView: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 6) {
                 Text(snap.title ?? "MG Takip")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CarTheme.textSecondary)
                     .lineLimit(1)
-                Spacer()
+                Spacer(minLength: 4)
                 if snap.locked == 1 {
                     Image(systemName: "lock.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.65))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(lockStateColor)
                 } else if snap.locked == 0 {
                     Image(systemName: "lock.open.fill")
-                        .font(.caption2)
-                        .foregroundStyle(Color(hex: "#FBBF24"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(lockStateColor)
                 }
             }
 
@@ -211,114 +184,127 @@ private struct MgtVehicleWidgetView: View {
                 Spacer()
                 Text(snap.message ?? "Araç bağlı değil")
                     .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(CarTheme.textTertiary)
                 Spacer()
             } else {
+                Spacer(minLength: 2)
                 carArtwork
-                    .frame(maxWidth: .infinity, maxHeight: 54)
+                    .frame(maxWidth: .infinity, maxHeight: 56)
+                Spacer(minLength: 2)
 
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text("%\(socInt)")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(.white)
+                        .font(.title2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textPrimary)
                     if snap.charging == true {
                         Image(systemName: "bolt.fill")
-                            .font(.caption)
-                            .foregroundStyle(accent)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(CarTheme.charging)
                     }
-                    Spacer()
+                    Spacer(minLength: 2)
                     Text(rangeText)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textSecondary)
                 }
 
                 ProgressView(value: socFraction)
-                    .tint(accent)
+                    .tint(progressTint)
 
                 Text(statusText)
                     .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.6))
+                    .monospacedDigit()
+                    .foregroundStyle(snap.charging == true ? CarTheme.charging : CarTheme.textTertiary)
                     .lineLimit(1)
             }
         }
-        .padding(12)
+        .padding(14)
         .widgetURL(URL(string: "mgtakip://open?path=/"))
     }
 
     private var mediumView: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Text(snap.title ?? "MG Takip")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(CarTheme.textPrimary)
                         .lineLimit(1)
                     if snap.demo == true {
                         Text("DEMO")
-                            .font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.white.opacity(0.14), in: Capsule())
-                            .foregroundStyle(.white.opacity(0.8))
+                            .font(.system(size: 9, weight: .semibold))
+                            .tracking(0.6)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(CarTheme.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+                            .foregroundStyle(CarTheme.textSecondary)
                     }
                 }
 
                 if snap.empty {
+                    Spacer()
                     Text(snap.message ?? "Uygulamayı açıp aracınızı bağlayın.")
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(CarTheme.textSecondary)
+                    Spacer()
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("%\(socInt)")
-                            .font(.title.weight(.bold))
-                            .foregroundStyle(.white)
+                            .font(.title.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.textPrimary)
                         if snap.charging == true {
                             Image(systemName: "bolt.fill")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(accent)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(CarTheme.charging)
                         }
                         Text(rangeText)
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.textSecondary)
                     }
 
                     ProgressView(value: socFraction)
-                        .tint(accent)
+                        .tint(progressTint)
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         Text(statusText)
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.68))
+                            .monospacedDigit()
+                            .foregroundStyle(snap.charging == true ? CarTheme.charging : CarTheme.textSecondary)
                             .lineLimit(1)
                         if !updatedText.isEmpty {
                             Text("· \(updatedText)")
                                 .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.45))
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textTertiary)
                         }
                     }
 
-                    Spacer(minLength: 2)
+                    Spacer(minLength: 4)
 
                     HStack(spacing: 8) {
                         quickActionButton(
                             slot: "lock",
                             command: snap.lockCommand ?? (snap.locked == 1 ? "unlock" : "lock"),
                             systemImage: snap.locked == 1 ? "lock.fill" : "lock.open.fill",
-                            active: snap.locked == 1,
+                            accentColor: snap.locked == 0 ? CarTheme.warning : nil,
                             enabled: snap.lockEnabled ?? true
                         )
                         quickActionButton(
                             slot: "climate",
                             command: snap.climateCommand ?? (snap.climateOn == 1 ? "climate_off" : "climate_on"),
-                            systemImage: "fan.fill",
-                            active: snap.climateOn == 1,
+                            systemImage: "fan",
+                            accentColor: snap.climateOn == 1 ? CarTheme.heating : nil,
                             enabled: snap.climateEnabled ?? true
                         )
                         quickActionButton(
                             slot: "charge",
                             command: snap.chargeCommand ?? (snap.charging == true ? "charge_stop" : "charge_start"),
                             systemImage: "bolt.fill",
-                            active: snap.charging == true,
+                            accentColor: snap.charging == true ? CarTheme.charging : nil,
                             enabled: snap.chargeEnabled ?? true
                         )
                     }
@@ -328,32 +314,45 @@ private struct MgtVehicleWidgetView: View {
 
             if !snap.empty {
                 carArtwork
-                    .frame(width: 122)
+                    .frame(width: 126)
             }
         }
-        .padding(14)
+        .padding(16)
         .widgetURL(URL(string: "mgtakip://open?path=/"))
     }
 
     private var largeView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(snap.title ?? "MG Takip")
                         .font(.headline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(CarTheme.textPrimary)
+                        .lineLimit(1)
                     Text(statusText + (updatedText.isEmpty ? "" : " · \(updatedText)"))
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.65))
+                        .monospacedDigit()
+                        .foregroundStyle(snap.charging == true ? CarTheme.charging : CarTheme.textSecondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 if snap.charging == true, let eta = snap.etaLabel {
                     Text("Bitiş \(eta)")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 4)
-                        .background(accent.opacity(0.18), in: Capsule())
-                        .foregroundStyle(accent)
+                        .background(CarTheme.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(CarTheme.charging.opacity(0.45), lineWidth: 1))
+                        .foregroundStyle(CarTheme.charging)
+                } else if snap.locked == 0 {
+                    Image(systemName: "lock.open.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(CarTheme.warning)
+                } else if snap.locked == 1 {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(CarTheme.textTertiary)
                 }
             }
 
@@ -361,39 +360,44 @@ private struct MgtVehicleWidgetView: View {
                 Spacer()
                 Text(snap.message ?? "Uygulamayı açıp hesabınıza giriş yapın.")
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(CarTheme.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                 Spacer()
             } else {
+                Spacer(minLength: 4)
                 carArtwork
-                    .frame(maxWidth: .infinity, maxHeight: 130)
-                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, maxHeight: 136)
+                Spacer(minLength: 4)
 
                 HStack(alignment: .firstTextBaseline) {
-                    Text("%\(socInt)")
-                        .font(.system(size: 38, weight: .bold))
-                        .foregroundStyle(.white)
-                    if snap.charging == true {
-                        Image(systemName: "bolt.fill")
-                            .foregroundStyle(accent)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("%\(socInt)")
+                            .font(.system(size: 38, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.textPrimary)
+                        if snap.charging == true {
+                            Image(systemName: "bolt.fill")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(CarTheme.charging)
+                        }
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(rangeText)
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.9))
+                            .font(.title3.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.textPrimary)
                         if let target = snap.targetSoc {
                             Text("Hedef %\(Int(target.rounded()))")
                                 .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.55))
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textTertiary)
                         }
                     }
                 }
 
                 ProgressView(value: socFraction)
-                    .tint(accent)
-
-                Spacer(minLength: 4)
+                    .tint(progressTint)
 
                 HStack(spacing: 10) {
                     labeledActionButton(
@@ -401,15 +405,15 @@ private struct MgtVehicleWidgetView: View {
                         command: snap.lockCommand ?? (snap.locked == 1 ? "unlock" : "lock"),
                         label: snap.lockLabel ?? (snap.locked == 1 ? "Kilidi aç" : "Kilitle"),
                         systemImage: snap.locked == 1 ? "lock.fill" : "lock.open.fill",
-                        active: snap.locked == 1,
+                        accentColor: snap.locked == 0 ? CarTheme.warning : nil,
                         enabled: snap.lockEnabled ?? true
                     )
                     labeledActionButton(
                         slot: "climate",
                         command: snap.climateCommand ?? (snap.climateOn == 1 ? "climate_off" : "climate_on"),
                         label: snap.climateLabel ?? (snap.climateOn == 1 ? "Klima kapat" : "Klima aç"),
-                        systemImage: "fan.fill",
-                        active: snap.climateOn == 1,
+                        systemImage: "fan",
+                        accentColor: snap.climateOn == 1 ? CarTheme.heating : nil,
                         enabled: snap.climateEnabled ?? true
                     )
                     labeledActionButton(
@@ -417,13 +421,13 @@ private struct MgtVehicleWidgetView: View {
                         command: snap.chargeCommand ?? (snap.charging == true ? "charge_stop" : "charge_start"),
                         label: snap.chargeLabel ?? (snap.charging == true ? "Durdur" : "Şarj başlat"),
                         systemImage: "bolt.fill",
-                        active: snap.charging == true,
+                        accentColor: snap.charging == true ? CarTheme.charging : nil,
                         enabled: snap.chargeEnabled ?? true
                     )
                 }
             }
         }
-        .padding(16)
+        .padding(18)
         .widgetURL(URL(string: "mgtakip://open?path=/"))
     }
 
@@ -431,27 +435,30 @@ private struct MgtVehicleWidgetView: View {
         slot: String,
         command: String,
         systemImage: String,
-        active: Bool,
+        accentColor: Color?,
         enabled: Bool
     ) -> some View {
-        Button(intent: MgtWidgetCommandIntent(vin: snap.vin, command: command, slot: slot)) {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let isSending = entry.sendingSlot == slot
+        let foreground = accentColor ?? (enabled ? CarTheme.textPrimary : CarTheme.textTertiary)
+        let borderColor = accentColor?.opacity(0.45) ?? CarTheme.hairline
+
+        return Button(intent: MgtWidgetCommandIntent(vin: snap.vin, command: command, slot: slot)) {
             Group {
-                if entry.sendingSlot == slot {
+                if isSending {
                     ProgressView()
-                        .tint(.white)
+                        .tint(CarTheme.textPrimary)
                         .scaleEffect(0.75)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(active ? Color(hex: "#0A0E14") : .white.opacity(enabled ? 0.92 : 0.4))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(foreground)
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 32)
-            .background(
-                active ? accent : Color.white.opacity(0.10),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
+            .frame(height: 34)
+            .background(accentColor == nil ? CarTheme.surface : CarTheme.surfacePressed, in: shape)
+            .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -462,30 +469,35 @@ private struct MgtVehicleWidgetView: View {
         command: String,
         label: String,
         systemImage: String,
-        active: Bool,
+        accentColor: Color?,
         enabled: Bool
     ) -> some View {
-        Button(intent: MgtWidgetCommandIntent(vin: snap.vin, command: command, slot: slot)) {
-            VStack(spacing: 4) {
-                if entry.sendingSlot == slot {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let isSending = entry.sendingSlot == slot
+        let iconColor = accentColor ?? (enabled ? CarTheme.textPrimary : CarTheme.textTertiary)
+        let textColor = accentColor ?? (enabled ? CarTheme.textSecondary : CarTheme.textTertiary)
+        let borderColor = accentColor?.opacity(0.45) ?? CarTheme.hairline
+
+        return Button(intent: MgtWidgetCommandIntent(vin: snap.vin, command: command, slot: slot)) {
+            VStack(spacing: 5) {
+                if isSending {
                     ProgressView()
-                        .tint(.white)
+                        .tint(CarTheme.textPrimary)
                         .scaleEffect(0.8)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(iconColor)
                 }
                 Text(label)
                     .font(.caption2.weight(.medium))
+                    .foregroundStyle(textColor)
                     .lineLimit(1)
             }
-            .foregroundStyle(active ? Color(hex: "#0A0E14") : .white.opacity(enabled ? 0.92 : 0.4))
             .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .background(
-                active ? accent : Color.white.opacity(0.10),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
+            .frame(height: 54)
+            .background(accentColor == nil ? CarTheme.surface : CarTheme.surfacePressed, in: shape)
+            .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -498,7 +510,8 @@ private struct MgtVehicleWidgetView: View {
             Image(systemName: snap.charging == true ? "bolt.fill" : "car.fill")
         } currentValueLabel: {
             Text(snap.empty ? "—" : "\(socInt)")
-                .font(.system(.body, design: .rounded).weight(.bold))
+                .font(.system(.body, design: .default).weight(.semibold))
+                .monospacedDigit()
         }
         .gaugeStyle(.accessoryCircular)
         .widgetURL(URL(string: "mgtakip://open?path=/"))
@@ -508,6 +521,7 @@ private struct MgtVehicleWidgetView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
                 Image(systemName: snap.charging == true ? "bolt.fill" : "car.fill")
+                    .font(.caption)
                 Text(snap.title ?? "MG Takip")
                     .font(.headline)
                     .lineLimit(1)
@@ -518,9 +532,11 @@ private struct MgtVehicleWidgetView: View {
             } else {
                 Text("%\(socInt) · \(rangeText)")
                     .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
                 ProgressView(value: socFraction)
                 Text(statusText)
                     .font(.caption2)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -533,6 +549,7 @@ private struct MgtVehicleWidgetView: View {
             snap.empty ? "MG Takip" : "MG %\(socInt) · \(rangeText)",
             systemImage: snap.charging == true ? "bolt.fill" : "car.fill"
         )
+        .monospacedDigit()
         .widgetURL(URL(string: "mgtakip://open?path=/"))
     }
 }

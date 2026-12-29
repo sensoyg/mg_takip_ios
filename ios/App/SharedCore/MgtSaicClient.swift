@@ -1,5 +1,33 @@
 import Foundation
 
+public struct MgtSaicVehicleInfo: Codable, Sendable {
+    public var vin: String
+    public var brandName: String?
+    public var modelName: String?
+    public var modelYear: String?
+    public var colorName: String?
+    public var series: String?
+    public var name: String?
+
+    public init(
+        vin: String,
+        brandName: String? = nil,
+        modelName: String? = nil,
+        modelYear: String? = nil,
+        colorName: String? = nil,
+        series: String? = nil,
+        name: String? = nil
+    ) {
+        self.vin = vin
+        self.brandName = brandName
+        self.modelName = modelName
+        self.modelYear = modelYear
+        self.colorName = colorName
+        self.series = series
+        self.name = name
+    }
+}
+
 public struct MgtSaicTelemetry: Sendable {
     public var soc: Double?
     public var rangeKm: Double?
@@ -11,6 +39,75 @@ public struct MgtSaicTelemetry: Sendable {
     public var chargeRemainingMin: Double?
     public var targetSoc: Double?
     public var isDc: Bool
+
+    // Extended telemetry for full native SwiftUI UI
+    public var source: String = "live"
+    public var statusTs: Double? = nil
+    public var odometerKm: Double? = nil
+    public var auxV: Double? = nil
+    public var extTempC: Double? = nil
+    public var intTempC: Double? = nil
+    public var tyreFlBar: Double? = nil
+    public var tyreFrBar: Double? = nil
+    public var tyreRlBar: Double? = nil
+    public var tyreRrBar: Double? = nil
+    public var doorsOpen: Int? = nil
+    public var windowsOpen: Int? = nil
+    public var doorsOpenMask: Int? = nil
+    public var windowsOpenMask: Int? = nil
+    public var bonnetOpen: Int? = nil
+    public var bootOpen: Int? = nil
+    public var sunroofOpen: Int? = nil
+    public var handbrake: Int? = nil
+    public var engineOn: Int? = nil
+    public var powerMode: Int? = nil
+    public var speedKmh: Double? = nil
+    public var journeyId: Int? = nil
+    public var journeyDistanceKm: Double? = nil
+    public var seatHeatLeft: Int? = nil
+    public var seatHeatRight: Int? = nil
+    public var steeringHeat: Int? = nil
+    public var chargeCode: Int? = nil
+    public var chargingVoltageV: Double? = nil
+    public var chargingCurrentA: Double? = nil
+    public var chargeAcVoltageV: Double? = nil
+    public var chargeAcCurrentA: Double? = nil
+    public var chargeRequestedCurrentA: Double? = nil
+    public var chargeCurrentLimitA: Int? = nil
+    public var batteryHeat: Int? = nil
+    public var chargingDurationMin: Double? = nil
+    public var mileageSinceChargeKm: Double? = nil
+    public var energySinceChargeKwh: Double? = nil
+    public var batteryCapacityKwh: Double? = nil
+    public var fuelPct: Double? = nil
+    public var fuelRangeKm: Double? = nil
+    public var lat: Double? = nil
+    public var lon: Double? = nil
+    public var heading: Double? = nil
+
+    public init(
+        soc: Double? = nil,
+        rangeKm: Double? = nil,
+        locked: Int? = nil,
+        climateOn: Int? = nil,
+        charging: Bool? = nil,
+        gunConnected: Bool? = nil,
+        chargingPowerKw: Double? = nil,
+        chargeRemainingMin: Double? = nil,
+        targetSoc: Double? = nil,
+        isDc: Bool = false
+    ) {
+        self.soc = soc
+        self.rangeKm = rangeKm
+        self.locked = locked
+        self.climateOn = climateOn
+        self.charging = charging
+        self.gunConnected = gunConnected
+        self.chargingPowerKw = chargingPowerKw
+        self.chargeRemainingMin = chargeRemainingMin
+        self.targetSoc = targetSoc
+        self.isDc = isDc
+    }
 }
 
 public enum MgtSaicError: LocalizedError {
@@ -38,7 +135,7 @@ public final class MgtSaicClient: @unchecked Sendable {
     private let password: String
     private let usernameIsEmail: Bool
     private let phoneCountryCode: String?
-    private var token: String
+    public private(set) var token: String
     private let session: URLSession
     public var onTokenUpdated: ((String, Double) -> Void)?
 
@@ -51,6 +148,30 @@ public final class MgtSaicClient: @unchecked Sendable {
         self.usernameIsEmail = config.usernameIsEmail
         self.phoneCountryCode = config.phoneCountryCode
         self.token = config.ismartToken
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 18
+        cfg.timeoutIntervalForResource = 22
+        self.session = URLSession(configuration: cfg)
+    }
+
+    public init(
+        baseUri: String,
+        regionCode: String,
+        tenantId: String,
+        username: String,
+        password: String,
+        usernameIsEmail: Bool,
+        phoneCountryCode: String? = nil,
+        token: String = ""
+    ) {
+        self.baseUri = baseUri.hasSuffix("/") ? baseUri : "\(baseUri)/"
+        self.regionCode = regionCode
+        self.tenantId = tenantId
+        self.username = username
+        self.password = password
+        self.usernameIsEmail = usernameIsEmail
+        self.phoneCountryCode = phoneCountryCode
+        self.token = token
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 18
         cfg.timeoutIntervalForResource = 22
@@ -105,31 +226,90 @@ public final class MgtSaicClient: @unchecked Sendable {
         onTokenUpdated?(accessToken, Date().timeIntervalSince1970 * 1000.0 + max(60, expiresIn) * 1000.0)
     }
 
+    public func listVehicles() async throws -> [MgtSaicVehicleInfo] {
+        try await withAuthRetry {
+            let res = try await self.request(method: "GET", path: "/vehicle/list")
+            let code = (res.json["code"] as? NSNumber)?.intValue ?? -1
+            if code == 401 || code == 403 {
+                throw MgtSaicError.authFailed("Oturum sona erdi.")
+            }
+            guard code == 0, let data = res.json["data"] as? [String: Any] else {
+                throw MgtSaicError.network((res.json["message"] as? String) ?? "Araç listesi alınamadı.")
+            }
+            let list = data["vinList"] as? [[String: Any]] ?? []
+            return list.compactMap { item in
+                guard let vin = item["vin"] as? String, !vin.isEmpty else { return nil }
+                return MgtSaicVehicleInfo(
+                    vin: vin,
+                    brandName: item["brandName"] as? String,
+                    modelName: item["modelName"] as? String,
+                    modelYear: item["modelYear"] as? String,
+                    colorName: item["colorName"] as? String,
+                    series: item["series"] as? String,
+                    name: item["name"] as? String
+                )
+            }
+        }
+    }
+
+    public func fetchStatusRaw(vin: String) async throws -> (status: [String: Any], source: String) {
+        try await withAuthRetry {
+            let vinHash = MgtSaicCrypto.sha256Hex(vin)
+            do {
+                let data = try await self.getWithEventId(
+                    path: "/vehicle/status?vin=\(vinHash)&vehStatusReqType=2",
+                    maxAttempts: 2
+                )
+                return (data, "live")
+            } catch MgtSaicError.authFailed(let msg) {
+                throw MgtSaicError.authFailed(msg)
+            } catch {
+                let data = try await self.getCached(
+                    path: "/vehicle/status/cache?vin=\(vinHash)&vehStatusReqType=2"
+                )
+                return (data, "cached")
+            }
+        }
+    }
+
     public func fetchStatusAndCharging(vin: String) async throws -> MgtSaicTelemetry {
         try await withAuthRetry {
             let vinHash = MgtSaicCrypto.sha256Hex(vin)
             let statusData: [String: Any]
+            let source: String
             do {
                 statusData = try await self.getWithEventId(
                     path: "/vehicle/status?vin=\(vinHash)&vehStatusReqType=2",
                     maxAttempts: 2
                 )
+                source = "live"
             } catch MgtSaicError.authFailed(let msg) {
                 throw MgtSaicError.authFailed(msg)
             } catch {
                 statusData = try await self.getCached(
                     path: "/vehicle/status/cache?vin=\(vinHash)&vehStatusReqType=2"
                 )
+                source = "cached"
             }
             let chargingData = (try? await self.getWithEventId(
                 path: "/vehicle/charging/mgmtData?vin=\(vinHash)",
                 maxAttempts: 2
             )) ?? [:]
-            return Self.decodeTelemetry(status: statusData, charging: chargingData)
+            var decoded = Self.decodeTelemetry(status: statusData, charging: chargingData)
+            decoded.source = source
+            return decoded
         }
     }
 
-    public func executeCommand(vin: String, command: String, temperatureC: Int = 22) async throws -> String {
+    public func executeCommand(
+        vin: String,
+        command: String,
+        temperatureC: Int = 22,
+        seatLeft: Int = 0,
+        seatRight: Int = 0,
+        targetSoc: Int = 80,
+        currentLimitA: Int = 0
+    ) async throws -> String {
         try await withAuthRetry {
             let vinHash = MgtSaicCrypto.sha256Hex(vin)
             switch command {
@@ -164,10 +344,29 @@ public final class MgtSaicClient: @unchecked Sendable {
                 ])
                 return "Ön cam çözme komutu gönderildi."
             case "heated_seats":
+                let l = UInt8(min(3, max(0, seatLeft)))
+                let r = UInt8(min(3, max(0, seatRight)))
                 _ = try await self.sendControl(vinHash: vinHash, rvcReqType: "5", params: [
-                    (17, [3]), (18, [3]), (0xff, [0, 0, 0, 0]),
+                    (17, [l]), (18, [r]), (0xff, [0, 0, 0, 0]),
                 ])
-                return "Koltuk ısıtma açma komutu gönderildi."
+                return "Koltuk ısıtma gönderildi (sol \(l), sağ \(r))."
+            case "heated_seats_rear":
+                let l: UInt8 = seatLeft > 0 ? 3 : 0
+                let r: UInt8 = seatRight > 0 ? 3 : 0
+                _ = try await self.sendControl(vinHash: vinHash, rvcReqType: "5", params: [(25, [l])])
+                _ = try await self.sendControl(vinHash: vinHash, rvcReqType: "5", params: [(26, [r])])
+                return "Arka koltuk ısıtma komutu gönderildi."
+            case "steering_wheel_heat":
+                let on: UInt8 = seatLeft > 0 ? 1 : 0
+                _ = try await self.sendControl(vinHash: vinHash, rvcReqType: "8", params: [(24, [on])])
+                return on == 1 ? "Direksiyon ısıtma açma komutu gönderildi." : "Direksiyon ısıtma kapatma komutu gönderildi."
+            case "windows_close", "windows_ventilate", "windows_open":
+                let action: UInt8 = command == "windows_close" ? 0 : (command == "windows_ventilate" ? 1 : 2)
+                _ = try await self.sendControl(vinHash: vinHash, rvcReqType: "3", params: [
+                    (8, [0]), (9, [1]), (10, [1]), (11, [1]), (12, [1]), (13, [action]),
+                ])
+                return command == "windows_close" ? "Camları kapatma komutu gönderildi." :
+                    (command == "windows_ventilate" ? "Camları havalandırma komutu gönderildi." : "Camları açma komutu gönderildi.")
             case "find_car":
                 _ = try await self.sendControl(vinHash: vinHash, rvcReqType: "0", params: [
                     (1, [1]), (2, [1]), (3, [1]), (0xff, [0, 0, 0, 0]),
@@ -182,6 +381,44 @@ public final class MgtSaicClient: @unchecked Sendable {
                 ]
                 _ = try await self.postJsonWithEventId(path: "/vehicle/charging/control", payload: payload)
                 return command == "charge_start" ? "Şarj başlatma komutu gönderildi." : "Şarj durdurma komutu gönderildi."
+            case "target_soc":
+                let map: [Int: Int] = [40: 1, 50: 2, 60: 3, 70: 4, 80: 5, 90: 6, 100: 7]
+                guard let code = map[targetSoc] else {
+                    throw MgtSaicError.rejected("Hedef SOC 40–100 arasında 10'un katı olmalı.")
+                }
+                let payload: [String: Any] = [
+                    "onBdChrgTrgtSOCReq": code,
+                    "altngChrgCrntReq": 0,
+                    "tboxV2XSpSOCReq": 0,
+                    "vin": vinHash,
+                ]
+                _ = try await self.postJsonWithEventId(path: "/vehicle/charging/setting", payload: payload)
+                return "Hedef şarj sınırı %\(targetSoc) olarak gönderildi."
+            case "charge_current":
+                let code: Int
+                switch currentLimitA {
+                case 6: code = 1
+                case 8: code = 2
+                case 16: code = 3
+                case 0: code = 4
+                default: throw MgtSaicError.rejected("Şarj akımı 6, 8, 16 A veya maksimum olmalı.")
+                }
+                let payload: [String: Any] = [
+                    "onBdChrgTrgtSOCReq": 0,
+                    "altngChrgCrntReq": code,
+                    "tboxV2XSpSOCReq": 0,
+                    "vin": vinHash,
+                ]
+                _ = try await self.postJsonWithEventId(path: "/vehicle/charging/setting", payload: payload)
+                return "Şarj akımı \(currentLimitA == 0 ? "Maksimum" : "\(currentLimitA) A") olarak gönderildi."
+            case "battery_heat_on", "battery_heat_off":
+                let enable = command == "battery_heat_on"
+                let payload: [String: Any] = [
+                    "ptcHeatReq": enable ? 1 : 2,
+                    "vin": vinHash,
+                ]
+                _ = try await self.postJsonWithEventId(path: "/vehicle/charging/ptcHeat", payload: payload)
+                return enable ? "Pil ısıtma açma komutu gönderildi." : "Pil ısıtma kapatma komutu gönderildi."
             default:
                 throw MgtSaicError.rejected("Desteklenmeyen komut: \(command)")
             }
@@ -379,6 +616,52 @@ public final class MgtSaicClient: @unchecked Sendable {
         return nil
     }
 
+    private static func isNoValue(_ d: Double?) -> Bool {
+        guard let d else { return true }
+        return d == -128 || d == -1 || d == 255
+    }
+
+    private static func flag(_ d: Double?) -> Int? {
+        guard let d, !isNoValue(d) else { return nil }
+        return d > 0 ? 1 : 0
+    }
+
+    private static func tempVal(_ d: Double?) -> Double? {
+        guard let d, !isNoValue(d), d >= -60, d <= 100 else { return nil }
+        return (d * 10.0).rounded() / 10.0
+    }
+
+    private static func tyreBar(_ d: Double?) -> Double? {
+        guard let d, !isNoValue(d), d > 0 else { return nil }
+        let bar = ((d * 0.04) * 100.0).rounded() / 100.0
+        return bar <= 6.0 ? bar : nil
+    }
+
+    public static func isValidCoordinate(lat: Double?, lon: Double?) -> Bool {
+        guard let lat, let lon, lat.isFinite, lon.isFinite else { return false }
+        guard abs(lat) <= 90.0, abs(lon) <= 180.0 else { return false }
+        if abs(lat) < 0.0001 && abs(lon) < 0.0001 { return false }
+        return true
+    }
+
+    public static func decodeGps(from status: [String: Any]) -> (lat: Double?, lon: Double?, speedKmh: Double?, heading: Double?) {
+        let gps = status["gpsPosition"] as? [String: Any]
+        let way = gps?["wayPoint"] as? [String: Any]
+        let pos = way?["position"] as? [String: Any]
+        let rawLat = num(pos?["latitude"]).map { $0 / 1_000_000.0 }
+        let rawLon = num(pos?["longitude"]).map { $0 / 1_000_000.0 }
+        let valid = isValidCoordinate(lat: rawLat, lon: rawLon)
+        let speed: Double? = {
+            guard let raw = num(way?["speed"]), raw >= 0, raw <= 3000 else { return nil }
+            return raw.rounded() / 10.0
+        }()
+        let heading: Double? = {
+            guard let raw = num(way?["heading"]), raw >= 0, raw <= 360 else { return nil }
+            return raw
+        }()
+        return (valid ? rawLat : nil, valid ? rawLon : nil, speed, heading)
+    }
+
     private static func decodeTelemetry(status: [String: Any], charging: [String: Any]) -> MgtSaicTelemetry {
         let basic = status["basicVehicleStatus"] as? [String: Any]
         let chrg = charging["chrgMgmtData"] as? [String: Any]
@@ -422,14 +705,8 @@ public final class MgtSaicClient: @unchecked Sendable {
             }
         }
 
-        var locked: Int?
-        if let raw = num(basic?["lockStatus"]), raw != -128 {
-            locked = raw > 0 ? 1 : 0
-        }
-        var climateOn: Int?
-        if let raw = num(basic?["remoteClimateStatus"]), raw != -128 {
-            climateOn = raw > 0 ? 1 : 0
-        }
+        let locked = flag(num(basic?["lockStatus"]))
+        let climateOn = flag(num(basic?["remoteClimateStatus"]))
 
         let rawChargeState = num(chrg?["bmsChrgSts"])
         let effectiveChargeState: Double? = (rawChargeState == nil || rawChargeState == -128)
@@ -449,12 +726,16 @@ public final class MgtSaicClient: @unchecked Sendable {
             gunConnected = gun > 0
         }
 
+        var voltageV: Double?
+        var currentA: Double?
         var powerKw: Double?
         if let rawV = num(chrg?["bmsPackVol"]), rawV > 0, rawV < 4000,
            let rawI = num(chrg?["bmsPackCrnt"]), rawI > 0, rawI < 65000 {
             let v = (rawV * 0.25 * 10).rounded() / 10
             let amps = ((1000.0 - rawI * 0.05) * 10).rounded() / 10
             if abs(amps) <= 700 {
+                voltageV = v
+                currentA = amps
                 powerKw = ((v * amps / 1000.0) * 1000).rounded() / 1000
             }
         }
@@ -472,7 +753,7 @@ public final class MgtSaicClient: @unchecked Sendable {
             }
         }
 
-        return MgtSaicTelemetry(
+        var out = MgtSaicTelemetry(
             soc: soc,
             rangeKm: rangeKm,
             locked: locked,
@@ -484,5 +765,113 @@ public final class MgtSaicClient: @unchecked Sendable {
             targetSoc: targetSoc,
             isDc: isDc
         )
+
+        out.statusTs = num(status["statusTime"])
+        out.chargeCode = (chargeCodeInt == -128) ? nil : chargeCodeInt
+        out.chargingVoltageV = voltageV
+        out.chargingCurrentA = currentA
+
+        if let rawMileage = num(basic?["mileage"]), rawMileage > 0, rawMileage != 65535 {
+            out.odometerKm = (rawMileage * 0.1 * 10).rounded() / 10
+        } else if let rawRvs = num(rvs?["mileage"]), rawRvs > 0 {
+            out.odometerKm = (rawRvs * 0.1 * 10).rounded() / 10
+        }
+        if let rawV = num(basic?["batteryVoltage"]), rawV > 0, !isNoValue(rawV) {
+            let v = (rawV * 0.1 * 10).rounded() / 10
+            if v >= 5 && v <= 20 { out.auxV = v }
+        }
+        out.extTempC = tempVal(num(basic?["exteriorTemperature"]))
+        out.intTempC = tempVal(num(basic?["interiorTemperature"]))
+        out.tyreFlBar = tyreBar(num(basic?["frontLeftTyrePressure"]))
+        out.tyreFrBar = tyreBar(num(basic?["frontRightTyrePressure"]))
+        out.tyreRlBar = tyreBar(num(basic?["rearLeftTyrePressure"]))
+        out.tyreRrBar = tyreBar(num(basic?["rearRightTyrePressure"]))
+
+        let doors: [(Int, Double?)] = [
+            (1, num(basic?["driverDoor"])),
+            (2, num(basic?["passengerDoor"])),
+            (4, num(basic?["rearLeftDoor"])),
+            (8, num(basic?["rearRightDoor"])),
+        ]
+        let knownDoors = doors.filter { !isNoValue($0.1) }
+        if !knownDoors.isEmpty {
+            out.doorsOpen = knownDoors.filter { ($0.1 ?? 0) > 0 }.count
+            out.doorsOpenMask = knownDoors.reduce(0) { $0 | (($1.1 ?? 0) > 0 ? $1.0 : 0) }
+        }
+        let windows: [(Int, Double?)] = [
+            (1, num(basic?["driverWindow"])),
+            (2, num(basic?["passengerWindow"])),
+            (4, num(basic?["rearLeftWindow"])),
+            (8, num(basic?["rearRightWindow"])),
+        ]
+        let knownWins = windows.filter { !isNoValue($0.1) }
+        if !knownWins.isEmpty {
+            out.windowsOpen = knownWins.filter { ($0.1 ?? 0) > 0 }.count
+            out.windowsOpenMask = knownWins.reduce(0) { $0 | (($1.1 ?? 0) > 0 ? $1.0 : 0) }
+        }
+        out.bonnetOpen = flag(num(basic?["bonnetStatus"]))
+        out.bootOpen = flag(num(basic?["bootStatus"]))
+        out.sunroofOpen = flag(num(basic?["sunroofStatus"]))
+        out.handbrake = flag(num(basic?["handBrake"]))
+        out.engineOn = num(basic?["engineStatus"]).flatMap { isNoValue($0) ? nil : ($0 == 1 ? 1 : 0) }
+        out.powerMode = num(basic?["powerMode"]).flatMap { isNoValue($0) ? nil : Int($0.rounded()) }
+
+        let seatL = num(basic?["frontLeftSeatHeatLevel"]).flatMap { (!isNoValue($0) && $0 >= 0 && $0 <= 3) ? Int($0.rounded()) : nil }
+        let seatR = num(basic?["frontRightSeatHeatLevel"]).flatMap { (!isNoValue($0) && $0 >= 0 && $0 <= 3) ? Int($0.rounded()) : nil }
+        out.seatHeatLeft = seatL
+        out.seatHeatRight = seatR
+        out.steeringHeat = flag(num(basic?["steeringHeatLevel"]))
+
+        if let rawAcV = num(chrg?["onBdChrgrAltrCrntInptVol"]), rawAcV > 0 {
+            let v = (rawAcV * 2.0 * 10).rounded() / 10
+            if v > 0 && v < 400 { out.chargeAcVoltageV = v }
+        }
+        if let rawAcI = num(chrg?["onBdChrgrAltrCrntInptCrnt"]), rawAcI > 0 {
+            let a = (rawAcI * 0.2 * 10).rounded() / 10
+            if a > 0 && a < 200 { out.chargeAcCurrentA = a }
+        }
+        if let reqI = num(chrg?["bmsChrgOtptCrntReq"]), reqI > 0, reqI < 1023 {
+            out.chargeRequestedCurrentA = (reqI * (isDc ? 0.5 : 0.1) * 10).rounded() / 10
+        }
+        if let lim = num(chrg?["bmsAltngChrgCrntDspCmd"]), !isNoValue(lim) {
+            switch Int(lim.rounded()) {
+            case 1: out.chargeCurrentLimitA = 6
+            case 2: out.chargeCurrentLimitA = 8
+            case 3: out.chargeCurrentLimitA = 16
+            case 4: out.chargeCurrentLimitA = 0
+            default: break
+            }
+        }
+        if let heat = num(chrg?["bmsPTCHeatReqDspCmd"]) {
+            if heat == 1 { out.batteryHeat = 1 }
+            else if heat == 2 { out.batteryHeat = 0 }
+        }
+        if let dur = num(rvs?["chargingDuration"]), dur >= 0 {
+            let m = (dur / 60.0).rounded()
+            if m <= 10_080 { out.chargingDurationMin = m }
+        }
+        if let ms = num(rvs?["mileageSinceLastCharge"]), ms >= 0 {
+            let km = (ms * 0.1 * 10).rounded() / 10
+            if km <= 5000 { out.mileageSinceChargeKm = km }
+        }
+        if let pw = num(rvs?["powerUsageSinceLastCharge"]), pw >= 0 {
+            out.energySinceChargeKwh = (pw * 0.1 * 100).rounded() / 100
+        }
+        if let cap = num(rvs?["totalBatteryCapacity"]), cap >= 100, cap <= 1500 {
+            out.batteryCapacityKwh = cap.rounded() / 10.0
+        }
+        if let jid = num(basic?["currentJourneyId"]), jid > 0 {
+            out.journeyId = Int(jid.rounded())
+        }
+        if let jdist = num(basic?["currentJourneyDistance"]), jdist >= 0, jdist < 100_000 {
+            out.journeyDistanceKm = jdist.rounded() / 10.0
+        }
+
+        let gps = decodeGps(from: status)
+        out.lat = gps.lat
+        out.lon = gps.lon
+        out.speedKmh = gps.speedKmh
+        out.heading = gps.heading
+        return out
     }
 }

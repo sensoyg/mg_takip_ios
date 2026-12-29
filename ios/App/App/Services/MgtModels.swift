@@ -1,0 +1,670 @@
+import Foundation
+
+// MARK: - SAIC Regions
+
+enum MgtRegion: String, CaseIterable, Identifiable, Codable, Sendable {
+    case tr = "TR"
+    case eu = "EU"
+    case au = "AU"
+    case br = "BR"
+    case il = "IL"
+    case th = "TH"
+    case cn = "CN"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .tr: return "Türkiye"
+        case .eu: return "Avrupa"
+        case .au: return "Avustralya"
+        case .br: return "Brezilya"
+        case .il: return "İsrail"
+        case .th: return "Tayland"
+        case .cn: return "Çin"
+        }
+    }
+
+    var baseUri: String {
+        switch self {
+        case .tr: return "https://gateway-mg-tr.soimt.com/api.app/v1/"
+        case .eu: return "https://gateway-mg-eu.soimt.com/api.app/v1/"
+        case .au: return "https://gateway-mg-au.soimt.com/api.app/v1/"
+        case .br: return "https://gateway-mg-br.soimt.com/api.app/v1/"
+        case .il: return "https://gateway-mg-il.soimt.com/api.app/v1/"
+        case .th: return "https://gateway-mg-th.soimt.com/api.app/v1/"
+        case .cn: return "https://tap-cn.soimt.com/api.app/v1/"
+        }
+    }
+
+    var regionCode: String { rawValue.lowercased() }
+    var tenantId: String { "459771" }
+
+    static func resolve(_ raw: String?) -> MgtRegion {
+        MgtRegion(rawValue: (raw ?? "TR").uppercased()) ?? .tr
+    }
+}
+
+// MARK: - Persistent Store Models (Exact JSON Compatibility with existing SQLite DB)
+
+struct MgtIsmartAccount: Codable, Sendable {
+    var username: String
+    var usernameIsEmail: Bool
+    var phoneCountryCode: String?
+    var region: String
+    var status: String
+    var lastError: String?
+    var lastLoginAt: Double?
+    var tokenExpiresAt: Double?
+    var hasPassword: Bool
+}
+
+struct MgtProfile: Codable, Sendable {
+    var mode: String = "local" // "local" | "server"
+    var localOnly: Bool = false
+    var email: String?
+    var userId: String?
+    var isAdmin: Bool = false
+    var createdAt: Double?
+    var lastLoginAt: Double?
+    var ismart: MgtIsmartAccount?
+    var frozen: Bool = false
+    var frozenEmail: String?
+    var serverSyncedAt: Double?
+    var serverCursor: String?
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = (try? c.decodeIfPresent(String.self, forKey: .mode)) ?? "local"
+        localOnly = (try? c.decodeIfPresent(Bool.self, forKey: .localOnly)) ?? false
+        email = try? c.decodeIfPresent(String.self, forKey: .email)
+        userId = try? c.decodeIfPresent(String.self, forKey: .userId)
+        isAdmin = (try? c.decodeIfPresent(Bool.self, forKey: .isAdmin)) ?? false
+        createdAt = try? c.decodeIfPresent(Double.self, forKey: .createdAt)
+        lastLoginAt = try? c.decodeIfPresent(Double.self, forKey: .lastLoginAt)
+        ismart = try? c.decodeIfPresent(MgtIsmartAccount.self, forKey: .ismart)
+        frozen = (try? c.decodeIfPresent(Bool.self, forKey: .frozen)) ?? false
+        frozenEmail = try? c.decodeIfPresent(String.self, forKey: .frozenEmail)
+        serverSyncedAt = try? c.decodeIfPresent(Double.self, forKey: .serverSyncedAt)
+        serverCursor = try? c.decodeIfPresent(String.self, forKey: .serverCursor)
+    }
+}
+
+struct MgtVehicle: Codable, Identifiable, Hashable, Sendable {
+    var vin: String
+    var accountId: String?
+    var name: String?
+    var brand: String?
+    var model: String?
+    var modelYear: String?
+    var colour: String?
+    var series: String?
+    var active: Int?
+
+    var id: String { vin }
+
+    var displayTitle: String {
+        if let n = name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
+            return n
+        }
+        let parts = [brand, model].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !parts.isEmpty {
+            return parts.joined(separator: " ")
+        }
+        return "MG \(vin.suffix(6))"
+    }
+
+    var isDemo: Bool {
+        vin.uppercased().hasPrefix("DEMO")
+    }
+
+    var isComfortTrim: Bool {
+        let s = (series ?? "").lowercased()
+        let m = (model ?? "").lowercased()
+        return s.contains("comfort") || m.contains("comfort")
+    }
+
+    var isLuxuryTrim: Bool {
+        let s = (series ?? "").lowercased()
+        return s.contains("luxury") || s.contains("trophy") || s.contains("exclusive")
+    }
+
+    var climateRange: ClosedRange<Int> {
+        17...33
+    }
+}
+
+struct MgtPollSettings: Codable, Sendable {
+    var idleMin: Int = 15
+    var idleOff: Bool = false
+    var chargingMin: Int = 2
+    var chargingOff: Bool = false
+    var poweredMin: Int = 2
+    var poweredOff: Bool = false
+    var holidayMin: Int = 120
+    var holiday: Bool = false
+    var quietEnabled: Bool = false
+    var quietStart: String = "23:00"
+    var quietEnd: String = "07:00"
+    var retentionDays: Int = 365
+    var cacheWatchMin: Int = 2
+    var pressureUnit: String = "bar" // "bar" | "psi" | "kPa"
+    var allowWrite: Bool = true
+    var allowSensitive: Bool = true
+    var shareWithAdmin: Bool = false
+    var dataPaused: Bool = false
+    var saveLocations: Bool = false
+    var demo: Bool = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        idleMin = (try? c.decodeIfPresent(Int.self, forKey: .idleMin)) ?? 15
+        idleOff = (try? c.decodeIfPresent(Bool.self, forKey: .idleOff)) ?? false
+        chargingMin = (try? c.decodeIfPresent(Int.self, forKey: .chargingMin)) ?? 2
+        chargingOff = (try? c.decodeIfPresent(Bool.self, forKey: .chargingOff)) ?? false
+        poweredMin = (try? c.decodeIfPresent(Int.self, forKey: .poweredMin)) ?? 2
+        poweredOff = (try? c.decodeIfPresent(Bool.self, forKey: .poweredOff)) ?? false
+        holidayMin = (try? c.decodeIfPresent(Int.self, forKey: .holidayMin)) ?? 120
+        holiday = (try? c.decodeIfPresent(Bool.self, forKey: .holiday)) ?? false
+        quietEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .quietEnabled)) ?? false
+        quietStart = (try? c.decodeIfPresent(String.self, forKey: .quietStart)) ?? "23:00"
+        quietEnd = (try? c.decodeIfPresent(String.self, forKey: .quietEnd)) ?? "07:00"
+        retentionDays = (try? c.decodeIfPresent(Int.self, forKey: .retentionDays)) ?? 365
+        cacheWatchMin = (try? c.decodeIfPresent(Int.self, forKey: .cacheWatchMin)) ?? 2
+        pressureUnit = (try? c.decodeIfPresent(String.self, forKey: .pressureUnit)) ?? "bar"
+        allowWrite = (try? c.decodeIfPresent(Bool.self, forKey: .allowWrite)) ?? true
+        allowSensitive = (try? c.decodeIfPresent(Bool.self, forKey: .allowSensitive)) ?? true
+        shareWithAdmin = (try? c.decodeIfPresent(Bool.self, forKey: .shareWithAdmin)) ?? false
+        dataPaused = (try? c.decodeIfPresent(Bool.self, forKey: .dataPaused)) ?? false
+        saveLocations = (try? c.decodeIfPresent(Bool.self, forKey: .saveLocations)) ?? false
+        demo = (try? c.decodeIfPresent(Bool.self, forKey: .demo)) ?? false
+    }
+}
+
+struct MgtSample: Codable, Identifiable, Sendable {
+    var vin: String
+    var ts: Double
+    var source: String
+    var statusTs: Double?
+    var soc: Double?
+    var rangeKm: Double?
+    var fuelPct: Double?
+    var fuelRangeKm: Double?
+    var odometerKm: Double?
+    var auxV: Double?
+    var extTempC: Double?
+    var intTempC: Double?
+    var tyreFlBar: Double?
+    var tyreFrBar: Double?
+    var tyreRlBar: Double?
+    var tyreRrBar: Double?
+    var locked: Int?
+    var doorsOpen: Int?
+    var windowsOpen: Int?
+    var doorsOpenMask: Int?
+    var windowsOpenMask: Int?
+    var bonnetOpen: Int?
+    var bootOpen: Int?
+    var sunroofOpen: Int?
+    var handbrake: Int?
+    var engineOn: Int?
+    var powerMode: Int?
+    var speedKmh: Double?
+    var journeyId: Int?
+    var journeyDistanceKm: Double?
+    var climateOn: Int?
+    var seatHeatLeft: Int?
+    var seatHeatRight: Int?
+    var steeringHeat: Int?
+    var charging: Int?
+    var chargeCode: Int?
+    var gunConnected: Int?
+    var chargingPowerKw: Double?
+    var chargingVoltageV: Double?
+    var chargingCurrentA: Double?
+    var chargeAcVoltageV: Double?
+    var chargeAcCurrentA: Double?
+    var chargeRequestedCurrentA: Double?
+    var chargeCurrentLimitA: Int?
+    var batteryHeat: Int?
+    var chargeRemainingMin: Double?
+    var targetSoc: Double?
+    var chargingDurationMin: Double?
+    var mileageSinceChargeKm: Double?
+    var energySinceChargeKwh: Double?
+    var batteryCapacityKwh: Double?
+    var lat: Double?
+    var lon: Double?
+
+    var id: String { "\(vin)-\(Int64(ts))" }
+    var isCharging: Bool { charging == 1 }
+    var isDcCharge: Bool { chargeCode == 10 || chargeCode == 11 || chargeCode == 12 }
+    var isMoving: Bool { (speedKmh ?? 0) > 1.0 }
+    var isPowered: Bool { engineOn == 1 || (powerMode ?? 0) > 0 }
+}
+
+struct MgtVehicleLocation: Codable, Sendable, Equatable {
+    var lat: Double
+    var lon: Double
+    var ts: Double
+    var heading: Double?
+    var speedKmh: Double?
+    var source: String
+}
+
+struct MgtAutomationCondition: Codable, Hashable, Sendable {
+    var field: String // "soc" | "outsideTemp"
+    var op: String    // "lt" | "lte" | "gt" | "gte"
+    var value: Double
+}
+
+struct MgtAutomationAction: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var type: String
+    var temperature: Int?
+    var targetSoc: Int?
+    var currentLimitA: Int?
+    var seatLeft: Int?
+    var seatRight: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case type, temperature, targetSoc, currentLimitA, seatLeft, seatRight
+    }
+
+    var label: String {
+        switch type {
+        case "charge_start": return "Şarjı başlat"
+        case "charge_stop": return "Şarjı durdur"
+        case "climate_on": return "Klima aç (\(temperature ?? 22)°C)"
+        case "climate_off": return "Klima kapat"
+        case "defrost": return "Ön cam çöz"
+        case "heated_seats": return "Koltuk ısıtma"
+        case "steering_wheel_heat": return "Direksiyon ısıtma"
+        case "target_soc": return "Hedef şarj %\(targetSoc ?? 80)"
+        case "charge_current": return "Şarj akımı \((currentLimitA ?? 0) == 0 ? "Maks" : "\(currentLimitA!) A")"
+        case "battery_heat_on": return "Pil ısıtma aç"
+        case "battery_heat_off": return "Pil ısıtma kapat"
+        default: return type
+        }
+    }
+}
+
+struct MgtAutomation: Codable, Identifiable, Hashable, Sendable {
+    var id: Int
+    var userId: String?
+    var vin: String
+    var name: String?
+    var kind: String?
+    var time: String
+    var days: [Int] // 0 = Sun ... 6 = Sat
+    var actions: [MgtAutomationAction]
+    var conditions: [MgtAutomationCondition]
+    var enabled: Bool
+    var lastFiredKey: String?
+    var createdAt: Double?
+}
+
+struct MgtQuickAction: Codable, Sendable {
+    var name: String
+    var actions: [MgtAutomationAction]
+}
+
+struct MgtChargeCostMeta: Codable, Sendable {
+    var energyKwh: Double?
+    var unitPrice: Double?
+}
+
+struct MgtToast: Identifiable, Equatable {
+    let id = UUID()
+    let message: String
+    let isError: Bool
+}
+
+// MARK: - Derived History Models
+
+struct MgtChargeSession: Identifiable, Sendable {
+    var id: String { "\(vin)-\(Int64(startTs))" }
+    var vin: String
+    var startTs: Double
+    var endTs: Double?
+    var startSoc: Double?
+    var endSoc: Double?
+    var peakKw: Double?
+    var isDc: Bool
+    var samples: [MgtSample]
+
+    var durationMinutes: Double {
+        let end = endTs ?? (samples.last?.ts ?? startTs)
+        return max(1, (end - startTs) / 60_000.0)
+    }
+
+    var estimatedEnergyKwh: Double? {
+        if let dsoc = endSoc.flatMap({ e in startSoc.map { e - $0 } }), dsoc > 0 {
+            let cap = samples.compactMap(\.batteryCapacityKwh).last ?? 61.7
+            return max(0.2, (dsoc / 100.0) * cap)
+        }
+        return nil
+    }
+}
+
+struct MgtTripSession: Identifiable, Sendable {
+    var id: String { "\(vin)-\(Int64(startTs))" }
+    var vin: String
+    var startTs: Double
+    var endTs: Double?
+    var distanceKm: Double
+    var startSoc: Double?
+    var endSoc: Double?
+    var maxSpeedKmh: Double?
+    var avgSpeedKmh: Double?
+    var samples: [MgtSample]
+
+    var durationMinutes: Double {
+        let end = endTs ?? (samples.last?.ts ?? startTs)
+        return max(1, (end - startTs) / 60_000.0)
+    }
+
+    var consumptionKwhPer100: Double? {
+        guard distanceKm >= 0.5, let s = startSoc, let e = endSoc, s > e else { return nil }
+        let cap = samples.compactMap(\.batteryCapacityKwh).last ?? 61.7
+        let energy = ((s - e) / 100.0) * cap
+        return (energy / distanceKm) * 100.0
+    }
+}
+
+struct MgtIdleSession: Identifiable, Sendable {
+    var id: String { "\(vin)-\(Int64(startTs))" }
+    var vin: String
+    var startTs: Double
+    var endTs: Double
+    var kind: String
+    var startSoc: Double?
+    var endSoc: Double?
+    var cabinTempC: Double?
+
+    var durationMinutes: Double {
+        max(1, (endTs - startTs) / 60_000.0)
+    }
+}
+
+// MARK: - Pure Analytics Helpers
+
+enum MgtAnalytics {
+    static let bodySlots = ["Sol ön", "Sağ ön", "Sol arka", "Sağ arka"]
+
+    static func openBodyLabel(count: Int?, mask: Int?, noun: String) -> String {
+        guard let count else { return "—" }
+        if count <= 0 { return "Kapalı" }
+        if let mask {
+            let parts = bodySlots.enumerated().compactMap { idx, name in
+                (mask & (1 << idx)) != 0 ? name : nil
+            }
+            if parts.count == 1 { return "\(parts[0]) \(noun) açık" }
+            if parts.count > 1 { return "\(parts.joined(separator: ", ")) açık" }
+        }
+        return "\(count) \(noun) açık"
+    }
+
+    static func formatPressure(bar: Double?, unit: String) -> String {
+        guard let bar, bar.isFinite, bar > 0 else { return "—" }
+        switch unit {
+        case "psi":
+            return "\(Int((bar * 14.5038).rounded())) psi"
+        case "kPa":
+            return "\(Int((bar * 100.0).rounded())) kPa"
+        default:
+            return "\(CarFormatters.decimal(bar, digits: 2)) bar"
+        }
+    }
+
+    static func isPressureAbnormal(bar: Double?) -> Bool {
+        guard let bar, bar.isFinite, bar > 0 else { return false }
+        return bar < 2.0 || bar > 3.1
+    }
+
+    static func buildChargeSessions(from samples: [MgtSample]) -> [MgtChargeSession] {
+        let sorted = samples.sorted { $0.ts < $1.ts }
+        var sessions: [MgtChargeSession] = []
+        var active: [MgtSample] = []
+
+        func flush() {
+            guard let first = active.first, let last = active.last else { return }
+            let peak = active.compactMap(\.chargingPowerKw).max()
+            let dc = active.contains(where: \.isDcCharge)
+            sessions.append(
+                MgtChargeSession(
+                    vin: first.vin,
+                    startTs: first.ts,
+                    endTs: last.ts == first.ts ? nil : last.ts,
+                    startSoc: first.soc,
+                    endSoc: last.soc,
+                    peakKw: peak,
+                    isDc: dc,
+                    samples: active
+                )
+            )
+            active.removeAll(keepingCapacity: true)
+        }
+
+        for sample in sorted {
+            if sample.isCharging {
+                if let prev = active.last, sample.ts - prev.ts > 45 * 60_000 {
+                    flush()
+                }
+                active.append(sample)
+            } else if !active.isEmpty {
+                flush()
+            }
+        }
+        flush()
+        return sessions.reversed()
+    }
+
+    static func buildTrips(from samples: [MgtSample]) -> [MgtTripSession] {
+        let sorted = samples.sorted { $0.ts < $1.ts }
+        var trips: [MgtTripSession] = []
+        var active: [MgtSample] = []
+
+        func flush() {
+            guard let first = active.first, let last = active.last else { return }
+            let odoDiff: Double = {
+                if let a = first.odometerKm, let b = last.odometerKm, b >= a {
+                    return b - a
+                }
+                return active.compactMap(\.journeyDistanceKm).max() ?? 0
+            }()
+            guard odoDiff >= 0.3 || (active.compactMap(\.speedKmh).max() ?? 0) > 2.0 else {
+                active.removeAll(keepingCapacity: true)
+                return
+            }
+            let movingSpeeds = active.compactMap(\.speedKmh).filter { $0 > 0 }
+            let avgSpeed = movingSpeeds.isEmpty ? nil : movingSpeeds.reduce(0, +) / Double(movingSpeeds.count)
+            trips.append(
+                MgtTripSession(
+                    vin: first.vin,
+                    startTs: first.ts,
+                    endTs: last.ts,
+                    distanceKm: odoDiff,
+                    startSoc: first.soc,
+                    endSoc: last.soc,
+                    maxSpeedKmh: active.compactMap(\.speedKmh).max(),
+                    avgSpeedKmh: avgSpeed,
+                    samples: active
+                )
+            )
+            active.removeAll(keepingCapacity: true)
+        }
+
+        for sample in sorted {
+            if sample.isMoving || (sample.isPowered && !sample.isCharging) {
+                if let prev = active.last, sample.ts - prev.ts > 35 * 60_000 {
+                    flush()
+                }
+                active.append(sample)
+            } else if !active.isEmpty {
+                flush()
+            }
+        }
+        flush()
+        return trips.reversed()
+    }
+
+    static func buildIdleSessions(from samples: [MgtSample]) -> [MgtIdleSession] {
+        let sorted = samples.sorted { $0.ts < $1.ts }
+        var out: [MgtIdleSession] = []
+        var active: [MgtSample] = []
+
+        func flush() {
+            guard let first = active.first, let last = active.last, last.ts > first.ts else {
+                active.removeAll(keepingCapacity: true)
+                return
+            }
+            out.append(
+                MgtIdleSession(
+                    vin: first.vin,
+                    startTs: first.ts,
+                    endTs: last.ts,
+                    kind: active.contains(where: { $0.climateOn == 1 }) ? "Klima" : "Bekleme",
+                    startSoc: first.soc,
+                    endSoc: last.soc,
+                    cabinTempC: last.intTempC ?? first.intTempC
+                )
+            )
+            active.removeAll(keepingCapacity: true)
+        }
+
+        for s in sorted {
+            if !s.isMoving && !s.isCharging && s.climateOn == 1 {
+                if let prev = active.last, s.ts - prev.ts > 45 * 60_000 {
+                    flush()
+                }
+                active.append(s)
+            } else if !active.isEmpty {
+                flush()
+            }
+        }
+        flush()
+        return out.reversed()
+    }
+}
+
+// MARK: - Demo Fleet Generator
+
+enum MgtDemoFactory {
+    static let demoVehicles: [MgtVehicle] = [
+        MgtVehicle(
+            vin: "DEMOMG4000000001",
+            accountId: "demo",
+            name: "MG4 Electric",
+            brand: "MG",
+            model: "MG4",
+            modelYear: "2024",
+            colour: "Siyah",
+            series: "Luxury",
+            active: 1
+        ),
+        MgtVehicle(
+            vin: "DEMOMGZS00000002",
+            accountId: "demo",
+            name: "ZS EV",
+            brand: "MG",
+            model: "ZS EV",
+            modelYear: "2023",
+            colour: "Siyah",
+            series: "Comfort",
+            active: 1
+        ),
+    ]
+
+    static func generateSamples(vin: String, days: Int = 21, nowMs: Double = Date().timeIntervalSince1970 * 1000.0) -> [MgtSample] {
+        let stepMs = 30.0 * 60_000.0
+        let startMs = floor((nowMs - Double(days) * 86_400_000.0) / stepMs) * stepMs
+        let cal = Calendar(identifier: .gregorian)
+        var samples: [MgtSample] = []
+        var ts = startMs
+
+        while ts <= nowMs {
+            let date = Date(timeIntervalSince1970: ts / 1000.0)
+            let comps = cal.dateComponents([.hour, .minute, .weekday], from: date)
+            let minutes = Double((comps.hour ?? 0) * 60 + (comps.minute ?? 0))
+            let weekday = comps.weekday ?? 2
+            let isWeekend = weekday == 1 || weekday == 7
+            let dayIndex = Int(ts / 86_400_000.0)
+
+            let noise = sin(ts / 1_000_000.0) * 0.6
+            let driving = isWeekend ? (minutes >= 720 && minutes < 760) : ((minutes >= 490 && minutes < 540) || (minutes >= 1065 && minutes < 1110))
+            let chargingWindow = minutes >= 1410 || minutes < 150
+            let baseSoc: Double = {
+                if minutes < 150 { return min(80.0, 72.0 + (minutes / 60.0) * 10.5) }
+                if minutes < 490 { return 80.0 }
+                if minutes < 540 { return 80.0 - ((minutes - 490.0) / 50.0) * 6.0 }
+                if isWeekend { return 74.0 }
+                if minutes < 1065 { return 74.0 }
+                if minutes < 1110 { return 74.0 - ((minutes - 1065.0) / 45.0) * 5.0 }
+                if minutes < 1410 { return 69.0 }
+                return min(80.0, 69.0 + ((minutes - 1410.0) / 60.0) * 10.5)
+            }()
+            let soc = max(12.0, min(100.0, ((baseSoc + noise) * 10).rounded() / 10))
+            let charging = (chargingWindow && soc < 79.5) ? 1 : 0
+            let powerKw = charging == 1 ? 7.2 + sin(ts / 600_000.0) * 0.3 : 0.0
+            let extTemp = ((13.0 + 5.5 * sin(((minutes - 480.0) / 1440.0) * .pi * 2.0)) * 10).rounded() / 10
+            let odo = 14_250.0 + Double(dayIndex % 360) * 28.0 + (driving ? 8.0 : 0.0)
+
+            samples.append(
+                MgtSample(
+                    vin: vin,
+                    ts: ts,
+                    source: "demo",
+                    statusTs: ts / 1000.0,
+                    soc: soc,
+                    rangeKm: ((soc * 4.1) * 10).rounded() / 10,
+                    odometerKm: (odo * 10).rounded() / 10,
+                    auxV: driving ? 13.9 : 12.6,
+                    extTempC: extTemp,
+                    intTempC: extTemp + (driving ? 5.0 : 1.5),
+                    tyreFlBar: 2.50,
+                    tyreFrBar: 2.48,
+                    tyreRlBar: 2.44,
+                    tyreRrBar: 2.46,
+                    locked: driving ? 0 : 1,
+                    doorsOpen: 0,
+                    windowsOpen: 0,
+                    doorsOpenMask: 0,
+                    windowsOpenMask: 0,
+                    bonnetOpen: 0,
+                    bootOpen: 0,
+                    sunroofOpen: 0,
+                    handbrake: driving ? 0 : 1,
+                    engineOn: driving ? 1 : 0,
+                    powerMode: driving ? 2 : 0,
+                    speedKmh: driving ? 48.0 : 0.0,
+                    climateOn: (minutes >= 480 && minutes < 510) ? 1 : 0,
+                    seatHeatLeft: 0,
+                    seatHeatRight: 0,
+                    steeringHeat: 0,
+                    charging: charging,
+                    chargeCode: charging == 1 ? 1 : nil,
+                    gunConnected: (chargingWindow || charging == 1) ? 1 : 0,
+                    chargingPowerKw: charging == 1 ? (powerKw * 10).rounded() / 10 : nil,
+                    chargingVoltageV: charging == 1 ? 382.0 : nil,
+                    chargingCurrentA: charging == 1 ? ((powerKw * 1000.0 / 382.0) * 10).rounded() / 10 : nil,
+                    chargeAcVoltageV: charging == 1 ? 232.0 : nil,
+                    chargeAcCurrentA: charging == 1 ? 31.0 : nil,
+                    chargeCurrentLimitA: 16,
+                    batteryHeat: 0,
+                    chargeRemainingMin: charging == 1 ? max(5, ((80.0 - soc) / 10.5) * 60.0) : nil,
+                    targetSoc: 80.0,
+                    batteryCapacityKwh: 61.7,
+                    lat: 41.0432 + sin(ts / 3_600_000.0) * 0.005,
+                    lon: 29.0094 + cos(ts / 3_600_000.0) * 0.007
+                )
+            )
+            ts += stepMs
+        }
+        return samples
+    }
+}

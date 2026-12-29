@@ -1,0 +1,610 @@
+import SwiftUI
+
+struct HomeView: View {
+    @Environment(MgtAppStore.self) private var store
+    @State private var showUnlockConfirm = false
+    @State private var showTrunkConfirm = false
+
+    private var vehicle: MgtVehicle? { store.currentVehicle }
+    private var sample: MgtSample? { store.currentSample }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                if store.isDemo {
+                    demoStrip
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                }
+
+                // 1. Üst Durum Alanı
+                topStatusHeader
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+
+                // 2. Hero Alanı (Temiz, glowsız, geniş boşluklu)
+                heroSection
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 24)
+
+                if sample?.isCharging == true {
+                    activeChargingCard
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 22)
+                }
+
+                // 3. Hızlı Aksiyon Şeridi (5 monokrom sade ikon butonu)
+                quickActionStrip
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 26)
+
+                CarHairline()
+                    .padding(.horizontal, 20)
+
+                // 4. İkincil Kontroller (İnce ayırıcılı sade iOS liste satırları)
+                secondaryList
+                    .padding(.top, 4)
+                    .padding(.bottom, 32)
+            }
+        }
+        .scrollIndicators(.hidden)
+        .background(CarTheme.background)
+        .toolbar(.hidden, for: .navigationBar)
+        .refreshable {
+            await store.refreshNow(force: true)
+        }
+        .confirmationDialog("Kapı kilitleri açılacak. Emin misin?", isPresented: $showUnlockConfirm, titleVisibility: .visible) {
+            Button("Kilidi Aç", role: .destructive) {
+                Task { await store.sendCommand("unlock", slot: "lock") }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        }
+        .confirmationDialog("Bagaj kilidi açılacak. Emin misin?", isPresented: $showTrunkConfirm, titleVisibility: .visible) {
+            Button("Bagajı Aç") {
+                Task { await store.sendCommand("tailgate", slot: "tailgate") }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        }
+    }
+
+    // MARK: - Demo Notice
+
+    private var demoStrip: some View {
+        HStack {
+            Text("Demo modu · örnek veriler")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(CarTheme.textSecondary)
+            Spacer()
+            Button("Çık") {
+                store.exitDemoMode()
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(CarTheme.textPrimary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .carSurface(cornerRadius: 10)
+    }
+
+    // MARK: - Layer 1: Top Status
+
+    private var topStatusHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                if store.visibleVehicles.count > 1 {
+                    Menu {
+                        ForEach(store.visibleVehicles) { item in
+                            Button {
+                                store.selectVehicle(item.vin)
+                            } label: {
+                                Label(
+                                    item.displayTitle,
+                                    systemImage: item.vin == vehicle?.vin ? "checkmark" : "car"
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(vehicle?.displayTitle ?? "MG Takip")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(CarTheme.textPrimary)
+                            Image(systemName: "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(CarTheme.textSecondary)
+                        }
+                    }
+                } else {
+                    Text(vehicle?.displayTitle ?? "MG Takip")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(CarTheme.textPrimary)
+                }
+
+                Spacer()
+
+                Button {
+                    CarHaptics.light()
+                    store.activeSheet = .vehicleInfo
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundStyle(CarTheme.textSecondary)
+                        .frame(width: 44, height: 44, alignment: .trailing)
+                }
+                .accessibilityLabel("Araç bilgileri")
+            }
+
+            HStack(alignment: .center, spacing: 10) {
+                MinimalBatteryGlyph(
+                    fraction: min(1.0, max(0.0, (sample?.soc ?? 0) / 100.0)),
+                    charging: sample?.isCharging == true,
+                    lowBattery: (sample?.soc ?? 100) < 20
+                )
+
+                Text(sample?.rangeKm.map { "\(Int($0.rounded())) km" } ?? "— km")
+                    .font(.system(size: 17, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(CarTheme.textPrimary)
+
+                Text("·")
+                    .foregroundStyle(CarTheme.textTertiary)
+
+                Text(sample?.soc.map { "%\(Int($0.rounded()))" } ?? "—")
+                    .font(.system(size: 17, weight: .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(CarTheme.textSecondary)
+
+                if store.isRefreshing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(CarTheme.textSecondary)
+                        .padding(.leading, 4)
+                }
+            }
+
+            Text(statusSubtitle)
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(statusSubtitleColor)
+                .padding(.top, 2)
+        }
+    }
+
+    private var statusSubtitle: String {
+        guard let sample else { return "Bağlantı bekleniyor" }
+        var state = "Park halinde"
+        if sample.isCharging {
+            if let kw = sample.chargingPowerKw, kw > 0 {
+                state = "\(sample.isDcCharge ? "DC" : "AC") şarj · \(CarFormatters.decimal(kw, digits: 1)) kW"
+            } else {
+                state = "Şarj oluyor"
+            }
+        } else if sample.isMoving {
+            state = "Sürüşte · \(Int((sample.speedKmh ?? 0).rounded())) km/s"
+        } else if sample.climateOn == 1 {
+            state = "Klima açık"
+        } else if sample.locked == 1 {
+            state = "Park halinde · Kilitli"
+        } else if sample.locked == 0 {
+            state = "Park halinde · Kilit açık"
+        }
+        let time = CarFormatters.timeString(ms: sample.ts)
+        return time == "—" ? state : "\(state) · \(time)"
+    }
+
+    private var statusSubtitleColor: Color {
+        if sample?.isCharging == true { return CarTheme.charging }
+        if sample?.climateOn == 1 {
+            return CarTheme.climateTint(
+                targetC: Double(store.targetClimateTemp),
+                interiorC: sample?.intTempC,
+                exteriorC: sample?.extTempC
+            )
+        }
+        return CarTheme.textSecondary
+    }
+
+    // MARK: - Layer 2: Clean Hero
+
+    private var heroSection: some View {
+        Group {
+            if let custom = store.currentCustomImage {
+                Image(uiImage: custom)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 170, maxHeight: 230)
+                    .clipShape(.rect(cornerRadius: 14))
+                    .padding(.horizontal, 8)
+            } else {
+                Image("mg4_hero")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 165, maxHeight: 225)
+            }
+        }
+        .accessibilityLabel(vehicle?.displayTitle ?? "MG4")
+    }
+
+    // MARK: - Active Charging Card (only shown while charging)
+
+    private var activeChargingCard: some View {
+        let soc = sample?.soc ?? 0
+        let target = sample?.targetSoc ?? 80
+        let kw = sample?.chargingPowerKw
+        let eta: String? = sample?.chargeRemainingMin.map { min in
+            CarFormatters.timeHHmm.string(from: Date(timeIntervalSinceNow: min * 60.0))
+        }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "bolt.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CarTheme.charging)
+                    Text(sample?.isDcCharge == true ? "DC Şarj Oluyor" : "AC Şarj Oluyor")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CarTheme.textPrimary)
+                }
+                Spacer()
+                Text("Sınır %\(Int(target.rounded()))")
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(CarTheme.textSecondary)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.10))
+                        .frame(height: 6)
+                    Capsule()
+                        .fill(CarTheme.charging)
+                        .frame(width: max(8, geo.size.width * min(1.0, max(0.0, soc / 100.0))), height: 6)
+                }
+            }
+            .frame(height: 6)
+
+            HStack {
+                if let kw, kw > 0 {
+                    Text("\(CarFormatters.decimal(kw, digits: 1)) kW")
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textSecondary)
+                }
+                if let eta {
+                    Text("· Bitiş \(eta)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textSecondary)
+                }
+                Spacer()
+                Button("Durdur") {
+                    Task { await store.sendCommand("charge_stop", slot: "charge") }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(CarTheme.warning)
+                .disabled(!store.settings.allowWrite)
+            }
+        }
+        .padding(16)
+        .carSurface(cornerRadius: 16, strokeColor: CarTheme.charging.opacity(0.25))
+    }
+
+    // MARK: - Layer 3: 5 Quick Action Buttons (Single Row)
+
+    private var quickActionStrip: some View {
+        let locked = sample?.locked == 1
+        let climateOn = sample?.climateOn == 1
+        let charging = sample?.isCharging == true
+        let gun = sample?.gunConnected == true
+        let climateActiveColor = CarTheme.climateTint(
+            targetC: Double(store.targetClimateTemp),
+            interiorC: sample?.intTempC,
+            exteriorC: sample?.extTempC
+        )
+
+        return HStack(spacing: 8) {
+            HomeQuickButton(
+                systemImage: locked ? "lock.fill" : "lock.open",
+                title: locked ? "Kilitli" : "Kilit",
+                isBusy: store.sendingSlots.contains("lock"),
+                activeTint: nil,
+                isActive: false,
+                enabled: store.settings.allowWrite && (!locked || store.settings.allowSensitive)
+            ) {
+                if locked {
+                    showUnlockConfirm = true
+                } else {
+                    Task { await store.sendCommand("lock", slot: "lock") }
+                }
+            }
+
+            HomeQuickButton(
+                systemImage: "fan",
+                title: climateOn ? "Açık" : "Klima",
+                isBusy: store.sendingSlots.contains("climate"),
+                activeTint: climateActiveColor,
+                isActive: climateOn,
+                enabled: store.settings.allowWrite
+            ) {
+                Task {
+                    if climateOn {
+                        await store.sendCommand("climate_off", slot: "climate")
+                    } else {
+                        await store.sendCommand("climate_on", temperatureC: store.targetClimateTemp, slot: "climate")
+                    }
+                }
+            }
+
+            HomeQuickButton(
+                systemImage: "bolt.fill",
+                title: charging ? "Durdur" : "Şarj",
+                isBusy: store.sendingSlots.contains("charge"),
+                activeTint: CarTheme.charging,
+                isActive: charging,
+                enabled: store.settings.allowWrite && (charging || gun)
+            ) {
+                Task {
+                    await store.sendCommand(charging ? "charge_stop" : "charge_start", slot: "charge")
+                }
+            }
+
+            HomeQuickButton(
+                systemImage: "car.side.rear.open",
+                title: "Bagaj",
+                isBusy: store.sendingSlots.contains("tailgate"),
+                activeTint: nil,
+                isActive: false,
+                enabled: store.settings.allowWrite && store.settings.allowSensitive
+            ) {
+                showTrunkConfirm = true
+            }
+
+            HomeQuickButton(
+                systemImage: "location.fill",
+                title: "Konum",
+                isBusy: false,
+                activeTint: nil,
+                isActive: false,
+                enabled: true
+            ) {
+                CarHaptics.light()
+                store.navigationPath.append(.location)
+            }
+        }
+    }
+
+    // MARK: - Layer 4: Secondary Controls (Minimal Hairline List)
+
+    private var secondaryList: some View {
+        VStack(spacing: 0) {
+            row(icon: "car.side", title: "Kontrol", subtitle: controlSubtitle, route: .control)
+            row(icon: "thermometer.medium", title: "Klima", subtitle: climateSubtitle, route: .climate)
+            if sample?.isCharging != true {
+                row(icon: "bolt", title: "Şarj", subtitle: chargeSubtitle, route: .charge)
+            }
+            row(icon: "location", title: "Konum", subtitle: locationSubtitle, route: .location)
+            row(icon: "point.topleft.down.curvedto.point.bottomright.up", title: "Sürüş", subtitle: "Sürüş ve bekleme geçmişi", route: .drive)
+            row(icon: "chart.xyaxis.line", title: "Grafikler", subtitle: "Ölçüm geçmişi", route: .charts)
+            row(icon: "calendar.badge.clock", title: "Planlama", subtitle: store.quickAction?.name ?? "Otomasyonlar ve hızlı başlat", route: .schedule)
+            row(icon: "gearshape", title: "Ayarlar", subtitle: "Hesap, izinler, veri", route: .settings, showDivider: false)
+        }
+    }
+
+    private func row(
+        icon: String,
+        title: String,
+        subtitle: String,
+        route: MgtRoute,
+        showDivider: Bool = true
+    ) -> some View {
+        Button {
+            CarHaptics.light()
+            store.navigationPath.append(route)
+        } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: 16) {
+                    Image(systemName: icon)
+                        .font(.system(size: 19, weight: .regular))
+                        .foregroundStyle(CarTheme.textSecondary)
+                        .frame(width: 26, alignment: .center)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(CarTheme.textPrimary)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.footnote)
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(CarTheme.textTertiary)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 15)
+                .contentShape(Rectangle())
+
+                if showDivider {
+                    CarHairline()
+                        .padding(.leading, 62)
+                        .padding(.trailing, 20)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var controlSubtitle: String {
+        guard let sample else { return "Kilit, bagaj, lastikler" }
+        if sample.locked == 1 { return "Kilitli" }
+        if sample.locked == 0 { return "Kilit açık" }
+        return "Kilit, bagaj, lastikler"
+    }
+
+    private var climateSubtitle: String {
+        let temp = sample?.intTempC.map { "\(Int($0.rounded()))°C" } ?? "—"
+        return sample?.climateOn == 1 ? "Açık · İç \(temp)" : "İç \(temp)"
+    }
+
+    private var chargeSubtitle: String {
+        guard let sample else { return "Sınır ve şarj geçmişi" }
+        if sample.gunConnected == 1 { return "Kablo takılı" }
+        if let target = sample.targetSoc { return "Sınır %\(Int(target.rounded()))" }
+        return "Sınır ve şarj geçmişi"
+    }
+
+    private var locationSubtitle: String {
+        guard let loc = store.currentLocation else { return "Haritada bul" }
+        let status = (loc.speedKmh ?? 0) > 1.0 ? "\(Int((loc.speedKmh ?? 0).rounded())) km/s" : "Park halinde"
+        return "\(status) · \(CarFormatters.timeString(ms: loc.ts))"
+    }
+}
+
+// MARK: - Minimal Components
+
+struct MinimalBatteryGlyph: View {
+    let fraction: Double
+    let charging: Bool
+    let lowBattery: Bool
+
+    private var fillColor: Color {
+        if charging { return CarTheme.charging }
+        if lowBattery { return CarTheme.warning }
+        return CarTheme.textPrimary
+    }
+
+    var body: some View {
+        HStack(spacing: 1.5) {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .strokeBorder(CarTheme.textSecondary.opacity(0.65), lineWidth: 1.2)
+                    .frame(width: 28, height: 14)
+
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(fillColor)
+                    .frame(width: max(2, 23.0 * min(1.0, max(0.0, fraction))), height: 9.5)
+                    .padding(.leading, 2.5)
+            }
+            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                .fill(CarTheme.textSecondary.opacity(0.65))
+                .frame(width: 2, height: 5.5)
+        }
+    }
+}
+
+private struct HomeQuickButton: View {
+    let systemImage: String
+    let title: String
+    let isBusy: Bool
+    let activeTint: Color?
+    let isActive: Bool
+    let enabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(isActive && activeTint != nil ? activeTint!.opacity(0.16) : CarTheme.surface)
+                        .frame(height: 50)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(
+                                    isActive && activeTint != nil ? activeTint!.opacity(0.45) : CarTheme.hairline,
+                                    lineWidth: 0.75
+                                )
+                        )
+
+                    if isBusy {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(CarTheme.textPrimary)
+                    } else {
+                        Image(systemName: systemImage)
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundStyle(isActive && activeTint != nil ? activeTint! : CarTheme.textPrimary)
+                    }
+                }
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(isActive && activeTint != nil ? activeTint! : CarTheme.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .opacity(enabled ? 1.0 : 0.35)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled || isBusy)
+        .accessibilityLabel(title)
+    }
+}
+
+// MARK: - Vehicle Info Sheet
+
+struct VehicleInfoSheet: View {
+    @Environment(MgtAppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    infoRow("Son veri", CarFormatters.timeString(ms: store.currentSample?.ts))
+                    infoRow("Bir sonraki veri", CarFormatters.timeString(ms: store.nextPollAt))
+                    infoRow(
+                        "Kilometre",
+                        store.currentSample?.odometerKm.map { "\(Int($0.rounded())) km" } ?? "—"
+                    )
+                    infoRow(
+                        "12V yardımcı akü",
+                        store.currentSample?.auxV.map { "\(CarFormatters.decimal($0, digits: 1)) V" } ?? "—"
+                    )
+                    infoRow("VIN", store.currentVehicle.map { "…\($0.vin.suffix(6))" } ?? "—")
+                }
+                .listRowBackground(CarTheme.surface)
+
+                Section("Bilinen iSmart Notları") {
+                    Text("iSmart, klimanın ayarlandığı sıcaklığı kendi sunucusunda tutmaz. Başka bir cihazdan farklı derece gönderildiğinde mevcut derece ekranda görünmeyebilir.")
+                        .font(.footnote)
+                        .foregroundStyle(CarTheme.textSecondary)
+                    Text("Ön cam ısıtma durum bilgisi iSmart tarafından bildirilmez ve yalnızca ön camı kapatma komutu yoktur; durdurmak için klimayı kapatmak gerekir.")
+                        .font(.footnote)
+                        .foregroundStyle(CarTheme.textSecondary)
+                }
+                .listRowBackground(CarTheme.surface)
+            }
+            .scrollContentBackground(.hidden)
+            .background(CarTheme.background)
+            .navigationTitle(store.currentVehicle?.displayTitle ?? "Araç Bilgisi")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Kapat") { dismiss() }
+                        .foregroundStyle(CarTheme.textPrimary)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func infoRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+                .foregroundStyle(CarTheme.textSecondary)
+            Spacer()
+            Text(value)
+                .monospacedDigit()
+                .foregroundStyle(CarTheme.textPrimary)
+        }
+    }
+}

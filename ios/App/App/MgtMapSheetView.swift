@@ -1,5 +1,6 @@
 import CoreLocation
 import MapKit
+import Observation
 import SwiftUI
 import UIKit
 
@@ -54,7 +55,8 @@ enum MgtMapApps {
         title: String,
         address: String?
     ) {
-        let appleUrl = "https://maps.apple.com/?ll=\(lat),\(lon)&q=\(title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "MG")"
+        let escapedTitle = title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "MG"
+        let appleUrl = "https://maps.apple.com/?ll=\(lat),\(lon)&q=\(escapedTitle)"
         let googleUrl = "https://www.google.com/maps/search/?api=1&query=\(lat),\(lon)"
         var lines: [String] = [title]
         if let address, !address.isEmpty {
@@ -120,12 +122,7 @@ enum MgtMapApps {
     }
 
     static func formatDistance(_ meters: CLLocationDistance) -> String {
-        if meters < 1000 {
-            return "\(Int(meters.rounded())) m"
-        }
-        let km = meters / 1000.0
-        let formatted = String(format: "%.1f", km).replacingOccurrences(of: ".", with: ",")
-        return "\(formatted) km"
+        CarFormatters.distanceMeters(meters)
     }
 
     static func topViewController(from root: UIViewController?) -> UIViewController? {
@@ -137,21 +134,31 @@ enum MgtMapApps {
     }
 }
 
+@Observable
 @MainActor
-final class MgtSheetLocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
+final class MgtSheetLocationTracker: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
-    private let carLocation: CLLocation
+    private var carLocation: CLLocation?
 
-    @Published var userLocation: CLLocation?
-    @Published var authStatus: CLAuthorizationStatus
-    @Published var distanceText: String?
+    var userLocation: CLLocation?
+    var authStatus: CLAuthorizationStatus = .notDetermined
+    var distanceText: String?
 
-    init(carCoordinate: CLLocationCoordinate2D) {
-        self.carLocation = CLLocation(latitude: carCoordinate.latitude, longitude: carCoordinate.longitude)
+    init(carCoordinate: CLLocationCoordinate2D? = nil) {
+        if let carCoordinate {
+            self.carLocation = CLLocation(latitude: carCoordinate.latitude, longitude: carCoordinate.longitude)
+        }
         self.authStatus = manager.authorizationStatus
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
+    }
+
+    func updateTarget(_ coordinate: CLLocationCoordinate2D) {
+        carLocation = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        if let userLocation, let carLocation {
+            distanceText = CarFormatters.distanceMeters(userLocation.distance(from: carLocation))
+        }
     }
 
     func startIfAuthorized() {
@@ -195,13 +202,13 @@ final class MgtSheetLocationTracker: NSObject, ObservableObject, CLLocationManag
         guard let latest = locations.last else { return }
         Task { @MainActor in
             self.userLocation = latest
-            self.distanceText = MgtMapApps.formatDistance(latest.distance(from: self.carLocation))
+            if let car = self.carLocation {
+                self.distanceText = CarFormatters.distanceMeters(latest.distance(from: car))
+            }
         }
     }
 
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        // Keep last valid distance if a transient fix fails.
-    }
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
 }
 
 struct MgtMapSheetView: View {
@@ -215,7 +222,7 @@ struct MgtMapSheetView: View {
     let onHorn: (() -> Void)?
     let onClose: () -> Void
 
-    @StateObject private var tracker: MgtSheetLocationTracker
+    @State private var tracker: MgtSheetLocationTracker
     @State private var cameraPosition: MapCameraPosition
     @State private var isSatellite = false
     @State private var addressText: String?
@@ -243,7 +250,7 @@ struct MgtMapSheetView: View {
         self.canHorn = canHorn
         self.onHorn = onHorn
         self.onClose = onClose
-        _tracker = StateObject(wrappedValue: MgtSheetLocationTracker(carCoordinate: coordinate))
+        _tracker = State(initialValue: MgtSheetLocationTracker(carCoordinate: coordinate))
         _cameraPosition = State(
             initialValue: .region(
                 MKCoordinateRegion(
@@ -256,9 +263,6 @@ struct MgtMapSheetView: View {
         _addressText = State(initialValue: initialAddress)
     }
 
-    private let accent = Color(red: 53 / 255.0, green: 211 / 255.0, blue: 153 / 255.0)
-    private let cardBg = Color(red: 12 / 255.0, green: 18 / 255.0, blue: 26 / 255.0).opacity(0.92)
-
     var body: some View {
         ZStack {
             Map(position: $cameraPosition) {
@@ -266,22 +270,19 @@ struct MgtMapSheetView: View {
                     VStack(spacing: 4) {
                         ZStack {
                             Circle()
-                                .fill(accent.opacity(0.28))
-                                .frame(width: 52, height: 52)
-                            Circle()
-                                .fill(accent)
+                                .fill(CarTheme.textPrimary)
                                 .frame(width: 34, height: 34)
-                                .shadow(color: accent.opacity(0.65), radius: 10, x: 0, y: 0)
                             Image(systemName: "car.fill")
                                 .font(.system(size: 16, weight: .bold))
-                                .foregroundColor(Color(red: 7 / 255.0, green: 16 / 255.0, blue: 13 / 255.0))
+                                .foregroundStyle(.black)
                         }
                         Text(title)
                             .font(.caption2.weight(.semibold))
-                            .foregroundColor(.white)
+                            .foregroundStyle(CarTheme.textPrimary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(.black.opacity(0.76), in: Capsule())
+                            .background(CarTheme.background.opacity(0.86), in: Capsule())
+                            .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.5))
                     }
                 }
                 UserAnnotation()
@@ -302,13 +303,14 @@ struct MgtMapSheetView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
+
                 if let toastMessage {
                     Text(toastMessage)
                         .font(.footnote.weight(.semibold))
-                        .foregroundColor(Color(red: 7 / 255.0, green: 16 / 255.0, blue: 13 / 255.0))
+                        .foregroundStyle(.black)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(accent, in: Capsule())
+                        .background(CarTheme.textPrimary, in: Capsule())
                         .padding(.bottom, 10)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
@@ -316,17 +318,11 @@ struct MgtMapSheetView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .onAppear {
+        .task {
             tracker.startIfAuthorized()
-            if (addressText ?? "").isEmpty {
-                Task {
-                    if let resolved = await MgtMapApps.reverseGeocode(
-                        lat: coordinate.latitude,
-                        lon: coordinate.longitude
-                    ) {
-                        addressText = resolved.full
-                    }
-                }
+            if (addressText ?? "").isEmpty,
+               let resolved = await MgtMapApps.reverseGeocode(lat: coordinate.latitude, lon: coordinate.longitude) {
+                addressText = resolved.full
             }
         }
         .onDisappear {
@@ -348,11 +344,11 @@ struct MgtMapSheetView: View {
             Button("İptal", role: .cancel) {}
             Button("Çalıştır") {
                 onHorn?()
-                withAnimation {
+                withAnimation(CarTheme.spring) {
                     toastMessage = "Korna ve far komutu gönderildi."
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) {
-                    withAnimation { toastMessage = nil }
+                    withAnimation(CarTheme.spring) { toastMessage = nil }
                 }
             }
         } message: {
@@ -364,39 +360,40 @@ struct MgtMapSheetView: View {
         HStack(spacing: 10) {
             Button(action: onClose) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 40, height: 40)
-                    .background(cardBg, in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(CarTheme.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .background(CarTheme.surface.opacity(0.94), in: Circle())
+                    .overlay(Circle().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
             }
             .accessibilityLabel("Haritayı kapat")
 
             VStack(spacing: 2) {
                 Text(title)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(.white)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CarTheme.textPrimary)
                     .lineLimit(1)
                 Text([speedLabel, updatedLabel].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption2)
-                    .foregroundColor(.white.opacity(0.75))
+                    .monospacedDigit()
+                    .foregroundStyle(CarTheme.textSecondary)
                     .lineLimit(1)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
-            .background(cardBg, in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+            .background(CarTheme.surface.opacity(0.94), in: Capsule())
+            .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
 
             Button {
                 isSatellite.toggle()
             } label: {
                 Image(systemName: isSatellite ? "map.fill" : "globe.americas.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(isSatellite ? accent : .white)
-                    .frame(width: 40, height: 40)
-                    .background(cardBg, in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(CarTheme.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .background(CarTheme.surface.opacity(0.94), in: Circle())
+                    .overlay(Circle().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
             }
             .accessibilityLabel(isSatellite ? "Standart görünüm" : "Uydu görünümü")
         }
@@ -407,7 +404,7 @@ struct MgtMapSheetView: View {
     private var floatingButtons: some View {
         VStack(spacing: 10) {
             Button {
-                withAnimation {
+                withAnimation(CarTheme.spring) {
                     cameraPosition = .region(
                         MKCoordinateRegion(
                             center: coordinate,
@@ -418,11 +415,11 @@ struct MgtMapSheetView: View {
                 }
             } label: {
                 Image(systemName: "car.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(accent)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(CarTheme.textPrimary)
                     .frame(width: 44, height: 44)
-                    .background(cardBg, in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    .background(CarTheme.surface.opacity(0.94), in: Circle())
+                    .overlay(Circle().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
             }
             .accessibilityLabel("Araca odaklan")
 
@@ -434,11 +431,11 @@ struct MgtMapSheetView: View {
                 }
             } label: {
                 Image(systemName: "location.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.white)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(CarTheme.textPrimary)
                     .frame(width: 44, height: 44)
-                    .background(cardBg, in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    .background(CarTheme.surface.opacity(0.94), in: Circle())
+                    .overlay(Circle().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
             }
             .accessibilityLabel("Benim konumum ve araç")
         }
@@ -450,21 +447,23 @@ struct MgtMapSheetView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(addressText?.isEmpty == false ? addressText! : "Adres çözümleniyor…")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
+                        .foregroundStyle(CarTheme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(String(format: "%.5f, %.5f", coordinate.latitude, coordinate.longitude))
-                        .font(.caption.monospacedDigit())
-                        .foregroundColor(.white.opacity(0.65))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textSecondary)
                 }
                 Spacer(minLength: 8)
                 if let dist = tracker.distanceText {
                     Text(dist)
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(accent)
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textPrimary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(accent.opacity(0.16), in: Capsule())
-                        .overlay(Capsule().stroke(accent.opacity(0.35), lineWidth: 1))
+                        .background(CarTheme.surfacePressed, in: Capsule())
+                        .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
                 }
             }
 
@@ -474,10 +473,10 @@ struct MgtMapSheetView: View {
                 } label: {
                     Label("Yol Tarifi", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(Color(red: 7 / 255.0, green: 16 / 255.0, blue: 13 / 255.0))
+                        .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .frame(height: 46)
+                        .background(CarTheme.textPrimary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 Button {
@@ -494,11 +493,11 @@ struct MgtMapSheetView: View {
                     }
                 } label: {
                     Label("Paylaş", systemImage: "square.and.arrow.up")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(CarTheme.textPrimary)
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .frame(height: 46)
+                        .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 if canHorn {
@@ -506,20 +505,20 @@ struct MgtMapSheetView: View {
                         showHornConfirm = true
                     } label: {
                         Image(systemName: "speaker.wave.2.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(CarTheme.textPrimary)
+                            .frame(width: 46, height: 46)
+                            .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .accessibilityLabel("Korna ve far")
                 }
             }
         }
         .padding(16)
-        .background(cardBg, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(CarTheme.surface.opacity(0.96), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                .strokeBorder(CarTheme.hairline, lineWidth: 0.75)
         )
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
@@ -536,7 +535,7 @@ struct MgtMapSheetView: View {
         )
         let latDelta = max(0.005, (maxLat - minLat) * 1.45)
         let lonDelta = max(0.005, (maxLon - minLon) * 1.45)
-        withAnimation {
+        withAnimation(CarTheme.spring) {
             cameraPosition = .region(
                 MKCoordinateRegion(
                     center: center,

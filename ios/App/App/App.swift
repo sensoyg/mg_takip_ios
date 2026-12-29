@@ -2,19 +2,40 @@ import SwiftUI
 import Capacitor
 
 @main
-struct CapacitorApp: App {
+struct MgtTakipApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var store = MgtAppStore()
 
     var body: some Scene {
         WindowGroup {
-            CapacitorView()
-                .ignoresSafeArea()
+            MgtRootView()
+                .environment(store)
+                .task {
+                    await store.boot()
+                }
                 .onOpenURL { url in
-                    MgtBridgeRouter.shared.handle(url: url)
-                    SceneDelegateProxy.shared.handle(openURL: url)
+                    if url.scheme?.lowercased() == "mgtakip" {
+                        if store.activeSheet == .legacyWeb {
+                            MgtBridgeRouter.shared.handle(url: url)
+                        } else {
+                            store.handleDeepLink(url)
+                        }
+                    } else {
+                        SceneDelegateProxy.shared.handle(openURL: url)
+                    }
                 }
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     SceneDelegateProxy.shared.handle(userActivity: activity)
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    if newPhase == .background {
+                        if store.isSignedIn && !store.isDemo {
+                            AppDelegate.scheduleNextRefresh()
+                        }
+                    } else if newPhase == .active {
+                        Task { await store.refreshSystemStatus() }
+                    }
                 }
         }
     }

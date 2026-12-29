@@ -11,104 +11,117 @@ struct MgtChargingLiveActivity: Widget {
             let progress = min(1.0, max(0.0, state.soc / max(1.0, state.targetSoc ?? 100.0)))
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    HStack(spacing: 6) {
-                        Image(systemName: "bolt.fill")
-                            .foregroundStyle(Color(red: 53/255, green: 211/255, blue: 153/255))
-                        Text(context.attributes.vehicleTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text(state.isDc ? "DC" : "AC")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.white.opacity(0.14), in: Capsule())
-                            .foregroundStyle(.white.opacity(0.9))
-                    }
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CarTheme.charging)
+                    Text(context.attributes.vehicleTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CarTheme.textPrimary)
+                        .lineLimit(1)
+                    Text(state.isDc ? "DC" : "AC")
+                        .font(.caption2.weight(.semibold))
+                        .tracking(0.5)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(CarTheme.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+                        .foregroundStyle(CarTheme.textSecondary)
                     Spacer()
                     Text("%\(socInt)")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
+                        .font(.title3.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textPrimary)
                 }
 
                 ProgressView(value: progress)
-                    .tint(Color(red: 53/255, green: 211/255, blue: 153/255))
+                    .tint(CarTheme.charging)
 
-                HStack {
+                HStack(spacing: 10) {
                     HStack(spacing: 10) {
                         if let kw = state.chargingPowerKw, kw > 0 {
-                            Text(String(format: "%.1f kW", kw))
+                            Text("\(CarFormatters.decimal(kw, digits: 1)) kW")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.9))
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textPrimary)
                         }
                         if let range = state.rangeKm, range.isFinite {
                             Text("\(Int(range.rounded())) km")
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.7))
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
                         }
                         if let eta = state.etaLabel {
                             Text("Bitiş \(eta)")
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.7))
+                                .monospacedDigit()
+                                .foregroundStyle(CarTheme.textSecondary)
                         }
                     }
                     Spacer()
                     Button(intent: MgtStopChargeLiveActivityIntent(vin: context.attributes.vin)) {
                         Text("Durdur")
-                            .font(.caption.weight(.semibold))
+                            .font(.caption.weight(.medium))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
-                            .background(Color.red.opacity(0.25), in: Capsule())
-                            .foregroundStyle(.white)
+                            .background(CarTheme.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(CarTheme.warning.opacity(0.45), lineWidth: 1))
+                            .foregroundStyle(CarTheme.warning)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(14)
-            .activityBackgroundTint(Color(red: 10/255, green: 14/255, blue: 20/255))
-            .activitySystemActionForegroundColor(.white)
+            .padding(16)
+            .activityBackgroundTint(CarTheme.background)
+            .activitySystemActionForegroundColor(CarTheme.textPrimary)
             .widgetURL(URL(string: "mgtakip://open?path=/"))
         } dynamicIsland: { context in
             let state = context.state
             let socInt = Int(state.soc.rounded())
-            let accent = Color(red: 53/255, green: 211/255, blue: 153/255)
             let progress = min(1.0, max(0.0, state.soc / max(1.0, state.targetSoc ?? 100.0)))
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 5) {
                         Image(systemName: "bolt.fill")
-                            .foregroundStyle(accent)
+                            .foregroundStyle(CarTheme.charging)
                         Text(state.isDc ? "DC Şarj" : "AC Şarj")
                             .font(.caption.weight(.semibold))
+                            .foregroundStyle(CarTheme.textPrimary)
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Text("%\(socInt)")
-                        .font(.headline.weight(.bold))
+                        .font(.headline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textPrimary)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         ProgressView(value: progress)
-                            .tint(accent)
-                        HStack {
+                            .tint(CarTheme.charging)
+                        HStack(spacing: 6) {
                             if let kw = state.chargingPowerKw, kw > 0 {
-                                Text(String(format: "%.1f kW", kw))
+                                Text("\(CarFormatters.decimal(kw, digits: 1)) kW")
                                     .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(CarTheme.textPrimary)
                             }
                             if let eta = state.etaLabel {
                                 Text("· Bitiş \(eta)")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .foregroundStyle(CarTheme.textSecondary)
                             }
                             Spacer()
                             Button(intent: MgtStopChargeLiveActivityIntent(vin: context.attributes.vin)) {
                                 Text("Durdur")
-                                    .font(.caption2.weight(.semibold))
+                                    .font(.caption2.weight(.medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
-                                    .background(Color.red.opacity(0.3), in: Capsule())
+                                    .background(CarTheme.surface, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(CarTheme.warning.opacity(0.45), lineWidth: 1))
+                                    .foregroundStyle(CarTheme.warning)
                             }
                             .buttonStyle(.plain)
                         }
@@ -116,17 +129,18 @@ struct MgtChargingLiveActivity: Widget {
                 }
             } compactLeading: {
                 Image(systemName: "bolt.fill")
-                    .foregroundStyle(accent)
+                    .foregroundStyle(CarTheme.charging)
             } compactTrailing: {
                 Text("%\(socInt)")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(accent)
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(CarTheme.charging)
             } minimal: {
                 Image(systemName: "bolt.fill")
-                    .foregroundStyle(accent)
+                    .foregroundStyle(CarTheme.charging)
             }
             .widgetURL(URL(string: "mgtakip://open?path=/"))
-            .keylineTint(accent)
+            .keylineTint(CarTheme.charging)
         }
     }
 }
