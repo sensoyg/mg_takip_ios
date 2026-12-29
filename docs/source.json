@@ -57,7 +57,9 @@
         "entitlements": [
           "com.apple.security.application-groups"
         ],
-        "privacy": {}
+        "privacy": {
+          "NSLocationWhenInUseUsageDescription": "Haritada aracınıza olan mesafenizi ve yürüyüş yönünüzü göstermek için konumunuza erişilir."
+        }
       },
       "version": "1.0.1",
       "buildVersion": "10",
