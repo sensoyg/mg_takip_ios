@@ -16,9 +16,48 @@ public final class MgtServerClient: @unchecked Sendable {
     private let token: String
     private let session: URLSession
 
+    public var baseUrl: String { serverUrl }
+
+    /// Normalizes user-supplied server URLs: trims whitespace, prepends `https://` when omitted,
+    /// rejects non-http/https schemes or missing hosts, and strips trailing slashes/query/fragment.
+    public static func normalizeServerUrl(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return nil }
+        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        guard var comps = URLComponents(string: candidate),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = comps.host,
+              !host.isEmpty else {
+            return nil
+        }
+        comps.scheme = scheme
+        comps.query = nil
+        comps.fragment = nil
+        var path = comps.path
+        while path.hasSuffix("/") {
+            path.removeLast()
+        }
+        comps.path = path
+        guard let url = comps.url else { return nil }
+        var normalized = url.absoluteString
+        while normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        return normalized
+    }
+
+    public static func isValidServerUrl(_ raw: String) -> Bool {
+        normalizeServerUrl(raw) != nil
+    }
+
     public init(serverUrl: String = MgtServerClient.defaultServerUrl, token: String = "") {
-        let trimmed = serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        self.serverUrl = trimmed.isEmpty ? Self.defaultServerUrl : trimmed
+        let trimmed = serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            self.serverUrl = Self.defaultServerUrl
+        } else {
+            self.serverUrl = Self.normalizeServerUrl(trimmed) ?? ""
+        }
         self.token = token
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 18
@@ -27,7 +66,7 @@ public final class MgtServerClient: @unchecked Sendable {
     }
 
     public func login(email: String, password: String) async throws -> MgtServerAuthResponse {
-        guard let url = URL(string: "\(serverUrl)/api/mobile/login") else {
+        guard !serverUrl.isEmpty, let url = URL(string: "\(serverUrl)/api/mobile/login") else {
             throw MgtSaicError.network("Geçersiz sunucu adresi.")
         }
         var req = URLRequest(url: url)
@@ -63,7 +102,7 @@ public final class MgtServerClient: @unchecked Sendable {
     }
 
     public func register(email: String, password: String, confirm: String) async throws -> MgtServerAuthResponse {
-        guard let url = URL(string: "\(serverUrl)/api/mobile/register") else {
+        guard !serverUrl.isEmpty, let url = URL(string: "\(serverUrl)/api/mobile/register") else {
             throw MgtSaicError.network("Geçersiz sunucu adresi.")
         }
         var req = URLRequest(url: url)
@@ -195,5 +234,317 @@ public final class MgtServerClient: @unchecked Sendable {
         telemetry.lat = (latest["lat"] as? NSNumber)?.doubleValue
         telemetry.lon = (latest["lon"] as? NSNumber)?.doubleValue
         return telemetry
+    }
+
+    // MARK: - Self-Hosted Dashboard & Telemetry API (/api/v1/*)
+
+    public func fetchOverview(vin: String? = nil) async throws -> MgtServerOverview {
+        var items: [URLQueryItem] = []
+        if let vin, !vin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "vin", value: vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+        }
+        return try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/overview",
+            queryItems: items,
+            as: MgtServerOverview.self
+        )
+    }
+
+    public func fetchTrips(
+        vin: String? = nil,
+        limit: Int = 500,
+        minDistanceKm: Double? = nil,
+        includeShort: Bool = false
+    ) async throws -> [MgtServerTrip] {
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "limit", value: String(min(500, max(1, limit)))),
+        ]
+        if let vin, !vin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "vin", value: vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+        }
+        if let minDistanceKm, minDistanceKm.isFinite {
+            let clamped = min(50.0, max(0.0, minDistanceKm))
+            items.append(URLQueryItem(name: "minDistanceKm", value: String(clamped)))
+        }
+        if includeShort {
+            items.append(URLQueryItem(name: "includeShort", value: "true"))
+        }
+        let res = try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/trips",
+            queryItems: items,
+            as: MgtServerTripsResponse.self
+        )
+        return res.trips
+    }
+
+    public func fetchTripDetail(tripId: String, maxPoints: Int = 360) async throws -> MgtServerTripDetailResponse {
+        let encodedId = pathEncode(tripId)
+        let items = [URLQueryItem(name: "maxPoints", value: String(min(2000, max(20, maxPoints))))]
+        return try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/trips/\(encodedId)",
+            queryItems: items,
+            as: MgtServerTripDetailResponse.self
+        )
+    }
+
+    public func fetchCharges(vin: String? = nil, limit: Int = 500) async throws -> [MgtServerCharge] {
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "limit", value: String(min(500, max(1, limit)))),
+        ]
+        if let vin, !vin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "vin", value: vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+        }
+        let res = try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/charges",
+            queryItems: items,
+            as: MgtServerChargesResponse.self
+        )
+        return res.charges
+    }
+
+    public func fetchChargeDetail(chargeId: String, maxPoints: Int = 360) async throws -> MgtServerChargeDetailResponse {
+        let encodedId = pathEncode(chargeId)
+        let items = [URLQueryItem(name: "maxPoints", value: String(min(2000, max(20, maxPoints))))]
+        return try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/charges/\(encodedId)",
+            queryItems: items,
+            as: MgtServerChargeDetailResponse.self
+        )
+    }
+
+    public func compareCharges(idA: String, idB: String) async throws -> MgtServerChargeCompareResponse {
+        let items = [
+            URLQueryItem(name: "a", value: idA),
+            URLQueryItem(name: "b", value: idB),
+        ]
+        return try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/charges/compare",
+            queryItems: items,
+            as: MgtServerChargeCompareResponse.self
+        )
+    }
+
+    private struct ChargeCostPatchBody: Encodable {
+        var costTry: Double?
+        var unitPriceTry: Double?
+        var currency: String
+
+        enum CodingKeys: String, CodingKey {
+            case costTry, unitPriceTry, currency
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            if let costTry { try c.encode(costTry, forKey: .costTry) }
+            if let unitPriceTry { try c.encode(unitPriceTry, forKey: .unitPriceTry) }
+            try c.encode(currency, forKey: .currency)
+        }
+    }
+
+    public func updateChargeCost(
+        chargeId: String,
+        costTry: Double? = nil,
+        unitPriceTry: Double? = nil,
+        currency: String = "TRY"
+    ) async throws -> MgtServerCharge {
+        let encodedId = pathEncode(chargeId)
+        let body = try JSONEncoder().encode(ChargeCostPatchBody(costTry: costTry, unitPriceTry: unitPriceTry, currency: currency))
+        let res = try await sendAuthorizedJSON(
+            method: "PATCH",
+            path: "/api/v1/charges/\(encodedId)/cost",
+            bodyData: body,
+            as: MgtServerChargeCostResponse.self
+        )
+        return res.charge
+    }
+
+    public func fetchHealth(vin: String? = nil, months: Int = 12) async throws -> MgtServerHealthReport {
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "months", value: String(min(60, max(1, months)))),
+        ]
+        if let vin, !vin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "vin", value: vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+        }
+        return try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/health",
+            queryItems: items,
+            as: MgtServerHealthReport.self
+        )
+    }
+
+    public func fetchSettings() async throws -> MgtServerSettingsResponse {
+        try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/settings",
+            as: MgtServerSettingsResponse.self
+        )
+    }
+
+    public func patchSettings(_ patch: MgtServerSettingsPatch) async throws -> MgtServerSettingsResponse {
+        let body = try JSONEncoder().encode(patch)
+        return try await sendAuthorizedJSON(
+            method: "PATCH",
+            path: "/api/v1/settings",
+            bodyData: body,
+            as: MgtServerSettingsResponse.self
+        )
+    }
+
+    public func fetchDeviceKeys() async throws -> [MgtServerDeviceKey] {
+        let res = try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/device-keys",
+            as: MgtServerDeviceKeysResponse.self
+        )
+        return res.keys
+    }
+
+    private struct CreateDeviceKeyBody: Encodable {
+        var label: String
+        var vin: String?
+
+        enum CodingKeys: String, CodingKey {
+            case label, vin
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(label, forKey: .label)
+            if let vin, !vin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try c.encode(vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), forKey: .vin)
+            }
+        }
+    }
+
+    public func createDeviceKey(label: String, vin: String? = nil) async throws -> MgtServerCreatedDeviceKey {
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = try JSONEncoder().encode(CreateDeviceKeyBody(label: cleanLabel.isEmpty ? "MG4Control" : cleanLabel, vin: vin))
+        let res = try await sendAuthorizedJSON(
+            method: "POST",
+            path: "/api/v1/device-keys",
+            bodyData: body,
+            as: MgtServerCreateDeviceKeyResponse.self
+        )
+        return res.key
+    }
+
+    public func revokeDeviceKey(id: String) async throws {
+        let encodedId = pathEncode(id)
+        _ = try await sendAuthorizedJSON(
+            method: "DELETE",
+            path: "/api/v1/device-keys/\(encodedId)",
+            as: MgtServerSimpleOkResponse.self
+        )
+    }
+
+    public func fetchBackups() async throws -> [MgtServerBackup] {
+        let res = try await sendAuthorizedJSON(
+            method: "GET",
+            path: "/api/v1/backups",
+            as: MgtServerBackupsResponse.self
+        )
+        return res.backups
+    }
+
+    public func runBackup() async throws -> MgtServerRunBackupResponse {
+        try await sendAuthorizedJSON(
+            method: "POST",
+            path: "/api/v1/backups/run",
+            as: MgtServerRunBackupResponse.self
+        )
+    }
+
+    // MARK: - Internal Helpers
+
+    private func pathEncode(_ segment: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        return segment.addingPercentEncoding(withAllowedCharacters: allowed) ?? segment
+    }
+
+    private func makeURL(path: String, queryItems: [URLQueryItem] = []) throws -> URL {
+        guard !serverUrl.isEmpty else {
+            throw MgtSaicError.network("Geçersiz sunucu adresi.")
+        }
+        guard var comps = URLComponents(string: "\(serverUrl)\(path)") else {
+            throw MgtSaicError.network("Geçersiz sunucu adresi.")
+        }
+        if !queryItems.isEmpty {
+            comps.queryItems = queryItems
+        }
+        guard let url = comps.url else {
+            throw MgtSaicError.network("Geçersiz sunucu adresi.")
+        }
+        return url
+    }
+
+    private func sendAuthorizedJSON<T: Decodable>(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        bodyData: Data? = nil,
+        as type: T.Type
+    ) async throws -> T {
+        guard !serverUrl.isEmpty else {
+            throw MgtSaicError.network("Geçersiz sunucu adresi.")
+        }
+        guard !token.isEmpty else {
+            throw MgtSaicError.authFailed("Sunucu oturumu yok.")
+        }
+        let url = try makeURL(path: path, queryItems: queryItems)
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let bodyData {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = bodyData
+        }
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw MgtSaicError.network("Sunucuya ulaşılamadı.")
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw MgtSaicError.network("Geçersiz sunucu yanıtı.")
+        }
+
+        if http.statusCode == 401 {
+            throw MgtSaicError.authFailed("Sunucu oturumu geçersiz.")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let message = extractServerError(from: data) ?? "Sunucu hatası (\(http.statusCode))."
+            if http.statusCode == 403 || http.statusCode == 404 || http.statusCode == 422 || http.statusCode == 400 {
+                throw MgtSaicError.rejected(message)
+            }
+            throw MgtSaicError.network(message)
+        }
+
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw MgtSaicError.network("Sunucu yanıtı okunamadı.")
+        }
+    }
+
+    private func extractServerError(from data: Data) -> String? {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        if let msg = json["message"] as? String, !msg.isEmpty { return msg }
+        if let detail = json["detail"] as? String, !detail.isEmpty { return detail }
+        if let details = json["detail"] as? [[String: Any]],
+           let firstMsg = details.first?["msg"] as? String, !firstMsg.isEmpty {
+            return firstMsg
+        }
+        if let err = json["error"] as? String, !err.isEmpty { return err }
+        return nil
     }
 }

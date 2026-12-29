@@ -27,10 +27,10 @@ struct MgtRootView: View {
                                 ChargingView()
                             case .location:
                                 LocationView()
-                            case .drive:
-                                DriveHistoryView()
-                            case .charts:
-                                ChartsView()
+                            case .tripsHistory, .drive:
+                                TripsHistoryView()
+                            case .batteryReports, .charts:
+                                BatteryReportsView()
                             case .schedule:
                                 ScheduleView()
                             case .settings:

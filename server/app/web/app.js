@@ -714,7 +714,20 @@
       const frac = Math.max(0, Math.min(1, (relX - P.l) / iw));
       const idx = Math.round(frac * (points.length - 1));
       const pt = points[idx];
-      $("trip-readout").textContent = `${fmtDate(pt.ts)} · Hız: ${fmtNum(pt.speedKmh, 0, "km/s")} · Güç: ${fmtNum(pt.powerKw, 1, "kW")} · Rakım: ${fmtNum(pt.altitudeM, 0, "m")} · SoC: %${fmtNum(pt.soc, 0)}`;
+      const parts = [
+        fmtDate(pt.ts),
+        `Hız: ${fmtNum(pt.speedKmh, 0, "km/s")}`,
+        `Güç: ${fmtNum(pt.powerKw, 1, "kW")}`,
+        `Rakım: ${fmtNum(pt.altitudeM, 0, "m")}`,
+        `SoC: %${fmtNum(pt.soc, 0)}`,
+      ];
+      if (pt.outsideTempC !== null && pt.outsideTempC !== undefined) {
+        parts.push(`Dış: ${fmtNum(pt.outsideTempC, 1, "°C")}`);
+      }
+      if (pt.battTempC !== null && pt.battTempC !== undefined) {
+        parts.push(`Batarya: ${fmtNum(pt.battTempC, 1, "°C")}`);
+      }
+      $("trip-readout").textContent = parts.join(" · ");
     });
     box.append(svg);
   }
@@ -815,6 +828,7 @@
     $("set-poll-idle").value = cfgRes.settings.pollIdleMin;
     $("set-poll-night").value = cfgRes.settings.pollNightMin;
     $("set-mg4-win").value = cfgRes.settings.mg4controlActiveWindowMin;
+    $("set-min-trip-km").value = cfgRes.settings.minTripDistanceKm ?? 0.3;
     $("settings-meta").textContent = `Alan adı: ${cfgRes.settings.domain} · Saat dilimi: ${cfgRes.settings.timezone} · Ağırlıklı maliyet: ${fmtNum(cfgRes.weightedEnergyPriceTry, 2, "TL/kWh")}`;
 
     const regSel = $("ismart-region");
@@ -1018,6 +1032,7 @@
             pollIdleMin: Number($("set-poll-idle").value),
             pollNightMin: Number($("set-poll-night").value),
             mg4controlActiveWindowMin: Number($("set-mg4-win").value),
+            minTripDistanceKm: Number($("set-min-trip-km").value),
           },
         });
         toast("Ayarlar kaydedildi.", "ok");

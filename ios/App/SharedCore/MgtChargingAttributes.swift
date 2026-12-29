@@ -12,6 +12,7 @@ public struct MgtChargingAttributes: ActivityAttributes {
         public var charging: Bool
         public var isDc: Bool
         public var updatedAt: Date
+        public var vehicleTitle: String?
 
         public init(
             soc: Double,
@@ -22,7 +23,8 @@ public struct MgtChargingAttributes: ActivityAttributes {
             etaLabel: String? = nil,
             charging: Bool,
             isDc: Bool = false,
-            updatedAt: Date = Date()
+            updatedAt: Date = Date(),
+            vehicleTitle: String? = nil
         ) {
             self.soc = soc
             self.targetSoc = targetSoc
@@ -33,6 +35,7 @@ public struct MgtChargingAttributes: ActivityAttributes {
             self.charging = charging
             self.isDc = isDc
             self.updatedAt = updatedAt
+            self.vehicleTitle = vehicleTitle
         }
     }
 
@@ -66,6 +69,7 @@ public enum MgtLiveActivityManager {
             return
         }
 
+        let resolvedTitle = snapshot.resolvedTitle
         let state = MgtChargingAttributes.ContentState(
             soc: snapshot.soc ?? 0,
             targetSoc: snapshot.targetSoc,
@@ -75,20 +79,23 @@ public enum MgtLiveActivityManager {
             etaLabel: snapshot.etaLabel,
             charging: true,
             isDc: snapshot.isDc ?? false,
-            updatedAt: Date()
+            updatedAt: Date(),
+            vehicleTitle: resolvedTitle
         )
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(30 * 60))
 
-        if let current = existing.first {
-            Task {
-                await current.update(content)
+        if !existing.isEmpty {
+            for activity in existing {
+                Task {
+                    await activity.update(content)
+                }
             }
             return
         }
 
         let attributes = MgtChargingAttributes(
             vin: snapshot.vin ?? "vehicle",
-            vehicleTitle: snapshot.title ?? "MG Takip",
+            vehicleTitle: resolvedTitle,
             colourHex: snapshot.colourHex ?? "#35d399"
         )
         _ = try? Activity<MgtChargingAttributes>.request(

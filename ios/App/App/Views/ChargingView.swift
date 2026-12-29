@@ -8,7 +8,7 @@ struct ChargingView: View {
     @State private var isDraggingSlider = false
     @State private var selectedKind: ChargeKindFilter = .all
     @State private var selectedDays: Int = 30
-    @State private var editingSession: MgtChargeSession?
+    @State private var showCompareSheet = false
 
     private enum ChargeKindFilter: String, CaseIterable, Identifiable {
         case all = "Tümü"
@@ -20,14 +20,40 @@ struct ChargingView: View {
     private var sample: MgtSample? { store.currentSample }
     private var charging: Bool { sample?.isCharging == true }
     private var gunConnected: Bool { sample?.gunConnected == 1 }
-    private var sessions: [MgtChargeSession] {
+
+    private var localSessionsById: [String: MgtChargeSession] {
+        Dictionary(
+            uniqueKeysWithValues: MgtAnalytics.buildChargeSessions(from: store.currentSamples).map { ($0.id, $0) }
+        )
+    }
+
+    private var serverChargesSorted: [MgtServerCharge] {
+        store.serverCharges.sorted { $0.startTs > $1.startTs }
+    }
+
+    private var allChargeItems: [HistoryChargeItem] {
+        if store.isServerMode {
+            return serverChargesSorted.map(HistoryChargeItem.fromServer)
+        }
+        return MgtAnalytics.buildChargeSessions(from: store.currentSamples)
+            .map { session in
+                HistoryChargeItem.fromLocal(session, costMeta: store.chargeCost(for: session))
+            }
+            .sorted { $0.startTs > $1.startTs }
+    }
+
+    private var filteredCharges: [HistoryChargeItem] {
         let cutoff = Date().timeIntervalSince1970 * 1000.0 - Double(selectedDays) * 86_400_000.0
-        return MgtAnalytics.buildChargeSessions(from: store.currentSamples).filter { session in
-            guard session.startTs >= cutoff else { return false }
-            if selectedKind == .ac { return !session.isDc }
-            if selectedKind == .dc { return session.isDc }
+        return allChargeItems.filter { item in
+            guard item.startTs >= cutoff else { return false }
+            if selectedKind == .ac { return !item.isDc }
+            if selectedKind == .dc { return item.isDc }
             return true
         }
+    }
+
+    private var canCompareCharges: Bool {
+        store.isServerMode && serverChargesSorted.count >= 2
     }
 
     var body: some View {
@@ -63,6 +89,7 @@ struct ChargingView: View {
                 VStack(spacing: 16) {
                     // Start / Stop button
                     Button {
+                        CarHaptics.selection()
                         Task {
                             await store.sendCommand(charging ? "charge_stop" : "charge_start", slot: "charge")
                         }
@@ -134,6 +161,7 @@ struct ChargingView: View {
                             ForEach([6, 8, 16, 0], id: \.self) { amps in
                                 let active = (sample?.chargeCurrentLimitA ?? 0) == amps
                                 Button {
+                                    CarHaptics.selection()
                                     Task {
                                         await store.sendCommand("charge_current", currentLimitA: amps, slot: "charge_current")
                                     }
@@ -200,13 +228,42 @@ struct ChargingView: View {
                     .carSurface(cornerRadius: 16)
                 }
 
-                // History filters
+                // History filters & comparison
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("Şarj Geçmişi")
                             .font(.headline)
                             .foregroundStyle(CarTheme.textPrimary)
                         Spacer()
+                        if store.isServerMode {
+                            Button {
+                                CarHaptics.selection()
+                                showCompareSheet = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "chart.line.uptrend.xyaxis")
+                                        .font(.caption2.weight(.semibold))
+                                    Text("2 Şarjı Karşılaştır")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .foregroundStyle(canCompareCharges ? CarTheme.textPrimary : CarTheme.textTertiary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .carLiquidGlassCard(cornerRadius: 12, interactive: canCompareCharges)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canCompareCharges)
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Picker("Şarj tipi", selection: $selectedKind) {
+                            ForEach(ChargeKindFilter.allCases) { item in
+                                Text(item.rawValue).tag(item)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
                         Menu {
                             Button("Son 7 gün") { selectedDays = 7 }
                             Button("Son 30 gün") { selectedDays = 30 }
@@ -214,42 +271,63 @@ struct ChargingView: View {
                             Button("Son 1 yıl") { selectedDays = 365 }
                         } label: {
                             HStack(spacing: 4) {
-                                Text("\(selectedDays) gün")
+                                Text("\(selectedDays)g")
                                     .font(.caption.weight(.medium))
                                     .monospacedDigit()
                                 Image(systemName: "chevron.down")
                                     .font(.caption2)
                             }
                             .foregroundStyle(CarTheme.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .carSurface(cornerRadius: 8)
                         }
                     }
 
-                    Picker("Şarj tipi", selection: $selectedKind) {
-                        ForEach(ChargeKindFilter.allCases) { item in
-                            Text(item.rawValue).tag(item)
+                    if filteredCharges.isEmpty {
+                        if store.isServerMode && store.isLoadingServerData {
+                            ProgressView()
+                                .tint(CarTheme.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 28)
+                                .carSurface(cornerRadius: 16)
+                        } else {
+                            Text("Seçili aralıkta şarj kaydı bulunmuyor.")
+                                .font(.subheadline)
+                                .foregroundStyle(CarTheme.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 24)
+                                .carSurface(cornerRadius: 16)
                         }
-                    }
-                    .pickerStyle(.segmented)
-
-                    if sessions.isEmpty {
-                        Text("Seçili aralıkta şarj kaydı bulunmuyor.")
-                            .font(.subheadline)
-                            .foregroundStyle(CarTheme.textSecondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 24)
-                            .carSurface(cornerRadius: 16)
                     } else {
                         // Summary row
                         HStack(spacing: 10) {
-                            summaryStat("Oturum", "\(sessions.count)")
-                            summaryStat("Maks Güç", sessions.compactMap(\.peakKw).max().map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—")
-                            summaryStat("Toplam Süre", CarFormatters.durationMinutes(sessions.reduce(0) { $0 + $1.durationMinutes }))
+                            summaryStat("Oturum", "\(filteredCharges.count)")
+                            summaryStat(
+                                "Maks Güç",
+                                filteredCharges.compactMap(\.peakKw).max().map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—"
+                            )
+                            summaryStat(
+                                "Toplam Enerji",
+                                {
+                                    let vals = filteredCharges.compactMap(\.energyKwh)
+                                    guard !vals.isEmpty else { return "—" }
+                                    return "\(CarFormatters.decimal(vals.reduce(0, +), digits: 1)) kWh"
+                                }()
+                            )
                         }
 
-                        // Session list
-                        VStack(spacing: 10) {
-                            ForEach(sessions.prefix(30)) { session in
-                                chargeSessionCard(session)
+                        // Session list (tappable -> ChargeDetailView)
+                        CarGlassGroup(spacing: 10) {
+                            VStack(spacing: 10) {
+                                ForEach(filteredCharges.prefix(50)) { item in
+                                    NavigationLink {
+                                        ChargeDetailView(charge: item)
+                                    } label: {
+                                        chargeSessionCard(item)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
                         }
                     }
@@ -262,6 +340,18 @@ struct ChargingView: View {
         .background(CarTheme.background)
         .navigationTitle("Şarj")
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable {
+            if store.isServerMode {
+                await store.refreshServerData()
+            } else {
+                await store.refreshNow(force: false)
+            }
+        }
+        .task {
+            if store.isServerMode && store.serverCharges.isEmpty && !store.isLoadingServerData {
+                await store.refreshServerData()
+            }
+        }
         .onAppear {
             if let t = sample?.targetSoc {
                 sliderSoc = min(100, max(40, (t / 10.0).rounded() * 10.0))
@@ -272,9 +362,9 @@ struct ChargingView: View {
                 sliderSoc = min(100, max(40, (new / 10.0).rounded() * 10.0))
             }
         }
-        .sheet(item: $editingSession) { session in
-            ChargeCostSheet(session: session)
-                .presentationDetents([.medium])
+        .sheet(isPresented: $showCompareSheet) {
+            ChargeCompareSheet(charges: serverChargesSorted)
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(CarTheme.background)
         }
@@ -328,41 +418,39 @@ struct ChargingView: View {
                 .monospacedDigit()
                 .foregroundStyle(CarTheme.textPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .carSurface(cornerRadius: 12)
     }
 
-    private func chargeSessionCard(_ session: MgtChargeSession) -> some View {
-        let saved = store.chargeCost(for: session)
-        let energy = saved?.energyKwh ?? session.estimatedEnergyKwh
+    private func chargeSessionCard(_ item: HistoryChargeItem) -> some View {
+        let localSamples = item.isServerBacked ? [] : (localSessionsById[item.id]?.samples ?? [])
         let costText: String? = {
-            if let e = energy, let p = saved?.unitPrice {
-                return CarFormatters.tryCurrency.string(from: NSNumber(value: e * p))
-            }
-            return nil
+            guard let cost = item.costTry, cost.isFinite else { return nil }
+            return HistoryFormatters.tryText(cost)
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: session.startTs / 1000.0)))
+                    Text(CarFormatters.dayMonthTime.string(from: item.startDate))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(CarTheme.textPrimary)
-                    Text("\(session.isDc ? "DC" : "AC") · \(CarFormatters.durationMinutes(session.durationMinutes))")
+                    Text("\(item.isDc ? "DC" : "AC") · \(CarFormatters.durationMinutes(item.durationMinutes))")
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(CarTheme.textSecondary)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("%\(Int((session.startSoc ?? 0).rounded())) → %\(Int((session.endSoc ?? session.startSoc ?? 0).rounded()))")
+                    Text("%\(Int((item.startSoc ?? 0).rounded())) → %\(Int((item.endSoc ?? item.startSoc ?? 0).rounded()))")
                         .font(.subheadline.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(CarTheme.charging)
-                    if let kw = session.peakKw, kw > 0 {
+                    if let kw = item.peakKw, kw > 0 {
                         Text("Maks \(CarFormatters.decimal(kw, digits: 1)) kW")
                             .font(.caption)
                             .monospacedDigit()
@@ -371,8 +459,8 @@ struct ChargingView: View {
                 }
             }
 
-            if session.samples.count >= 2 {
-                Chart(session.samples) { pt in
+            if localSamples.count >= 2 {
+                Chart(localSamples) { pt in
                     if let kw = pt.chargingPowerKw, kw > 0 {
                         LineMark(
                             x: .value("Saat", Date(timeIntervalSince1970: pt.ts / 1000.0)),
@@ -387,8 +475,8 @@ struct ChargingView: View {
                 .frame(height: 36)
             }
 
-            HStack {
-                if let e = energy {
+            HStack(spacing: 8) {
+                if let e = item.energyKwh {
                     Text("\(CarFormatters.decimal(e, digits: 1)) kWh")
                         .font(.caption)
                         .monospacedDigit()
@@ -400,70 +488,322 @@ struct ChargingView: View {
                         .monospacedDigit()
                         .foregroundStyle(CarTheme.textPrimary)
                 }
-                Spacer()
-                Button("Maliyet") {
-                    editingSession = session
+                if let tMax = item.battTempMaxC {
+                    Text("· Maks \(Int(tMax.rounded()))°C")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textTertiary)
                 }
-                .font(.caption.weight(.medium))
+                Spacer()
+                HStack(spacing: 4) {
+                    Text("Eğri & Fatura")
+                        .font(.caption.weight(.medium))
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                }
                 .foregroundStyle(CarTheme.textSecondary)
             }
         }
         .padding(14)
-        .carSurface(cornerRadius: 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .carLiquidGlassCard(cornerRadius: 16, interactive: true)
     }
 }
 
-private struct ChargeCostSheet: View {
+private struct ChargeComparePlotPoint: Identifiable {
+    let id: String
+    let series: String
+    let soc: Int
+    let kw: Double
+}
+
+private struct ChargeCompareSheet: View {
     @Environment(MgtAppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let session: MgtChargeSession
 
-    @State private var energyText = ""
-    @State private var priceText = ""
+    let charges: [MgtServerCharge]
+
+    @State private var selectedIdA: String
+    @State private var selectedIdB: String
+    @State private var response: MgtServerChargeCompareResponse?
+    @State private var isLoading = false
+    @State private var errorText: String?
+
+    init(charges: [MgtServerCharge]) {
+        self.charges = charges
+        _selectedIdA = State(initialValue: charges.first?.id ?? "")
+        _selectedIdB = State(initialValue: charges.dropFirst().first?.id ?? charges.first?.id ?? "")
+    }
+
+    private var plotPoints: [ChargeComparePlotPoint] {
+        guard let response else { return [] }
+        let pointsA = response.a.bins.compactMap { bin -> ChargeComparePlotPoint? in
+            guard let kw = bin.kw, kw.isFinite else { return nil }
+            return ChargeComparePlotPoint(id: "A-\(bin.soc)", series: "Şarj A", soc: bin.soc, kw: kw)
+        }
+        let pointsB = response.b.bins.compactMap { bin -> ChargeComparePlotPoint? in
+            guard let kw = bin.kw, kw.isFinite else { return nil }
+            return ChargeComparePlotPoint(id: "B-\(bin.soc)", series: "Şarj B", soc: bin.soc, kw: kw)
+        }
+        return (pointsA + pointsB).sorted { $0.soc < $1.soc }
+    }
+
+    private func label(for charge: MgtServerCharge) -> String {
+        let date = CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: charge.startTs / 1000.0))
+        let kind = charge.isDc ? "DC" : "AC"
+        let s = Int((charge.startSoc ?? 0).rounded())
+        let e = Int((charge.endSoc ?? charge.startSoc ?? 0).rounded())
+        return "\(date) · \(kind) %\(s)→%\(e)"
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Enerji & Birim Fiyat") {
-                    TextField("Alınan enerji (kWh)", text: $energyText)
-                        .keyboardType(.decimalPad)
-                        .monospacedDigit()
-                    TextField("Birim fiyat (TL / kWh)", text: $priceText)
-                        .keyboardType(.decimalPad)
-                        .monospacedDigit()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Pickers
+                    VStack(spacing: 0) {
+                        HStack {
+                            HStack(spacing: 8) {
+                                Circle().fill(CarTheme.charging).frame(width: 8, height: 8)
+                                Text("Şarj A")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(CarTheme.textPrimary)
+                            }
+                            Spacer()
+                            Picker("Şarj A", selection: $selectedIdA) {
+                                ForEach(charges) { c in
+                                    Text(label(for: c)).tag(c.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .tint(CarTheme.charging)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+
+                        CarHairline().padding(.horizontal, 16)
+
+                        HStack {
+                            HStack(spacing: 8) {
+                                Circle().fill(HistoryPalette.tripBlue).frame(width: 8, height: 8)
+                                Text("Şarj B")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(CarTheme.textPrimary)
+                            }
+                            Spacer()
+                            Picker("Şarj B", selection: $selectedIdB) {
+                                ForEach(charges) { c in
+                                    Text(label(for: c)).tag(c.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .tint(HistoryPalette.tripBlue)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
+                    .carSurface(cornerRadius: 16)
+
+                    // Chart Card
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("SoC → kW Eğri Karşılaştırması")
+                            .font(.headline)
+                            .foregroundStyle(CarTheme.textPrimary)
+
+                        if selectedIdA == selectedIdB {
+                            Text("Karşılaştırma için iki farklı şarj oturumu seçin.")
+                                .font(.subheadline)
+                                .foregroundStyle(CarTheme.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 36)
+                        } else if isLoading {
+                            ProgressView()
+                                .tint(CarTheme.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 48)
+                        } else if let errorText {
+                            Text(errorText)
+                                .font(.footnote)
+                                .foregroundStyle(CarTheme.warning)
+                                .padding(.vertical, 24)
+                        } else if plotPoints.isEmpty {
+                            Text("Seçili oturumlar için yeterli eğri noktası bulunamadı.")
+                                .font(.subheadline)
+                                .foregroundStyle(CarTheme.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 36)
+                        } else {
+                            Chart(plotPoints) { pt in
+                                LineMark(
+                                    x: .value("SoC", pt.soc),
+                                    y: .value("Güç (kW)", pt.kw)
+                                )
+                                .foregroundStyle(by: .value("Oturum", pt.series))
+                                .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                                .interpolationMethod(.monotone)
+                            }
+                            .chartForegroundStyleScale([
+                                "Şarj A": CarTheme.charging,
+                                "Şarj B": HistoryPalette.tripBlue
+                            ])
+                            .chartXScale(domain: 0...100)
+                            .chartXAxis {
+                                AxisMarks(values: [0, 20, 40, 60, 80, 100]) { value in
+                                    AxisGridLine().foregroundStyle(CarTheme.hairline)
+                                    AxisValueLabel {
+                                        if let v = value.as(Int.self) {
+                                            Text("%\(v)")
+                                                .font(.caption2)
+                                                .monospacedDigit()
+                                                .foregroundStyle(CarTheme.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                            .chartYAxis {
+                                AxisMarks { value in
+                                    AxisGridLine().foregroundStyle(CarTheme.hairline)
+                                    AxisValueLabel {
+                                        if let v = value.as(Double.self) {
+                                            Text("\(Int(v.rounded())) kW")
+                                                .font(.caption2)
+                                                .monospacedDigit()
+                                                .foregroundStyle(CarTheme.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                            .chartLegend(position: .bottom, spacing: 12)
+                            .frame(height: 240)
+                        }
+                    }
+                    .padding(16)
+                    .carSurface(cornerRadius: 16)
+
+                    // Side-by-side summary table
+                    if let response, selectedIdA != selectedIdB {
+                        let a = response.a.charge
+                        let b = response.b.charge
+                        VStack(spacing: 0) {
+                            compareHeaderRow
+                            CarHairline().padding(.horizontal, 14)
+                            compareRow("Tip", a.isDc ? "DC" : "AC", b.isDc ? "DC" : "AC")
+                            compareRow(
+                                "SoC",
+                                "%\(Int((a.startSoc ?? 0).rounded()))→%\(Int((a.endSoc ?? a.startSoc ?? 0).rounded()))",
+                                "%\(Int((b.startSoc ?? 0).rounded()))→%\(Int((b.endSoc ?? b.startSoc ?? 0).rounded()))"
+                            )
+                            compareRow(
+                                "Süre",
+                                CarFormatters.durationMinutes(a.durationMinutes),
+                                CarFormatters.durationMinutes(b.durationMinutes)
+                            )
+                            compareRow(
+                                "Enerji",
+                                a.energyKwh.map { "\(CarFormatters.decimal($0, digits: 1)) kWh" } ?? "—",
+                                b.energyKwh.map { "\(CarFormatters.decimal($0, digits: 1)) kWh" } ?? "—"
+                            )
+                            compareRow(
+                                "Maks Güç",
+                                a.peakKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—",
+                                b.peakKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—"
+                            )
+                            compareRow(
+                                "Ort. Güç",
+                                a.avgKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—",
+                                b.avgKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—"
+                            )
+                            compareRow(
+                                "Bat. Sıc. Maks",
+                                a.battTempMaxC.map { "\(CarFormatters.decimal($0, digits: 1))°C" } ?? "—",
+                                b.battTempMaxC.map { "\(CarFormatters.decimal($0, digits: 1))°C" } ?? "—"
+                            )
+                            compareRow(
+                                "Maliyet",
+                                HistoryFormatters.tryText(a.costTry),
+                                HistoryFormatters.tryText(b.costTry),
+                                showDivider: false
+                            )
+                        }
+                        .carSurface(cornerRadius: 16)
+                    }
                 }
-                .listRowBackground(CarTheme.surface)
+                .padding(20)
             }
-            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
             .background(CarTheme.background)
-            .navigationTitle("Şarj Maliyeti")
+            .navigationTitle("Şarj Karşılaştırma")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("İptal") { dismiss() }
-                        .foregroundStyle(CarTheme.textSecondary)
-                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Kaydet") {
-                        let energy = Double(energyText.replacingOccurrences(of: ",", with: "."))
-                        let price = Double(priceText.replacingOccurrences(of: ",", with: "."))
-                        store.saveChargeCost(vin: session.vin, sessionStart: session.startTs, energyKwh: energy, unitPrice: price)
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                    .foregroundStyle(CarTheme.textPrimary)
+                    Button("Kapat") { dismiss() }
+                        .foregroundStyle(CarTheme.textPrimary)
                 }
             }
-            .onAppear {
-                let saved = store.chargeCost(for: session)
-                if let e = saved?.energyKwh ?? session.estimatedEnergyKwh {
-                    energyText = CarFormatters.decimal(e, digits: 2)
-                }
-                if let p = saved?.unitPrice {
-                    priceText = CarFormatters.decimal(p, digits: 2)
-                }
+            .task(id: "\(selectedIdA)|\(selectedIdB)") {
+                await loadComparison()
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private var compareHeaderRow: some View {
+        HStack {
+            Text("Metrik")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(CarTheme.textTertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("Şarj A")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(CarTheme.charging)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            Text("Şarj B")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(HistoryPalette.tripBlue)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func compareRow(_ label: String, _ valA: String, _ valB: String, showDivider: Bool = true) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(CarTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(valA)
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(CarTheme.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                Text(valB)
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(CarTheme.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            if showDivider { CarHairline().padding(.horizontal, 14) }
+        }
+    }
+
+    private func loadComparison() async {
+        guard !selectedIdA.isEmpty, !selectedIdB.isEmpty, selectedIdA != selectedIdB else {
+            response = nil
+            errorText = nil
+            return
+        }
+        isLoading = true
+        errorText = nil
+        defer { isLoading = false }
+        do {
+            response = try await store.compareCharges(idA: selectedIdA, idB: selectedIdB)
+        } catch {
+            errorText = error.localizedDescription
+            response = nil
+        }
     }
 }

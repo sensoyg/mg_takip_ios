@@ -15,7 +15,7 @@ struct MgtChargingLiveActivity: Widget {
                     Image(systemName: "bolt.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CarTheme.charging)
-                    Text(context.attributes.vehicleTitle)
+                    Text(state.vehicleTitle ?? context.attributes.vehicleTitle)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CarTheme.textPrimary)
                         .lineLimit(1)

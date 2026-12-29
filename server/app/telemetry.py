@@ -763,7 +763,7 @@ def get_trip_detail(db: Database, trip_id: str, max_points: int = 360) -> dict[s
         return None
     raw_rows = db.query_all(
         """
-        SELECT ts, lat, lon, heading, altitude_m, speed_kmh, power_kw, soc, consumed_kwh, regen_kwh, batt_temp_c
+        SELECT ts, lat, lon, heading, altitude_m, speed_kmh, power_kw, soc, consumed_kwh, regen_kwh, batt_temp_c, outside_temp_c
         FROM telemetry_1hz WHERE trip_id = ? ORDER BY ts ASC
         """,
         (trip_id,),
@@ -781,6 +781,7 @@ def get_trip_detail(db: Database, trip_id: str, max_points: int = 360) -> dict[s
             "consumedKwh": r["consumed_kwh"],
             "regenKwh": r["regen_kwh"],
             "battTempC": r["batt_temp_c"],
+            "outsideTempC": r["outside_temp_c"],
         }
         for r in raw_rows
     ]
@@ -895,8 +896,15 @@ def export_charge_csv(db: Database, charge_id: str) -> str | None:
     return buf.getvalue()
 
 
-def build_health_report(db: Database, cfg: ServerConfig, vin: str, months: int = 12) -> dict[str, Any]:
+def build_health_report(
+    db: Database,
+    cfg: ServerConfig,
+    vin: str,
+    months: int = 12,
+    min_trip_distance_km: float = 0.0,
+) -> dict[str, Any]:
     v = vin.upper()
+    min_km = max(0.0, float(min_trip_distance_km))
     soh_rows = db.query_all(
         """
         SELECT ts, soh_pct FROM telemetry_1hz
@@ -946,7 +954,14 @@ def build_health_report(db: Database, cfg: ServerConfig, vin: str, months: int =
     )
 
     monthly_map: dict[str, dict[str, Any]] = {}
-    for r in db.query_all("SELECT start_ts, distance_km, consumed_kwh, regen_kwh, net_kwh, cost_try FROM trips WHERE vin = ?", (v,)):
+    for r in db.query_all(
+        """
+        SELECT start_ts, distance_km, consumed_kwh, regen_kwh, net_kwh, cost_try
+        FROM trips
+        WHERE vin = ? AND (? <= 0 OR COALESCE(distance_km, 0) >= ?)
+        """,
+        (v, min_km, min_km),
+    ):
         m = datetime.fromtimestamp(float(r["start_ts"]) / 1000.0, tz=timezone.utc).strftime("%Y-%m")
         entry = monthly_map.setdefault(
             m,

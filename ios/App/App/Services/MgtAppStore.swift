@@ -11,6 +11,8 @@ enum MgtRoute: Hashable {
     case climate
     case charge
     case location
+    case tripsHistory
+    case batteryReports
     case drive
     case charts
     case schedule
@@ -32,7 +34,10 @@ final class MgtAppStore {
     // MARK: - Observable State
     var isBooting = true
     var profile = MgtProfile()
+    var serverUrl: String = MgtServerClient.defaultServerUrl
     var vehicles: [MgtVehicle] = []
+    var customVehicleNames: [String: String] = [:]
+    var savedPlaces: [MgtSavedPlace] = []
     var selectedVin: String = ""
     var settings = MgtPollSettings()
     var samplesByVin: [String: [MgtSample]] = [:]
@@ -42,6 +47,18 @@ final class MgtAppStore {
     var chargeCosts: [String: MgtChargeCostMeta] = [:]
     var customImages: [String: UIImage] = [:]
     var notificationPrefs = MgtNotificationPrefs()
+
+    // Self-hosted /api/v1/* state
+    var serverOverview: MgtServerOverview?
+    var serverTrips: [MgtServerTrip] = []
+    var serverCharges: [MgtServerCharge] = []
+    var serverHealth: MgtServerHealthReport?
+    var serverSettings: MgtServerSettings?
+    var serverWeightedEnergyPriceTry: Double?
+    var serverDeviceKeys: [MgtServerDeviceKey] = []
+    var serverBackups: [MgtServerBackup] = []
+    var isLoadingServerData = false
+    var serverError: String?
 
     var navigationPath: [MgtRoute] = []
     var activeSheet: MgtSheet?
@@ -68,6 +85,14 @@ final class MgtAppStore {
     // MARK: - Computed Properties
     var isDemo: Bool { settings.demo }
 
+    var currentServerUrl: String {
+        MgtServerClient.normalizeServerUrl(serverUrl) ?? MgtServerClient.defaultServerUrl
+    }
+
+    var isServerMode: Bool {
+        !isDemo && profile.mode == "server" && !MgtKeychain.get("account_token").isEmpty
+    }
+
     var isSignedIn: Bool {
         if isDemo { return true }
         if profile.ismart != nil { return true }
@@ -76,7 +101,9 @@ final class MgtAppStore {
     }
 
     var visibleVehicles: [MgtVehicle] {
-        vehicles.filter { ($0.active ?? 1) == 1 && (isDemo ? $0.isDemo : !$0.isDemo) }
+        vehicles
+            .filter { ($0.active ?? 1) == 1 && (isDemo ? $0.isDemo : !$0.isDemo) }
+            .map { applyCustomName(to: $0) }
     }
 
     var currentVehicle: MgtVehicle? {
@@ -91,8 +118,16 @@ final class MgtAppStore {
         return samplesByVin[vin] ?? []
     }
 
-    var currentSample: MgtSample? {
+    var rawCurrentSample: MgtSample? {
         currentSamples.last
+    }
+
+    var currentSample: MgtSample? {
+        MgtSample.coalesceLastValid(samples: currentSamples)
+    }
+
+    var effectiveSample: MgtSample? {
+        currentSample
     }
 
     var currentLocation: MgtVehicleLocation? {
@@ -119,6 +154,10 @@ final class MgtAppStore {
         return customImages[vin]
     }
 
+    func makeServerClient(token: String? = nil) -> MgtServerClient {
+        MgtServerClient(serverUrl: currentServerUrl, token: token ?? MgtKeychain.get("account_token"))
+    }
+
     // MARK: - Boot & Persistence
 
     func boot() async {
@@ -130,6 +169,9 @@ final class MgtAppStore {
         isBooting = false
         if isSignedIn && !isDemo {
             await refreshNow(force: false)
+            if isServerMode {
+                await refreshServerData()
+            }
         }
     }
 
@@ -159,6 +201,26 @@ final class MgtAppStore {
             meta = obj
             if let sel = obj["selectedVin"] as? String, !sel.isEmpty {
                 selectedVin = sel
+            }
+            if let savedUrl = obj["serverUrl"] as? String,
+               let normalized = MgtServerClient.normalizeServerUrl(savedUrl) {
+                serverUrl = normalized
+            }
+            if let namesDict = obj["customVehicleNames"] as? [String: String] {
+                var normalizedNames: [String: String] = [:]
+                for (vin, label) in namesDict {
+                    let cleanVin = vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleanVin.isEmpty, !cleanLabel.isEmpty {
+                        normalizedNames[cleanVin] = cleanLabel
+                    }
+                }
+                customVehicleNames = normalizedNames
+            }
+            if let placesObj = obj["savedPlaces"],
+               let placesData = try? JSONSerialization.data(withJSONObject: placesObj),
+               let decodedPlaces = try? decoder.decode([MgtSavedPlace].self, from: placesData) {
+                savedPlaces = decodedPlaces
             }
             for (k, v) in obj {
                 if k.hasPrefix("lastLocation."),
@@ -384,13 +446,42 @@ final class MgtAppStore {
         await refreshNow(force: true)
     }
 
-    func loginServer(email: String, password: String) async throws {
-        let client = MgtServerClient()
+    func setServerUrl(_ rawUrl: String) throws {
+        guard let normalized = MgtServerClient.normalizeServerUrl(rawUrl) else {
+            throw MgtSaicError.network("Geçersiz sunucu adresi.")
+        }
+        serverUrl = normalized
+        meta["serverUrl"] = normalized
+        persistMeta()
+        syncSharedBridgeAndWidget()
+    }
+
+    func connectServer(serverUrl: String, email: String, password: String) async throws {
+        try await loginServer(serverUrl: serverUrl, email: email, password: password)
+    }
+
+    func loginServer(serverUrl: String? = nil, email: String, password: String) async throws {
+        let resolvedUrl: String
+        if let raw = serverUrl, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let normalized = MgtServerClient.normalizeServerUrl(raw) else {
+                throw MgtSaicError.network("Geçersiz sunucu adresi.")
+            }
+            resolvedUrl = normalized
+        } else {
+            resolvedUrl = currentServerUrl
+        }
+        let client = MgtServerClient(serverUrl: resolvedUrl)
         let res = try await client.login(email: email, password: password)
         guard let token = res.token else {
             throw MgtSaicError.authFailed("Sunucu oturum anahtarı alınamadı.")
         }
+        let previousUrl = self.serverUrl
         MgtKeychain.set("account_token", value: token)
+        self.serverUrl = resolvedUrl
+        meta["serverUrl"] = resolvedUrl
+        if previousUrl != resolvedUrl {
+            clearServerState()
+        }
         profile.mode = "server"
         profile.localOnly = false
         profile.email = res.email
@@ -402,12 +493,23 @@ final class MgtAppStore {
         settings.demo = false
         persistProfile()
         persistSettings()
+        persistMeta()
         CarHaptics.success()
         await refreshNow(force: true)
+        await refreshServerData()
     }
 
-    func registerServer(email: String, password: String, confirm: String) async throws -> Bool {
-        let client = MgtServerClient()
+    func registerServer(serverUrl: String? = nil, email: String, password: String, confirm: String) async throws -> Bool {
+        let resolvedUrl: String
+        if let raw = serverUrl, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let normalized = MgtServerClient.normalizeServerUrl(raw) else {
+                throw MgtSaicError.network("Geçersiz sunucu adresi.")
+            }
+            resolvedUrl = normalized
+        } else {
+            resolvedUrl = currentServerUrl
+        }
+        let client = MgtServerClient(serverUrl: resolvedUrl)
         let res = try await client.register(email: email, password: password, confirm: confirm)
         if res.pending {
             return true
@@ -416,6 +518,9 @@ final class MgtAppStore {
             throw MgtSaicError.authFailed("Kayıt tamamlanamadı.")
         }
         MgtKeychain.set("account_token", value: token)
+        self.serverUrl = resolvedUrl
+        meta["serverUrl"] = resolvedUrl
+        clearServerState()
         profile.mode = "server"
         profile.localOnly = false
         profile.email = res.email
@@ -426,7 +531,9 @@ final class MgtAppStore {
         settings.demo = false
         persistProfile()
         persistSettings()
+        persistMeta()
         await refreshNow(force: true)
+        await refreshServerData()
         return false
     }
 
@@ -476,7 +583,10 @@ final class MgtAppStore {
         db.clearAll()
         shared.clearSession()
         profile = MgtProfile()
+        serverUrl = MgtServerClient.defaultServerUrl
         vehicles = []
+        customVehicleNames = [:]
+        savedPlaces = []
         selectedVin = ""
         settings = MgtPollSettings()
         samplesByVin = [:]
@@ -485,12 +595,26 @@ final class MgtAppStore {
         quickAction = nil
         chargeCosts = [:]
         customImages = [:]
+        clearServerState()
         meta = [:]
         navigationPath = []
         activeSheet = nil
         lastPollAt = nil
         lastError = nil
         syncSharedBridgeAndWidget()
+    }
+
+    private func clearServerState() {
+        serverOverview = nil
+        serverTrips = []
+        serverCharges = []
+        serverHealth = nil
+        serverSettings = nil
+        serverWeightedEnergyPriceTry = nil
+        serverDeviceKeys = []
+        serverBackups = []
+        serverError = nil
+        isLoadingServerData = false
     }
 
     // MARK: - Telemetry & Location Refresh
@@ -587,7 +711,7 @@ final class MgtAppStore {
     private func syncServer() async {
         let token = MgtKeychain.get("account_token")
         guard !token.isEmpty else { return }
-        let client = MgtServerClient(token: token)
+        let client = makeServerClient(token: token)
         do {
             let json = try await client.syncRaw(since: profile.serverCursor)
             if let email = json["email"] as? String { profile.email = email }
@@ -704,6 +828,7 @@ final class MgtAppStore {
         temperatureC: Int? = nil,
         seatLeft: Int? = nil,
         seatRight: Int? = nil,
+        steeringHeat: Int? = nil,
         targetSoc: Int? = nil,
         currentLimitA: Int? = nil,
         slot: String? = nil
@@ -732,7 +857,15 @@ final class MgtAppStore {
 
         if isDemo {
             try? await Task.sleep(nanoseconds: 350_000_000)
-            applyOptimisticState(vin: vehicle.vin, command: command, targetSoc: targetSoc, currentLimitA: currentLimitA, seatLeft: seatLeft, seatRight: seatRight)
+            applyOptimisticState(
+                vin: vehicle.vin,
+                command: command,
+                targetSoc: targetSoc,
+                currentLimitA: currentLimitA,
+                seatLeft: seatLeft,
+                seatRight: seatRight,
+                steeringHeat: steeringHeat
+            )
             CarHaptics.success()
             showToast("Demo: \(commandLabel(command)) uygulandı.")
             syncSharedBridgeAndWidget()
@@ -742,11 +875,20 @@ final class MgtAppStore {
         do {
             let msg: String
             if profile.mode == "server" {
-                let server = MgtServerClient(token: MgtKeychain.get("account_token"))
+                let server = makeServerClient()
                 var extra: [String: String] = [:]
                 if let temperatureC { extra["temperature"] = String(temperatureC) }
                 if let seatLeft { extra["seatLeft"] = String(seatLeft) }
                 if let seatRight { extra["seatRight"] = String(seatRight) }
+                if let steeringHeat {
+                    let normalized = steeringHeat > 0 ? "1" : "0"
+                    extra["steeringHeat"] = normalized
+                    if command == "steering_wheel_heat", extra["seatLeft"] == nil {
+                        extra["seatLeft"] = normalized
+                    }
+                } else if command == "steering_wheel_heat", let seatLeft {
+                    extra["steeringHeat"] = seatLeft > 0 ? "1" : "0"
+                }
                 if let targetSoc { extra["targetSoc"] = String(targetSoc) }
                 if let currentLimitA { extra["currentLimitA"] = String(currentLimitA) }
                 msg = try await server.sendCommand(vin: vehicle.vin, command: command, extra: extra)
@@ -778,11 +920,20 @@ final class MgtAppStore {
                     temperatureC: temperatureC ?? targetClimateTemp,
                     seatLeft: seatLeft ?? (currentSample?.seatHeatLeft ?? 0),
                     seatRight: seatRight ?? (currentSample?.seatHeatRight ?? 0),
+                    steeringHeat: steeringHeat,
                     targetSoc: targetSoc ?? 80,
                     currentLimitA: currentLimitA ?? 0
                 )
             }
-            applyOptimisticState(vin: vehicle.vin, command: command, targetSoc: targetSoc, currentLimitA: currentLimitA, seatLeft: seatLeft, seatRight: seatRight)
+            applyOptimisticState(
+                vin: vehicle.vin,
+                command: command,
+                targetSoc: targetSoc,
+                currentLimitA: currentLimitA,
+                seatLeft: seatLeft,
+                seatRight: seatRight,
+                steeringHeat: steeringHeat
+            )
             CarHaptics.success()
             showToast(msg)
             syncSharedBridgeAndWidget()
@@ -798,7 +949,8 @@ final class MgtAppStore {
         targetSoc: Int?,
         currentLimitA: Int?,
         seatLeft: Int?,
-        seatRight: Int?
+        seatRight: Int?,
+        steeringHeat: Int?
     ) {
         guard var sample = samplesByVin[vin]?.last else { return }
         sample.ts = Date().timeIntervalSince1970 * 1000.0
@@ -817,7 +969,7 @@ final class MgtAppStore {
             if let seatLeft { sample.seatHeatLeft = seatLeft }
             if let seatRight { sample.seatHeatRight = seatRight }
         case "steering_wheel_heat":
-            if let seatLeft { sample.steeringHeat = seatLeft > 0 ? 1 : 0 }
+            if let val = steeringHeat ?? seatLeft { sample.steeringHeat = val > 0 ? 1 : 0 }
         default: break
         }
         saveSample(sample, persistLocation: false)
@@ -964,6 +1116,319 @@ final class MgtAppStore {
         liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
+    // MARK: - Vehicle Display Name & Saved Places
+
+    private func normalizedVinKey(_ vin: String) -> String {
+        vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+
+    private func applyCustomName(to vehicle: MgtVehicle) -> MgtVehicle {
+        guard let custom = customVehicleNames[normalizedVinKey(vehicle.vin)], !custom.isEmpty else {
+            return vehicle
+        }
+        var copy = vehicle
+        copy.name = custom
+        return copy
+    }
+
+    func customDisplayName(for vin: String) -> String {
+        customVehicleNames[normalizedVinKey(vin)] ?? ""
+    }
+
+    func setVehicleDisplayName(_ name: String, for vin: String) {
+        let key = normalizedVinKey(vin)
+        guard !key.isEmpty else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            customVehicleNames.removeValue(forKey: key)
+            showToast("Araç adı varsayılana döndürüldü.")
+        } else {
+            customVehicleNames[key] = String(trimmed.prefix(40))
+            showToast("Araç adı güncellendi.")
+        }
+        if customVehicleNames.isEmpty {
+            meta.removeValue(forKey: "customVehicleNames")
+        } else {
+            meta["customVehicleNames"] = customVehicleNames
+        }
+        persistMeta()
+        CarHaptics.success()
+        syncSharedBridgeAndWidget()
+    }
+
+    private func persistSavedPlaces() {
+        if savedPlaces.isEmpty {
+            meta.removeValue(forKey: "savedPlaces")
+        } else if let data = try? encoder.encode(savedPlaces),
+                  let obj = try? JSONSerialization.jsonObject(with: data) {
+            meta["savedPlaces"] = obj
+        }
+        persistMeta()
+    }
+
+    func addSavedPlace(_ place: MgtSavedPlace) {
+        let cleanName = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty,
+              MgtSaicClient.isValidCoordinate(lat: place.lat, lon: place.lon) else {
+            showToast("Geçerli yer adı ve koordinat girin.", isError: true)
+            return
+        }
+        let clean = MgtSavedPlace(
+            id: place.id,
+            name: String(cleanName.prefix(40)),
+            lat: place.lat,
+            lon: place.lon,
+            radiusM: max(10, place.radiusM.isFinite ? place.radiusM : 150),
+            icon: place.icon.isEmpty ? "mappin.circle.fill" : place.icon
+        )
+        savedPlaces.append(clean)
+        persistSavedPlaces()
+        CarHaptics.success()
+        showToast("Kayıtlı yer eklendi.")
+    }
+
+    func updateSavedPlace(_ place: MgtSavedPlace) {
+        guard let idx = savedPlaces.firstIndex(where: { $0.id == place.id }) else { return }
+        let cleanName = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty,
+              MgtSaicClient.isValidCoordinate(lat: place.lat, lon: place.lon) else {
+            showToast("Geçerli yer adı ve koordinat girin.", isError: true)
+            return
+        }
+        savedPlaces[idx] = MgtSavedPlace(
+            id: place.id,
+            name: String(cleanName.prefix(40)),
+            lat: place.lat,
+            lon: place.lon,
+            radiusM: max(10, place.radiusM.isFinite ? place.radiusM : 150),
+            icon: place.icon.isEmpty ? "mappin.circle.fill" : place.icon
+        )
+        persistSavedPlaces()
+        CarHaptics.success()
+        showToast("Kayıtlı yer güncellendi.")
+    }
+
+    func deleteSavedPlace(id: String) {
+        let before = savedPlaces.count
+        savedPlaces.removeAll { $0.id == id }
+        guard savedPlaces.count != before else { return }
+        persistSavedPlaces()
+        showToast("Kayıtlı yer silindi.")
+    }
+
+    func matchingSavedPlace(lat: Double, lon: Double) -> MgtSavedPlace? {
+        savedPlaces.matchingPlace(lat: lat, lon: lon)
+    }
+
+    func resolvePlaceName(lat: Double, lon: Double) -> String? {
+        if let place = savedPlaces.matchingPlace(lat: lat, lon: lon) {
+            return place.name
+        }
+        return MgtGeocodeCache.shared.cachedName(lat: lat, lon: lon)
+    }
+
+    func resolvePlaceNameAsync(lat: Double, lon: Double) async -> String {
+        if let place = savedPlaces.matchingPlace(lat: lat, lon: lon) {
+            return place.name
+        }
+        return await MgtGeocodeCache.shared.resolve(lat: lat, lon: lon)
+    }
+
+    // MARK: - Self-Hosted Server Data & Admin (/api/v1/*)
+
+    private nonisolated static func safeFetchOverview(client: MgtServerClient, vin: String?) async -> Result<MgtServerOverview, Error> {
+        do { return .success(try await client.fetchOverview(vin: vin)) }
+        catch { return .failure(error) }
+    }
+
+    private nonisolated static func safeFetchTrips(client: MgtServerClient, vin: String?) async -> Result<[MgtServerTrip], Error> {
+        do { return .success(try await client.fetchTrips(vin: vin, limit: 500)) }
+        catch { return .failure(error) }
+    }
+
+    private nonisolated static func safeFetchCharges(client: MgtServerClient, vin: String?) async -> Result<[MgtServerCharge], Error> {
+        do { return .success(try await client.fetchCharges(vin: vin, limit: 500)) }
+        catch { return .failure(error) }
+    }
+
+    private nonisolated static func safeFetchHealth(client: MgtServerClient, vin: String?, months: Int) async -> Result<MgtServerHealthReport, Error> {
+        do { return .success(try await client.fetchHealth(vin: vin, months: months)) }
+        catch { return .failure(error) }
+    }
+
+    private nonisolated static func safeFetchSettings(client: MgtServerClient) async -> Result<MgtServerSettingsResponse, Error> {
+        do { return .success(try await client.fetchSettings()) }
+        catch { return .failure(error) }
+    }
+
+    func refreshServerData(months: Int = 12) async {
+        guard isServerMode, !isLoadingServerData else { return }
+        isLoadingServerData = true
+        defer { isLoadingServerData = false }
+
+        let client = makeServerClient()
+        let vin = currentVehicle?.vin
+        let clampedMonths = min(60, max(1, months))
+
+        async let ovRes = Self.safeFetchOverview(client: client, vin: vin)
+        async let tripsRes = Self.safeFetchTrips(client: client, vin: vin)
+        async let chargesRes = Self.safeFetchCharges(client: client, vin: vin)
+        async let healthRes = Self.safeFetchHealth(client: client, vin: vin, months: clampedMonths)
+        async let settingsRes = Self.safeFetchSettings(client: client)
+
+        let (ov, tr, ch, he, se) = await (ovRes, tripsRes, chargesRes, healthRes, settingsRes)
+        var firstError: String?
+
+        switch ov {
+        case .success(let val):
+            serverOverview = val
+            serverWeightedEnergyPriceTry = val.totals.weightedEnergyPriceTry
+        case .failure(let err):
+            if firstError == nil { firstError = err.localizedDescription }
+        }
+        switch tr {
+        case .success(let val):
+            serverTrips = val
+        case .failure(let err):
+            if firstError == nil { firstError = err.localizedDescription }
+        }
+        switch ch {
+        case .success(let val):
+            serverCharges = val
+        case .failure(let err):
+            if firstError == nil { firstError = err.localizedDescription }
+        }
+        switch he {
+        case .success(let val):
+            serverHealth = val
+            serverWeightedEnergyPriceTry = val.weightedEnergyPriceTry
+        case .failure(let err):
+            if firstError == nil { firstError = err.localizedDescription }
+        }
+        switch se {
+        case .success(let val):
+            serverSettings = val.settings
+            serverWeightedEnergyPriceTry = val.weightedEnergyPriceTry
+            let syncedMin = MgtPollSettings.clampMinTripDistance(val.settings.minTripDistanceKm)
+            if settings.minTripDistanceKm != syncedMin {
+                settings.minTripDistanceKm = syncedMin
+                persistSettings()
+            }
+        case .failure(let err):
+            if firstError == nil { firstError = err.localizedDescription }
+        }
+
+        serverError = firstError
+    }
+
+    func fetchTripDetail(id: String, maxPoints: Int = 360) async throws -> MgtServerTripDetailResponse {
+        try await makeServerClient().fetchTripDetail(tripId: id, maxPoints: maxPoints)
+    }
+
+    func fetchChargeDetail(id: String, maxPoints: Int = 360) async throws -> MgtServerChargeDetailResponse {
+        try await makeServerClient().fetchChargeDetail(chargeId: id, maxPoints: maxPoints)
+    }
+
+    func compareCharges(idA: String, idB: String) async throws -> MgtServerChargeCompareResponse {
+        try await makeServerClient().compareCharges(idA: idA, idB: idB)
+    }
+
+    func updateChargeCost(
+        id: String,
+        costTry: Double? = nil,
+        unitPriceTry: Double? = nil,
+        currency: String = "TRY"
+    ) async throws -> MgtServerCharge {
+        let updated = try await makeServerClient().updateChargeCost(
+            chargeId: id,
+            costTry: costTry,
+            unitPriceTry: unitPriceTry,
+            currency: currency
+        )
+        if let idx = serverCharges.firstIndex(where: { $0.id == updated.id }) {
+            serverCharges[idx] = updated
+        }
+        CarHaptics.success()
+        showToast("Şarj maliyeti güncellendi.")
+        return updated
+    }
+
+    func updateServerSettings(_ patch: MgtServerSettingsPatch) async throws -> MgtServerSettings {
+        let res = try await makeServerClient().patchSettings(patch)
+        serverSettings = res.settings
+        serverWeightedEnergyPriceTry = res.weightedEnergyPriceTry
+        let clampedMin = MgtPollSettings.clampMinTripDistance(res.settings.minTripDistanceKm)
+        if settings.minTripDistanceKm != clampedMin {
+            settings.minTripDistanceKm = clampedMin
+            persistSettings()
+        }
+        serverError = nil
+        if patch.minTripDistanceKm != nil || patch.acPriceTry != nil || patch.dcPriceTry != nil {
+            await refreshServerData()
+        }
+        CarHaptics.success()
+        showToast("Sunucu ayarları güncellendi.")
+        return res.settings
+    }
+
+    func updateMinTripDistance(_ km: Double) async {
+        let clamped = MgtPollSettings.clampMinTripDistance(km)
+        settings.minTripDistanceKm = clamped
+        persistSettings()
+        syncSharedBridgeAndWidget()
+        guard isServerMode else { return }
+        do {
+            _ = try await updateServerSettings(MgtServerSettingsPatch(minTripDistanceKm: clamped))
+        } catch {
+            serverError = error.localizedDescription
+            CarHaptics.error()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func refreshDeviceKeys() async {
+        guard isServerMode else { return }
+        do {
+            serverDeviceKeys = try await makeServerClient().fetchDeviceKeys()
+            serverError = nil
+        } catch {
+            serverError = error.localizedDescription
+        }
+    }
+
+    func createDeviceKey(label: String, vin: String? = nil) async throws -> MgtServerCreatedDeviceKey {
+        let created = try await makeServerClient().createDeviceKey(label: label, vin: vin)
+        await refreshDeviceKeys()
+        CarHaptics.success()
+        showToast("Cihaz anahtarı oluşturuldu.")
+        return created
+    }
+
+    func revokeDeviceKey(id: String) async throws {
+        try await makeServerClient().revokeDeviceKey(id: id)
+        await refreshDeviceKeys()
+        CarHaptics.success()
+        showToast("Cihaz anahtarı iptal edildi.")
+    }
+
+    func refreshBackups() async {
+        guard isServerMode else { return }
+        do {
+            serverBackups = try await makeServerClient().fetchBackups()
+            serverError = nil
+        } catch {
+            serverError = error.localizedDescription
+        }
+    }
+
+    func runBackup() async throws -> MgtServerRunBackupResponse {
+        let res = try await makeServerClient().runBackup()
+        serverBackups = res.backups
+        CarHaptics.success()
+        showToast("Yedek oluşturuldu.")
+        return res
+    }
+
     // MARK: - Deep Links
 
     func handleDeepLink(_ url: URL) {
@@ -979,8 +1444,8 @@ final class MgtAppStore {
             case "/klima": navigationPath = [.climate]
             case "/sarj", "/charging": navigationPath = [.charge]
             case "/konum", "/location": navigationPath = [.location]
-            case "/surus", "/driving": navigationPath = [.drive]
-            case "/grafik", "/charts": navigationPath = [.charts]
+            case "/surus", "/driving", "/drive", "/trips", "/history", "/gecmis": navigationPath = [.tripsHistory]
+            case "/grafik", "/charts", "/reports", "/raporlar", "/battery", "/batarya": navigationPath = [.batteryReports]
             case "/schedule", "/automation": navigationPath = [.schedule]
             case "/settings": navigationPath = [.settings]
             default: navigationPath = []
@@ -1078,7 +1543,7 @@ final class MgtAppStore {
         if isSignedIn {
             let cfg = BackgroundSessionConfig(
                 mode: profile.mode,
-                serverUrl: MgtServerClient.defaultServerUrl,
+                serverUrl: currentServerUrl,
                 vin: vehicle.vin,
                 vehicleTitle: vehicle.displayTitle,
                 colourHex: "#000000",
@@ -1222,6 +1687,9 @@ final class MgtAppStore {
         case "climate_on": return "Klima açma"
         case "climate_off": return "Klima kapatma"
         case "defrost": return "Ön cam çözme"
+        case "heated_seats": return "Koltuk ısıtma"
+        case "heated_seats_rear": return "Arka koltuk ısıtma"
+        case "steering_wheel_heat": return "Direksiyon ısıtma"
         case "charge_start": return "Şarj başlatma"
         case "charge_stop": return "Şarj durdurma"
         case "find_car": return "Korna + far"

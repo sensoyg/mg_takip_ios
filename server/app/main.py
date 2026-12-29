@@ -74,6 +74,7 @@ class SettingsPatch(BaseModel):
     pollIdleMin: int | None = Field(default=None, ge=5, le=720)
     pollNightMin: int | None = Field(default=None, ge=15, le=1440)
     mg4controlActiveWindowMin: int | None = Field(default=None, ge=1, le=60)
+    minTripDistanceKm: float | None = Field(default=None, ge=0.0, le=50.0)
 
 
 class IsmartConfigRequest(BaseModel):
@@ -159,18 +160,41 @@ async def _read_json_maybe_gzip(request: Request) -> dict[str, Any]:
 def _get_settings_dict(db: Database, cfg: ServerConfig) -> dict[str, Any]:
     stored = db.get_json_kv("server.settings") or {}
     tariffs = get_tariffs(db, cfg)
+    poll_idle_raw = stored.get("pollIdleMin")
+    poll_night_raw = stored.get("pollNightMin")
+    mg4_win_raw = stored.get("mg4controlActiveWindowMin")
+    min_trip_raw = stored.get("minTripDistanceKm")
+    min_trip_km = (
+        max(0.0, min(50.0, float(min_trip_raw)))
+        if min_trip_raw is not None
+        else max(0.0, min(50.0, float(cfg.min_trip_distance_km)))
+    )
     return {
         "acPriceTry": tariffs["acPriceTry"],
         "dcPriceTry": tariffs["dcPriceTry"],
-        "pollIdleMin": max(5, int(stored.get("pollIdleMin") or cfg.poll_idle_min)),
-        "pollNightMin": max(15, int(stored.get("pollNightMin") or cfg.poll_night_min)),
+        "pollIdleMin": max(5, int(poll_idle_raw if poll_idle_raw is not None else cfg.poll_idle_min)),
+        "pollNightMin": max(15, int(poll_night_raw if poll_night_raw is not None else cfg.poll_night_min)),
         "mg4controlActiveWindowMin": max(
-            1, int(stored.get("mg4controlActiveWindowMin") or cfg.mg4control_active_window_min)
+            1, int(mg4_win_raw if mg4_win_raw is not None else cfg.mg4control_active_window_min)
         ),
+        "minTripDistanceKm": min_trip_km,
         "timezone": cfg.timezone,
         "domain": cfg.domain,
         "backupRetainCount": cfg.backup_retain_count,
     }
+
+
+def _resolve_min_trip_km(
+    db: Database,
+    cfg: ServerConfig,
+    override: float | None = None,
+    include_short: bool = False,
+) -> float:
+    if include_short:
+        return 0.0
+    if override is not None:
+        return max(0.0, min(50.0, float(override)))
+    return float(_get_settings_dict(db, cfg)["minTripDistanceKm"])
 
 
 def _resolve_vin(db: Database, requested_vin: str | None) -> str | None:
@@ -487,6 +511,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         last_1hz_ts = float(latest_1hz["ts"]) if latest_1hz and latest_1hz.get("ts") else None
         mg4_live = bool(last_1hz_ts and (now_ms - last_1hz_ts) <= active_window_ms)
 
+        min_trip_km = _resolve_min_trip_km(db, cfg)
         trip_stats = (
             db.query_one(
                 """
@@ -495,9 +520,10 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                        COALESCE(SUM(net_kwh), 0) AS net_kwh,
                        COALESCE(SUM(regen_kwh), 0) AS regen_kwh,
                        COALESCE(SUM(cost_try), 0) AS cost_try
-                FROM trips WHERE vin = ?
+                FROM trips
+                WHERE vin = ? AND (? <= 0 OR COALESCE(distance_km, 0) >= ?)
                 """,
-                (active_vin,),
+                (active_vin, min_trip_km, min_trip_km),
             )
             if active_vin
             else None
@@ -647,15 +673,23 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         request: Request,
         vin: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
+        minDistanceKm: float | None = Query(default=None, ge=0.0, le=50.0),
+        includeShort: bool = Query(default=False),
         user: dict[str, Any] = Depends(require_user),
     ) -> dict[str, Any]:
         db = _get_db(request)
+        cfg = _get_cfg(request)
         active_vin = _resolve_vin(db, vin)
         if not active_vin:
             return {"ok": True, "trips": []}
+        min_km = _resolve_min_trip_km(db, cfg, override=minDistanceKm, include_short=includeShort)
         rows = db.query_all(
-            "SELECT * FROM trips WHERE vin = ? ORDER BY start_ts DESC LIMIT ?",
-            (active_vin, limit),
+            """
+            SELECT * FROM trips
+            WHERE vin = ? AND (? <= 0 OR COALESCE(distance_km, 0) >= ?)
+            ORDER BY start_ts DESC LIMIT ?
+            """,
+            (active_vin, min_km, min_km, limit),
         )
         return {"ok": True, "trips": [_trip_dict(r) for r in rows]}
 
@@ -719,7 +753,11 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 "weightedEnergyPriceTry": get_tariffs(db, cfg)["acPriceTry"],
                 "monthly": [],
             }
-        return {"ok": True, **build_health_report(db, cfg, active_vin, months=months)}
+        min_trip_km = _resolve_min_trip_km(db, cfg)
+        return {
+            "ok": True,
+            **build_health_report(db, cfg, active_vin, months=months, min_trip_distance_km=min_trip_km),
+        }
 
     @app.get("/api/v1/settings")
     async def v1_settings_get(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
@@ -730,6 +768,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         return {"ok": True, "settings": _get_settings_dict(db, cfg), "weightedEnergyPriceTry": weighted}
 
     @app.put("/api/v1/settings")
+    @app.patch("/api/v1/settings")
     async def v1_settings_put(
         body: SettingsPatch,
         request: Request,
@@ -739,7 +778,14 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         cfg = _get_cfg(request)
         current = db.get_json_kv("server.settings") or {}
         tariff_changed = False
-        for field_name in ("acPriceTry", "dcPriceTry", "pollIdleMin", "pollNightMin", "mg4controlActiveWindowMin"):
+        for field_name in (
+            "acPriceTry",
+            "dcPriceTry",
+            "pollIdleMin",
+            "pollNightMin",
+            "mg4controlActiveWindowMin",
+            "minTripDistanceKm",
+        ):
             val = getattr(body, field_name)
             if val is not None:
                 if field_name in ("acPriceTry", "dcPriceTry") and current.get(field_name) != val:
@@ -859,6 +905,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
     async def v1_backups_list(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
         return {"ok": True, "backups": _get_db(request).list_backups()}
 
+    @app.post("/api/v1/backups")
     @app.post("/api/v1/backups/run")
     async def v1_backups_run(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
         db = _get_db(request)

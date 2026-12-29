@@ -24,10 +24,10 @@ on:
       macos_runner:
         description: "macOS runner etiketi"
         required: false
-        default: "macos-15-intel"
+        default: "macos-26"
         type: choice
         options:
-          - macos-15-intel
+          - macos-26
           - macos-26-intel
           - macos-15
           - macos-latest
@@ -83,7 +83,7 @@ jobs:
 
   build-ios:
     needs: web-checks
-    runs-on: ${{ github.event.inputs.macos_runner || 'macos-15-intel' }}
+    runs-on: ${{ github.event.inputs.macos_runner || 'macos-26' }}
 
     steps:
       - name: Checkout repository
@@ -92,6 +92,7 @@ jobs:
       - name: Print Xcode & Swift toolchain
         run: |
           xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
           swift --version
 
       - name: Setup Node.js 24

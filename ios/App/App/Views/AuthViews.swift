@@ -7,12 +7,13 @@ struct AuthEntryView: View {
     @Environment(\.dismiss) private var dismiss
 
     private enum Mode: String, CaseIterable, Identifiable {
+        case server = "Öz-Sunucu"
         case local = "iSmart Yerel"
-        case server = "Sunucu"
         var id: String { rawValue }
     }
 
-    @State private var mode: Mode = .local
+    @State private var mode: Mode = .server
+    @State private var serverUrlInput = ""
     @State private var region: MgtRegion = .tr
     @State private var useEmail = true
     @State private var phoneCountryCode = "+90"
@@ -39,10 +40,10 @@ struct AuthEntryView: View {
                         errorMessage = nil
                     }
 
-                    if mode == .local {
-                        localForm
-                    } else {
+                    if mode == .server {
                         serverForm
+                    } else {
+                        localForm
                     }
 
                     if let errorMessage {
@@ -100,6 +101,15 @@ struct AuthEntryView: View {
                     }
                 }
             }
+            .onAppear {
+                let existing = store.currentServerUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !existing.isEmpty && !existing.contains("mgtakip.online") {
+                    serverUrlInput = existing
+                }
+                if let email = store.profile.email, !email.isEmpty, username.isEmpty {
+                    username = email
+                }
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -117,9 +127,9 @@ struct AuthEntryView: View {
                 Text("MG Takip")
                     .font(.largeTitle.weight(.semibold))
                     .foregroundStyle(CarTheme.textPrimary)
-                Text(mode == .local
-                     ? "MG iSmart hesabınızla doğrudan telefondan bağlanın. Sunucu gerekmez."
-                     : "mgtakip.online hesabınızla senkronize bağlanın.")
+                Text(mode == .server
+                     ? "Kendi MG Takip sunucunuza bağlanarak 1 Hz sürüş, şarj eğrisi ve maliyet verilerini takip edin."
+                     : "MG iSmart hesabınızla doğrudan telefondan bağlanın. Sunucu gerekmez.")
                     .font(.subheadline)
                     .foregroundStyle(CarTheme.textSecondary)
             }
@@ -187,7 +197,21 @@ struct AuthEntryView: View {
 
     private var serverForm: some View {
         VStack(spacing: 14) {
-            TextField("MG Takip e-posta", text: $username)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Sunucu Adresi")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CarTheme.textSecondary)
+                TextField("https://xxx-xxx-xxx-xxx.sslip.io", text: $serverUrlInput)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.URL)
+                    .foregroundStyle(CarTheme.textPrimary)
+                    .padding(14)
+                    .carSurface(cornerRadius: 12)
+            }
+
+            TextField("Yönetici e-posta", text: $username)
                 .keyboardType(.emailAddress)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -216,13 +240,19 @@ struct AuthEntryView: View {
                     errorMessage = nil
                 }
             } label: {
-                Text(isRegistering ? "Zaten hesabım var · Giriş yap" : "Hesabın yok mu? Kayıt ol")
+                Text(isRegistering ? "Zaten hesabım var · Giriş yap" : "Kayıt isteği oluştur")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(CarTheme.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .buttonStyle(.plain)
         }
+    }
+
+    private var canSubmit: Bool {
+        if username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty { return false }
+        if mode == .server && serverUrlInput.trimmingCharacters(in: .whitespaces).isEmpty { return false }
+        return true
     }
 
     private var primarySubmitButton: some View {
@@ -244,8 +274,8 @@ struct AuthEntryView: View {
             .background(CarTheme.textPrimary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(isSubmitting || username.isEmpty || password.isEmpty)
-        .opacity((username.isEmpty || password.isEmpty) ? 0.45 : 1.0)
+        .disabled(isSubmitting || !canSubmit)
+        .opacity(canSubmit ? 1.0 : 0.45)
     }
 
     private func submit() async {
@@ -264,14 +294,23 @@ struct AuthEntryView: View {
                 )
                 if isModal { dismiss() }
             } else if isRegistering {
-                let pending = try await store.registerServer(email: username, password: password, confirm: confirmPassword)
+                let pending = try await store.registerServer(
+                    serverUrl: serverUrlInput,
+                    email: username,
+                    password: password,
+                    confirm: confirmPassword
+                )
                 if pending {
                     errorMessage = "Kaydınız alındı. Yönetici onayı sonrası giriş yapabilirsiniz."
                 } else if isModal {
                     dismiss()
                 }
             } else {
-                try await store.loginServer(email: username, password: password)
+                try await store.connectServer(
+                    serverUrl: serverUrlInput,
+                    email: username,
+                    password: password
+                )
                 if isModal { dismiss() }
             }
         } catch {

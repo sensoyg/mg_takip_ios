@@ -104,6 +104,13 @@ public struct WidgetSnapshot: Codable, Sendable {
         self.chargeLabel = chargeLabel
         self.chargeEnabled = chargeEnabled
     }
+
+    public var resolvedTitle: String {
+        if let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            return trimmed
+        }
+        return "MG Takip"
+    }
 }
 
 public struct MgtNotificationPrefs: Codable, Sendable {
@@ -146,6 +153,10 @@ public struct BackgroundSessionConfig: Codable, Sendable {
     public var tokenExpiresAt: Double?
     public var accountToken: String
     public var notificationPrefs: MgtNotificationPrefs?
+
+    public var effectiveServerUrl: String {
+        MgtServerClient.normalizeServerUrl(serverUrl) ?? MgtServerClient.defaultServerUrl
+    }
 }
 
 public struct NativeSyncUpdate: Codable, Sendable {

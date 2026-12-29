@@ -295,8 +295,7 @@ public final class MgtSaicClient: @unchecked Sendable {
                 path: "/vehicle/charging/mgmtData?vin=\(vinHash)",
                 maxAttempts: 2
             )) ?? [:]
-            var decoded = Self.decodeTelemetry(status: statusData, charging: chargingData)
-            decoded.source = source
+            let decoded = Self.decodeTelemetry(status: statusData, charging: chargingData, source: source)
             return decoded
         }
     }
@@ -307,6 +306,7 @@ public final class MgtSaicClient: @unchecked Sendable {
         temperatureC: Int = 22,
         seatLeft: Int = 0,
         seatRight: Int = 0,
+        steeringHeat: Int? = nil,
         targetSoc: Int = 80,
         currentLimitA: Int = 0
     ) async throws -> String {
@@ -357,7 +357,7 @@ public final class MgtSaicClient: @unchecked Sendable {
                 _ = try await self.sendControl(vinHash: vinHash, rvcReqType: "5", params: [(26, [r])])
                 return "Arka koltuk ısıtma komutu gönderildi."
             case "steering_wheel_heat":
-                let on: UInt8 = seatLeft > 0 ? 1 : 0
+                let on: UInt8 = (steeringHeat ?? seatLeft) > 0 ? 1 : 0
                 _ = try await self.sendControl(vinHash: vinHash, rvcReqType: "8", params: [(24, [on])])
                 return on == 1 ? "Direksiyon ısıtma açma komutu gönderildi." : "Direksiyon ısıtma kapatma komutu gönderildi."
             case "windows_close", "windows_ventilate", "windows_open":
@@ -621,9 +621,22 @@ public final class MgtSaicClient: @unchecked Sendable {
         return d == -128 || d == -1 || d == 255
     }
 
-    private static func flag(_ d: Double?) -> Int? {
-        guard let d, !isNoValue(d) else { return nil }
-        return d > 0 ? 1 : 0
+    /// Strict binary flag: returns `1` only for `1`, `0` only for `0`, and `nil`
+    /// for sleeping/unknown sentinel codes (e.g. `2`, `3`, `15`, `255`, `-128`, `-1`).
+    private static func strictFlag(_ d: Double?) -> Int? {
+        guard let d, d.isFinite else { return nil }
+        if d == 1 { return 1 }
+        if d == 0 { return 0 }
+        return nil
+    }
+
+    /// `remoteClimateStatus` uses `0` = off and `1...5` = active modes (`2` = AC, `5` = defrost).
+    /// Rejects sleeping/invalid sentinels (`-128`, `-1`, `15`, `255`, etc.).
+    private static func climateFlag(_ d: Double?) -> Int? {
+        guard let d, d.isFinite, !isNoValue(d), d != 15 else { return nil }
+        if d == 0 { return 0 }
+        if d >= 1 && d <= 5 && d.rounded() == d { return 1 }
+        return nil
     }
 
     private static func tempVal(_ d: Double?) -> Double? {
@@ -662,7 +675,7 @@ public final class MgtSaicClient: @unchecked Sendable {
         return (valid ? rawLat : nil, valid ? rawLon : nil, speed, heading)
     }
 
-    private static func decodeTelemetry(status: [String: Any], charging: [String: Any]) -> MgtSaicTelemetry {
+    private static func decodeTelemetry(status: [String: Any], charging: [String: Any], source: String = "live") -> MgtSaicTelemetry {
         let basic = status["basicVehicleStatus"] as? [String: Any]
         let chrg = charging["chrgMgmtData"] as? [String: Any]
         let rvs = charging["rvsChargeStatus"] as? [String: Any]
@@ -705,8 +718,8 @@ public final class MgtSaicClient: @unchecked Sendable {
             }
         }
 
-        let locked = flag(num(basic?["lockStatus"]))
-        let climateOn = flag(num(basic?["remoteClimateStatus"]))
+        let locked = strictFlag(num(basic?["lockStatus"]))
+        let climateOn = climateFlag(num(basic?["remoteClimateStatus"]))
 
         let rawChargeState = num(chrg?["bmsChrgSts"])
         let effectiveChargeState: Double? = (rawChargeState == nil || rawChargeState == -128)
@@ -721,10 +734,7 @@ public final class MgtSaicClient: @unchecked Sendable {
             isCharging = nil
         }
 
-        var gunConnected: Bool?
-        if let gun = num(rvs?["chargingGunState"]) {
-            gunConnected = gun > 0
-        }
+        let gunConnected: Bool? = strictFlag(num(rvs?["chargingGunState"])).map { $0 == 1 }
 
         var voltageV: Double?
         var currentA: Double?
@@ -766,6 +776,7 @@ public final class MgtSaicClient: @unchecked Sendable {
             isDc: isDc
         )
 
+        out.source = source
         out.statusTs = num(status["statusTime"])
         out.chargeCode = (chargeCodeInt == -128) ? nil : chargeCodeInt
         out.chargingVoltageV = voltageV
@@ -787,40 +798,51 @@ public final class MgtSaicClient: @unchecked Sendable {
         out.tyreRlBar = tyreBar(num(basic?["rearLeftTyrePressure"]))
         out.tyreRrBar = tyreBar(num(basic?["rearRightTyrePressure"]))
 
-        let doors: [(Int, Double?)] = [
-            (1, num(basic?["driverDoor"])),
-            (2, num(basic?["passengerDoor"])),
-            (4, num(basic?["rearLeftDoor"])),
-            (8, num(basic?["rearRightDoor"])),
+        let doors: [(Int, Int?)] = [
+            (1, strictFlag(num(basic?["driverDoor"]))),
+            (2, strictFlag(num(basic?["passengerDoor"]))),
+            (4, strictFlag(num(basic?["rearLeftDoor"]))),
+            (8, strictFlag(num(basic?["rearRightDoor"]))),
         ]
-        let knownDoors = doors.filter { !isNoValue($0.1) }
+        let knownDoors = doors.compactMap { bit, val in val.map { (bit, $0) } }
         if !knownDoors.isEmpty {
-            out.doorsOpen = knownDoors.filter { ($0.1 ?? 0) > 0 }.count
-            out.doorsOpenMask = knownDoors.reduce(0) { $0 | (($1.1 ?? 0) > 0 ? $1.0 : 0) }
+            out.doorsOpen = knownDoors.filter { $0.1 == 1 }.count
+            out.doorsOpenMask = knownDoors.reduce(0) { $0 | ($1.1 == 1 ? $1.0 : 0) }
         }
-        let windows: [(Int, Double?)] = [
-            (1, num(basic?["driverWindow"])),
-            (2, num(basic?["passengerWindow"])),
-            (4, num(basic?["rearLeftWindow"])),
-            (8, num(basic?["rearRightWindow"])),
+        let windows: [(Int, Int?)] = [
+            (1, strictFlag(num(basic?["driverWindow"]))),
+            (2, strictFlag(num(basic?["passengerWindow"]))),
+            (4, strictFlag(num(basic?["rearLeftWindow"]))),
+            (8, strictFlag(num(basic?["rearRightWindow"]))),
         ]
-        let knownWins = windows.filter { !isNoValue($0.1) }
+        let knownWins = windows.compactMap { bit, val in val.map { (bit, $0) } }
         if !knownWins.isEmpty {
-            out.windowsOpen = knownWins.filter { ($0.1 ?? 0) > 0 }.count
-            out.windowsOpenMask = knownWins.reduce(0) { $0 | (($1.1 ?? 0) > 0 ? $1.0 : 0) }
+            out.windowsOpen = knownWins.filter { $0.1 == 1 }.count
+            out.windowsOpenMask = knownWins.reduce(0) { $0 | ($1.1 == 1 ? $1.0 : 0) }
         }
-        out.bonnetOpen = flag(num(basic?["bonnetStatus"]))
-        out.bootOpen = flag(num(basic?["bootStatus"]))
-        out.sunroofOpen = flag(num(basic?["sunroofStatus"]))
-        out.handbrake = flag(num(basic?["handBrake"]))
-        out.engineOn = num(basic?["engineStatus"]).flatMap { isNoValue($0) ? nil : ($0 == 1 ? 1 : 0) }
+        out.bonnetOpen = strictFlag(num(basic?["bonnetStatus"]))
+        out.bootOpen = strictFlag(num(basic?["bootStatus"]))
+        out.sunroofOpen = strictFlag(num(basic?["sunroofStatus"]))
+        out.handbrake = strictFlag(num(basic?["handBrake"]))
+        out.engineOn = strictFlag(num(basic?["engineStatus"]))
         out.powerMode = num(basic?["powerMode"]).flatMap { isNoValue($0) ? nil : Int($0.rounded()) }
 
         let seatL = num(basic?["frontLeftSeatHeatLevel"]).flatMap { (!isNoValue($0) && $0 >= 0 && $0 <= 3) ? Int($0.rounded()) : nil }
         let seatR = num(basic?["frontRightSeatHeatLevel"]).flatMap { (!isNoValue($0) && $0 >= 0 && $0 <= 3) ? Int($0.rounded()) : nil }
         out.seatHeatLeft = seatL
         out.seatHeatRight = seatR
-        out.steeringHeat = flag(num(basic?["steeringHeatLevel"]))
+        out.steeringHeat = strictFlag(num(basic?["steeringHeatLevel"]))
+
+        if source == "cached" {
+            out.doorsOpen = nil
+            out.windowsOpen = nil
+            out.doorsOpenMask = nil
+            out.windowsOpenMask = nil
+            out.bonnetOpen = nil
+            out.bootOpen = nil
+            out.sunroofOpen = nil
+            out.handbrake = nil
+        }
 
         if let rawAcV = num(chrg?["onBdChrgrAltrCrntInptVol"]), rawAcV > 0 {
             let v = (rawAcV * 2.0 * 10).rounded() / 10

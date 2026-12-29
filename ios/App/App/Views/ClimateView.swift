@@ -6,6 +6,7 @@ struct ClimateView: View {
     @State private var localTemp: Int = 22
     @State private var seatLeft: Int = 0
     @State private var seatRight: Int = 0
+    @State private var steeringHeat: Int = 0
 
     private var sample: MgtSample? { store.currentSample }
     private var climateOn: Bool { sample?.climateOn == 1 }
@@ -20,44 +21,68 @@ struct ClimateView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 8)
 
-            // Cutaway rim-lit black MG4 interior with seat heat controls
-            ZStack {
-                Image("mg4_climate")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 270)
-                    .frame(maxHeight: 430)
+            // Cutaway rim-lit black MG4 interior with controls anchored directly to steering wheel & seats
+            Image("mg4_climate")
+                .resizable()
+                .scaledToFit()
+                .overlay {
+                    if showSeats {
+                        GeometryReader { geo in
+                            let w = geo.size.width
+                            let h = geo.size.height
 
-                if showSeats {
-                    HStack(spacing: 42) {
-                        seatButton(side: "Sol", level: seatLeft) {
-                            let next = seatLeft == 0 ? 3 : seatLeft - 1
-                            seatLeft = next
-                            Task {
-                                await store.sendCommand("heated_seats", seatLeft: seatLeft, seatRight: seatRight, slot: "heated_seats")
+                            steeringHeatButton
+                                .position(x: w * 0.347, y: h * 0.397)
+
+                            seatOverlayButton(side: "Sol", level: seatLeft) {
+                                let next = seatLeft == 0 ? 3 : seatLeft - 1
+                                seatLeft = next
+                                Task {
+                                    await store.sendCommand(
+                                        "heated_seats",
+                                        seatLeft: seatLeft,
+                                        seatRight: seatRight,
+                                        slot: "heated_seats"
+                                    )
+                                }
                             }
-                        }
-                        seatButton(side: "Sağ", level: seatRight) {
-                            let next = seatRight == 0 ? 3 : seatRight - 1
-                            seatRight = next
-                            Task {
-                                await store.sendCommand("heated_seats", seatLeft: seatLeft, seatRight: seatRight, slot: "heated_seats")
+                            .position(x: w * 0.348, y: h * 0.515)
+
+                            seatOverlayButton(side: "Sağ", level: seatRight) {
+                                let next = seatRight == 0 ? 3 : seatRight - 1
+                                seatRight = next
+                                Task {
+                                    await store.sendCommand(
+                                        "heated_seats",
+                                        seatLeft: seatLeft,
+                                        seatRight: seatRight,
+                                        slot: "heated_seats"
+                                    )
+                                }
                             }
+                            .position(x: w * 0.663, y: h * 0.515)
                         }
                     }
-                    .padding(.top, 16)
                 }
-            }
-            .padding(.horizontal, 16)
+                .frame(maxWidth: 290, maxHeight: 440)
+                .padding(.horizontal, 16)
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 10)
 
             // Bottom minimalist climate sheet
-            VStack(spacing: 18) {
+            VStack(spacing: 16) {
                 HStack(spacing: 12) {
                     tempBadge("İç", value: sample?.intTempC)
                     Text("·").foregroundStyle(CarTheme.textTertiary)
                     tempBadge("Dış", value: sample?.extTempC)
+                    if showSeats && (steeringHeat > 0 || seatLeft > 0 || seatRight > 0) {
+                        Text("·").foregroundStyle(CarTheme.textTertiary)
+                        Text(activeHeatSummary)
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.heating)
+                            .lineLimit(1)
+                    }
                 }
 
                 // Temperature stepper
@@ -174,6 +199,7 @@ struct ClimateView: View {
             localTemp = min(climateRange.upperBound, max(climateRange.lowerBound, store.targetClimateTemp))
             seatLeft = sample?.seatHeatLeft ?? 0
             seatRight = sample?.seatHeatRight ?? 0
+            steeringHeat = sample?.steeringHeat ?? 0
         }
         .onChange(of: sample?.seatHeatLeft) { _, new in
             if let new { seatLeft = new }
@@ -181,6 +207,17 @@ struct ClimateView: View {
         .onChange(of: sample?.seatHeatRight) { _, new in
             if let new { seatRight = new }
         }
+        .onChange(of: sample?.steeringHeat) { _, new in
+            if let new { steeringHeat = new }
+        }
+    }
+
+    private var activeHeatSummary: String {
+        var parts: [String] = []
+        if steeringHeat > 0 { parts.append("Direksiyon") }
+        if seatLeft > 0 { parts.append("Sol \(seatLeft)") }
+        if seatRight > 0 { parts.append("Sağ \(seatRight)") }
+        return parts.joined(separator: " · ")
     }
 
     private func tempBadge(_ title: String, value: Double?) -> some View {
@@ -195,28 +232,86 @@ struct ClimateView: View {
         }
     }
 
-    private func seatButton(side: String, level: Int, action: @escaping () -> Void) -> some View {
-        let isOn = level > 0
-        return Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: "carseat.right.and.heat.waves")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(isOn ? CarTheme.heating : CarTheme.textSecondary)
-                    .scaleEffect(x: side == "Sol" ? -1 : 1, y: 1)
+    private var steeringHeatButton: some View {
+        let isOn = steeringHeat > 0
+        let isBusy = store.sendingSlots.contains("steering_wheel_heat")
+        return Button {
+            CarHaptics.selection()
+            let next = isOn ? 0 : 1
+            steeringHeat = next
+            Task {
+                await store.sendCommand(
+                    "steering_wheel_heat",
+                    seatLeft: next,
+                    steeringHeat: next,
+                    slot: "steering_wheel_heat"
+                )
+            }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(isOn ? CarTheme.heating.opacity(0.24) : Color.black.opacity(0.32))
+                    .frame(width: 44, height: 44)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                isOn ? CarTheme.heating.opacity(0.85) : Color.white.opacity(0.28),
+                                lineWidth: isOn ? 1.5 : 0.9
+                            )
+                    )
 
-                HStack(spacing: 3) {
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(CarTheme.textPrimary)
+                } else {
+                    Image(systemName: "steeringwheel")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(isOn ? CarTheme.heating : Color.white.opacity(0.82))
+                }
+            }
+            .frame(width: 48, height: 48)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!store.settings.allowWrite || isBusy)
+        .accessibilityLabel(isOn ? "Direksiyon ısıtma açık, kapat" : "Direksiyon ısıtma kapalı, aç")
+    }
+
+    private func seatOverlayButton(side: String, level: Int, action: @escaping () -> Void) -> some View {
+        let isOn = level > 0
+        return Button {
+            CarHaptics.selection()
+            action()
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: "heat.waves")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(isOn ? CarTheme.heating : Color.white.opacity(0.68))
+
+                HStack(spacing: 3.5) {
                     ForEach(0..<3, id: \.self) { idx in
                         Capsule()
-                            .fill(idx < level ? CarTheme.heating : Color.white.opacity(0.18))
-                            .frame(width: 9, height: 3)
+                            .fill(idx < level ? CarTheme.heating : Color.white.opacity(0.28))
+                            .frame(width: 9, height: 3.2)
                     }
                 }
             }
-            .frame(width: 56, height: 50)
-            .carSurface(
-                cornerRadius: 14,
-                strokeColor: isOn ? CarTheme.heating.opacity(0.5) : CarTheme.hairlineStrong
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .background(
+                isOn ? CarTheme.heating.opacity(0.18) : Color.black.opacity(0.26),
+                in: Capsule()
             )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isOn ? CarTheme.heating.opacity(0.75) : Color.white.opacity(0.20),
+                        lineWidth: isOn ? 1.2 : 0.75
+                    )
+            )
+            .frame(minWidth: 54, minHeight: 54)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!store.settings.allowWrite)

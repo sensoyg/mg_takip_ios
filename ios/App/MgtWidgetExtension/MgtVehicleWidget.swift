@@ -69,9 +69,6 @@ struct MgtVehicleWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: MgtVehicleProvider()) { entry in
             MgtVehicleWidgetView(entry: entry)
-                .containerBackground(for: .widget) {
-                    CarTheme.background
-                }
         }
         .configurationDisplayName("MG Takip")
         .description("Batarya, menzil ve hızlı araç kontrolleri.")
@@ -91,22 +88,35 @@ private struct MgtVehicleWidgetView: View {
     @Environment(\.widgetFamily) private var family
     let entry: MgtVehicleEntry
 
+    private var isAccessory: Bool {
+        family == .accessoryCircular || family == .accessoryRectangular || family == .accessoryInline
+    }
+
     var body: some View {
-        switch family {
-        case .systemSmall:
-            smallView
-        case .systemMedium:
-            mediumView
-        case .systemLarge:
-            largeView
-        case .accessoryCircular:
-            accessoryCircularView
-        case .accessoryRectangular:
-            accessoryRectangularView
-        case .accessoryInline:
-            accessoryInlineView
-        default:
-            mediumView
+        Group {
+            switch family {
+            case .systemSmall:
+                smallView
+            case .systemMedium:
+                mediumView
+            case .systemLarge:
+                largeView
+            case .accessoryCircular:
+                accessoryCircularView
+            case .accessoryRectangular:
+                accessoryRectangularView
+            case .accessoryInline:
+                accessoryInlineView
+            default:
+                mediumView
+            }
+        }
+        .containerBackground(for: .widget) {
+            if isAccessory {
+                Color.clear
+            } else {
+                CarTheme.background
+            }
         }
     }
 
@@ -164,7 +174,7 @@ private struct MgtVehicleWidgetView: View {
     private var smallView: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(snap.title ?? "MG Takip")
+                Text(snap.resolvedTitle)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(CarTheme.textSecondary)
                     .lineLimit(1)
@@ -227,7 +237,7 @@ private struct MgtVehicleWidgetView: View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(snap.title ?? "MG Takip")
+                    Text(snap.resolvedTitle)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CarTheme.textPrimary)
                         .lineLimit(1)
@@ -325,7 +335,7 @@ private struct MgtVehicleWidgetView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(snap.title ?? "MG Takip")
+                    Text(snap.resolvedTitle)
                         .font(.headline.weight(.semibold))
                         .foregroundStyle(CarTheme.textPrimary)
                         .lineLimit(1)
@@ -506,14 +516,19 @@ private struct MgtVehicleWidgetView: View {
     // MARK: - Lock Screen Accessories
 
     private var accessoryCircularView: some View {
-        Gauge(value: socFraction) {
-            Image(systemName: snap.charging == true ? "bolt.fill" : "car.fill")
-        } currentValueLabel: {
-            Text(snap.empty ? "—" : "\(socInt)")
-                .font(.system(.body, design: .default).weight(.semibold))
-                .monospacedDigit()
+        ZStack {
+            AccessoryWidgetBackground()
+            Gauge(value: socFraction) {
+                Image(systemName: snap.charging == true ? "bolt.fill" : "car.fill")
+                    .font(.system(size: 10, weight: .semibold))
+            } currentValueLabel: {
+                Text(snap.empty ? "—" : "\(socInt)")
+                    .font(.system(size: 16, weight: .bold))
+                    .monospacedDigit()
+            }
+            .gaugeStyle(.accessoryCircularCapacity)
+            .tint(snap.charging == true ? CarTheme.charging : .white)
         }
-        .gaugeStyle(.accessoryCircular)
         .widgetURL(URL(string: "mgtakip://open?path=/"))
     }
 
@@ -522,7 +537,7 @@ private struct MgtVehicleWidgetView: View {
             HStack(spacing: 4) {
                 Image(systemName: snap.charging == true ? "bolt.fill" : "car.fill")
                     .font(.caption)
-                Text(snap.title ?? "MG Takip")
+                Text(snap.resolvedTitle)
                     .font(.headline)
                     .lineLimit(1)
             }
@@ -546,7 +561,7 @@ private struct MgtVehicleWidgetView: View {
 
     private var accessoryInlineView: some View {
         Label(
-            snap.empty ? "MG Takip" : "MG %\(socInt) · \(rangeText)",
+            snap.empty ? snap.resolvedTitle : "\(snap.resolvedTitle) %\(socInt) · \(rangeText)",
             systemImage: snap.charging == true ? "bolt.fill" : "car.fill"
         )
         .monospacedDigit()

@@ -28,22 +28,25 @@ struct HomeView: View {
                     .padding(.vertical, 24)
 
                 if sample?.isCharging == true {
-                    activeChargingCard
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 22)
+                    Button {
+                        CarHaptics.light()
+                        store.navigationPath.append(.charge)
+                    } label: {
+                        activeChargingCard
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 22)
                 }
 
                 // 3. Hızlı Aksiyon Şeridi (5 monokrom sade ikon butonu)
                 quickActionStrip
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 26)
+                    .padding(.bottom, 22)
 
-                CarHairline()
-                    .padding(.horizontal, 20)
-
-                // 4. İkincil Kontroller (İnce ayırıcılı sade iOS liste satırları)
+                // 4. İkincil Kontroller (Her öğe ayrı, göz yormayan hafif Liquid Glass kartı)
                 secondaryList
-                    .padding(.top, 4)
+                    .padding(.horizontal, 20)
                     .padding(.bottom, 32)
             }
         }
@@ -187,8 +190,9 @@ struct HomeView: View {
         } else if sample.locked == 0 {
             state = "Park halinde · Kilit açık"
         }
+        let liveSuffix = store.serverOverview?.mg4controlLive == true ? " · MG4Control canlı" : ""
         let time = CarFormatters.timeString(ms: sample.ts)
-        return time == "—" ? state : "\(state) · \(time)"
+        return time == "—" ? "\(state)\(liveSuffix)" : "\(state)\(liveSuffix) · \(time)"
     }
 
     private var statusSubtitleColor: Color {
@@ -375,72 +379,65 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Layer 4: Secondary Controls (Minimal Hairline List)
+    // MARK: - Layer 4: Secondary Controls (Individual Subtle Liquid Glass Cards)
 
     private var secondaryList: some View {
-        VStack(spacing: 0) {
-            row(icon: "car.side", title: "Kontrol", subtitle: controlSubtitle, route: .control)
-            row(icon: "thermometer.medium", title: "Klima", subtitle: climateSubtitle, route: .climate)
-            if sample?.isCharging != true {
-                row(icon: "bolt", title: "Şarj", subtitle: chargeSubtitle, route: .charge)
+        CarGlassGroup(spacing: 10) {
+            VStack(spacing: 10) {
+                glassCardRow(icon: "car.side", title: "Kontrol", subtitle: controlSubtitle, route: .control)
+                glassCardRow(icon: "thermometer.medium", title: "Klima", subtitle: climateSubtitle, route: .climate)
+                glassCardRow(icon: "bolt", title: "Şarj", subtitle: chargeSubtitle, route: .charge)
+                glassCardRow(icon: "location", title: "Konum", subtitle: locationSubtitle, route: .location)
+                glassCardRow(icon: "map", title: "Sürüşlerim & Geçmiş", subtitle: tripsSubtitle, route: .tripsHistory)
+                glassCardRow(icon: "battery.100percent.bolt", title: "Batarya & Raporlar", subtitle: reportsSubtitle, route: .batteryReports)
+                glassCardRow(icon: "calendar.badge.clock", title: "Planlama", subtitle: store.quickAction?.name ?? "Otomasyonlar ve hızlı başlat", route: .schedule)
+                glassCardRow(icon: "gearshape", title: "Ayarlar", subtitle: "Sunucu, araç, yerler ve veri", route: .settings)
             }
-            row(icon: "location", title: "Konum", subtitle: locationSubtitle, route: .location)
-            row(icon: "point.topleft.down.curvedto.point.bottomright.up", title: "Sürüş", subtitle: "Sürüş ve bekleme geçmişi", route: .drive)
-            row(icon: "chart.xyaxis.line", title: "Grafikler", subtitle: "Ölçüm geçmişi", route: .charts)
-            row(icon: "calendar.badge.clock", title: "Planlama", subtitle: store.quickAction?.name ?? "Otomasyonlar ve hızlı başlat", route: .schedule)
-            row(icon: "gearshape", title: "Ayarlar", subtitle: "Hesap, izinler, veri", route: .settings, showDivider: false)
         }
     }
 
-    private func row(
+    private func glassCardRow(
         icon: String,
         title: String,
         subtitle: String,
-        route: MgtRoute,
-        showDivider: Bool = true
+        route: MgtRoute
     ) -> some View {
         Button {
             CarHaptics.light()
             store.navigationPath.append(route)
         } label: {
-            VStack(spacing: 0) {
-                HStack(spacing: 16) {
-                    Image(systemName: icon)
-                        .font(.system(size: 19, weight: .regular))
-                        .foregroundStyle(CarTheme.textSecondary)
-                        .frame(width: 26, alignment: .center)
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .regular))
+                    .foregroundStyle(CarTheme.textSecondary)
+                    .frame(width: 26, alignment: .center)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(CarTheme.textPrimary)
-                        if !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(.footnote)
-                                .monospacedDigit()
-                                .foregroundStyle(CarTheme.textSecondary)
-                                .lineLimit(1)
-                        }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(CarTheme.textPrimary)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.textSecondary)
+                            .lineLimit(1)
                     }
-
-                    Spacer()
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(CarTheme.textTertiary)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 15)
-                .contentShape(Rectangle())
 
-                if showDivider {
-                    CarHairline()
-                        .padding(.leading, 62)
-                        .padding(.trailing, 20)
-                }
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(CarTheme.textTertiary)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .contentShape(.rect(cornerRadius: 16))
         }
         .buttonStyle(.plain)
+        .carLiquidGlassCard(cornerRadius: 16, interactive: true)
     }
 
     private var controlSubtitle: String {
@@ -456,16 +453,31 @@ struct HomeView: View {
     }
 
     private var chargeSubtitle: String {
-        guard let sample else { return "Sınır ve şarj geçmişi" }
-        if sample.gunConnected == 1 { return "Kablo takılı" }
-        if let target = sample.targetSoc { return "Sınır %\(Int(target.rounded()))" }
-        return "Sınır ve şarj geçmişi"
+        guard let sample else { return "Sınır, eğri ve karşılaştırma" }
+        if sample.isCharging { return "Şarj oluyor · Detay ve eğri" }
+        if sample.gunConnected == 1 { return "Kablo takılı · Eğri ve geçmiş" }
+        if let target = sample.targetSoc { return "Sınır %\(Int(target.rounded())) · Eğri ve geçmiş" }
+        return "Sınır, eğri ve karşılaştırma"
     }
 
     private var locationSubtitle: String {
         guard let loc = store.currentLocation else { return "Haritada bul" }
         let status = (loc.speedKmh ?? 0) > 1.0 ? "\(Int((loc.speedKmh ?? 0).rounded())) km/s" : "Park halinde"
         return "\(status) · \(CarFormatters.timeString(ms: loc.ts))"
+    }
+
+    private var tripsSubtitle: String {
+        if let t = store.serverOverview?.totals {
+            return "\(t.tripCount) sürüş · \(t.chargeCount) şarj · \(CarFormatters.decimal(t.distanceKm, digits: 0)) km"
+        }
+        return "Takvim, zaman çizelgesi ve harita"
+    }
+
+    private var reportsSubtitle: String {
+        if let soh = store.serverHealth?.latestSohPct {
+            return "Sağlık %\(CarFormatters.decimal(soh, digits: 1)) · Lastikler ve aylık maliyet"
+        }
+        return "Sağlık, lastikler ve aylık maliyet"
     }
 }
 
@@ -554,10 +566,37 @@ private struct HomeQuickButton: View {
 struct VehicleInfoSheet: View {
     @Environment(MgtAppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var nameDraft = ""
 
     var body: some View {
         NavigationStack {
             List {
+                if let vin = store.currentVehicle?.vin {
+                    Section("Araç Adı") {
+                        TextField("Özel isim (ör. Siyah MG4)", text: $nameDraft)
+                            .foregroundStyle(CarTheme.textPrimary)
+                        HStack {
+                            Button("Kaydet") {
+                                CarHaptics.success()
+                                store.setVehicleDisplayName(nameDraft, for: vin)
+                                dismiss()
+                            }
+                            .fontWeight(.semibold)
+                            .foregroundStyle(CarTheme.textPrimary)
+
+                            Spacer()
+
+                            if !store.customDisplayName(for: vin).isEmpty {
+                                Button("Sıfırla", role: .destructive) {
+                                    nameDraft = ""
+                                    store.setVehicleDisplayName("", for: vin)
+                                }
+                            }
+                        }
+                    }
+                    .listRowBackground(CarTheme.surface)
+                }
+
                 Section {
                     infoRow("Son veri", CarFormatters.timeString(ms: store.currentSample?.ts))
                     infoRow("Bir sonraki veri", CarFormatters.timeString(ms: store.nextPollAt))
@@ -591,6 +630,11 @@ struct VehicleInfoSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Kapat") { dismiss() }
                         .foregroundStyle(CarTheme.textPrimary)
+                }
+            }
+            .onAppear {
+                if let vin = store.currentVehicle?.vin {
+                    nameDraft = store.customDisplayName(for: vin)
                 }
             }
         }

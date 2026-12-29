@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 
 // MARK: - SAIC Regions
@@ -157,6 +158,12 @@ struct MgtPollSettings: Codable, Sendable {
     var dataPaused: Bool = false
     var saveLocations: Bool = false
     var demo: Bool = false
+    var minTripDistanceKm: Double = 0.3
+
+    static func clampMinTripDistance(_ km: Double) -> Double {
+        guard km.isFinite else { return 0.3 }
+        return min(50.0, max(0.0, km))
+    }
 
     init() {}
 
@@ -182,6 +189,8 @@ struct MgtPollSettings: Codable, Sendable {
         dataPaused = (try? c.decodeIfPresent(Bool.self, forKey: .dataPaused)) ?? false
         saveLocations = (try? c.decodeIfPresent(Bool.self, forKey: .saveLocations)) ?? false
         demo = (try? c.decodeIfPresent(Bool.self, forKey: .demo)) ?? false
+        let rawMinDist = (try? c.decodeIfPresent(Double.self, forKey: .minTripDistanceKm)) ?? 0.3
+        minTripDistanceKm = Self.clampMinTripDistance(rawMinDist)
     }
 }
 
@@ -245,6 +254,128 @@ struct MgtSample: Codable, Identifiable, Sendable {
     var isDcCharge: Bool { chargeCode == 10 || chargeCode == 11 || chargeCode == 12 }
     var isMoving: Bool { (speedKmh ?? 0) > 1.0 }
     var isPowered: Bool { engineOn == 1 || (powerMode ?? 0) > 0 }
+
+    /// Fills sleeping/omitted vehicle state and sensor fields from an older sample
+    /// without overriding genuine newer transitions (e.g. charging `1->0`, power clearing).
+    /// Door/window counts and their bitmasks are coalesced together so they never disagree.
+    func coalesced(with previous: MgtSample?) -> MgtSample {
+        guard let prev = previous else { return self }
+        var out = self
+        if out.doorsOpen == nil {
+            out.doorsOpen = prev.doorsOpen
+            out.doorsOpenMask = prev.doorsOpenMask
+        }
+        if out.windowsOpen == nil {
+            out.windowsOpen = prev.windowsOpen
+            out.windowsOpenMask = prev.windowsOpenMask
+        }
+        if out.bootOpen == nil { out.bootOpen = prev.bootOpen }
+        if out.bonnetOpen == nil { out.bonnetOpen = prev.bonnetOpen }
+        if out.sunroofOpen == nil { out.sunroofOpen = prev.sunroofOpen }
+        if out.handbrake == nil { out.handbrake = prev.handbrake }
+        if out.tyreFlBar == nil { out.tyreFlBar = prev.tyreFlBar }
+        if out.tyreFrBar == nil { out.tyreFrBar = prev.tyreFrBar }
+        if out.tyreRlBar == nil { out.tyreRlBar = prev.tyreRlBar }
+        if out.tyreRrBar == nil { out.tyreRrBar = prev.tyreRrBar }
+        if out.auxV == nil { out.auxV = prev.auxV }
+        if out.locked == nil { out.locked = prev.locked }
+        if out.seatHeatLeft == nil { out.seatHeatLeft = prev.seatHeatLeft }
+        if out.seatHeatRight == nil { out.seatHeatRight = prev.seatHeatRight }
+        if out.steeringHeat == nil { out.steeringHeat = prev.steeringHeat }
+        if out.odometerKm == nil || (out.odometerKm ?? 0) <= 0, let prevOdo = prev.odometerKm, prevOdo > 0 {
+            out.odometerKm = prevOdo
+        }
+        return out
+    }
+
+    private var hasAllCoalescedFields: Bool {
+        doorsOpen != nil &&
+            windowsOpen != nil &&
+            bootOpen != nil &&
+            bonnetOpen != nil &&
+            sunroofOpen != nil &&
+            handbrake != nil &&
+            tyreFlBar != nil &&
+            tyreFrBar != nil &&
+            tyreRlBar != nil &&
+            tyreRrBar != nil &&
+            auxV != nil &&
+            locked != nil &&
+            seatHeatLeft != nil &&
+            seatHeatRight != nil &&
+            steeringHeat != nil &&
+            (odometerKm ?? 0) > 0
+    }
+
+    /// Walks backward through stored samples (oldest-to-newest order expected, sorted if needed)
+    /// and retains the last-known-valid value for sleeping/omitted vehicle state fields.
+    static func coalesceLastValid(samples: [MgtSample]) -> MgtSample? {
+        guard !samples.isEmpty else { return nil }
+        let ordered: [MgtSample]
+        if zip(samples, samples.dropFirst()).allSatisfy({ $0.ts <= $1.ts }) {
+            ordered = samples
+        } else {
+            ordered = samples.sorted { $0.ts < $1.ts }
+        }
+        guard var latest = ordered.last else { return nil }
+        if ordered.count == 1 || latest.hasAllCoalescedFields {
+            return latest
+        }
+        for prev in ordered.dropLast().reversed() {
+            latest = latest.coalesced(with: prev)
+            if latest.hasAllCoalescedFields {
+                break
+            }
+        }
+        return latest
+    }
+}
+
+struct MgtSavedPlace: Codable, Identifiable, Equatable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var lat: Double
+    var lon: Double
+    var radiusM: Double
+    var icon: String
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        lat: Double,
+        lon: Double,
+        radiusM: Double = 150,
+        icon: String = "mappin.circle.fill"
+    ) {
+        self.id = id
+        self.name = name
+        self.lat = lat
+        self.lon = lon
+        self.radiusM = max(10, radiusM.isFinite ? radiusM : 150)
+        self.icon = icon
+    }
+
+    func distanceMeters(lat: Double, lon: Double) -> CLLocationDistance {
+        CLLocation(latitude: self.lat, longitude: self.lon)
+            .distance(from: CLLocation(latitude: lat, longitude: lon))
+    }
+
+    func contains(lat: Double, lon: Double) -> Bool {
+        guard MgtSaicClient.isValidCoordinate(lat: lat, lon: lon),
+              MgtSaicClient.isValidCoordinate(lat: self.lat, lon: self.lon) else {
+            return false
+        }
+        return distanceMeters(lat: lat, lon: lon) <= radiusM
+    }
+}
+
+extension Collection where Element == MgtSavedPlace {
+    func matchingPlace(lat: Double, lon: Double) -> MgtSavedPlace? {
+        guard MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) else { return nil }
+        return self
+            .filter { $0.contains(lat: lat, lon: lon) }
+            .min(by: { $0.distanceMeters(lat: lat, lon: lon) < $1.distanceMeters(lat: lat, lon: lon) })
+    }
 }
 
 struct MgtVehicleLocation: Codable, Sendable, Equatable {
@@ -464,10 +595,31 @@ enum MgtAnalytics {
         return sessions.reversed()
     }
 
-    static func buildTrips(from samples: [MgtSample]) -> [MgtTripSession] {
+    static func buildTrips(from samples: [MgtSample], minDistanceKm: Double = 0.3) -> [MgtTripSession] {
+        let threshold = MgtPollSettings.clampMinTripDistance(minDistanceKm)
         let sorted = samples.sorted { $0.ts < $1.ts }
         var trips: [MgtTripSession] = []
         var active: [MgtSample] = []
+
+        func gpsDistanceKm(for points: [MgtSample]) -> Double {
+            var totalMeters: CLLocationDistance = 0
+            var prevLoc: CLLocation?
+            for pt in points {
+                guard let lat = pt.lat, let lon = pt.lon,
+                      MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) else {
+                    continue
+                }
+                let loc = CLLocation(latitude: lat, longitude: lon)
+                if let prev = prevLoc {
+                    let seg = loc.distance(from: prev)
+                    if seg > 0 && seg < 2_000 {
+                        totalMeters += seg
+                    }
+                }
+                prevLoc = loc
+            }
+            return totalMeters / 1_000.0
+        }
 
         func flush() {
             guard let first = active.first, let last = active.last else { return }
@@ -477,7 +629,12 @@ enum MgtAnalytics {
                 }
                 return active.compactMap(\.journeyDistanceKm).max() ?? 0
             }()
-            guard odoDiff >= 0.3 || (active.compactMap(\.speedKmh).max() ?? 0) > 2.0 else {
+            let distanceKm = odoDiff > 0 ? odoDiff : gpsDistanceKm(for: active)
+            let maxSpeed = active.compactMap(\.speedKmh).max() ?? 0
+            let passesThreshold = threshold > 0
+                ? distanceKm >= threshold
+                : (distanceKm > 0 || maxSpeed > 0.5)
+            guard passesThreshold else {
                 active.removeAll(keepingCapacity: true)
                 return
             }
@@ -488,7 +645,7 @@ enum MgtAnalytics {
                     vin: first.vin,
                     startTs: first.ts,
                     endTs: last.ts,
-                    distanceKm: odoDiff,
+                    distanceKm: distanceKm,
                     startSoc: first.soc,
                     endSoc: last.soc,
                     maxSpeedKmh: active.compactMap(\.speedKmh).max(),

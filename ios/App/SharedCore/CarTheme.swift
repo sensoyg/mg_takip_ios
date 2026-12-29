@@ -73,6 +73,66 @@ public extension View {
             )
         )
     }
+
+    /// Subtle, eye-friendly native iOS 26 Liquid Glass card.
+    /// Uses genuine `.glassEffect` on iOS 26+ (no frosted replacement),
+    /// falling back to clean OLED `CarTheme.surface` only on iOS 17–18.
+    func carLiquidGlassCard(
+        cornerRadius: CGFloat = 16,
+        interactive: Bool = true
+    ) -> some View {
+        modifier(
+            CarLiquidGlassCardModifier(
+                cornerRadius: cornerRadius,
+                interactive: interactive
+            )
+        )
+    }
+}
+
+public struct CarLiquidGlassCardModifier: ViewModifier {
+    public var cornerRadius: CGFloat
+    public var interactive: Bool
+
+    public init(cornerRadius: CGFloat = 16, interactive: Bool = true) {
+        self.cornerRadius = cornerRadius
+        self.interactive = interactive
+    }
+
+    public func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+                .glassEffect(
+                    interactive
+                        ? .regular.tint(Color.white.opacity(0.03)).interactive()
+                        : .regular.tint(Color.white.opacity(0.03)),
+                    in: .rect(cornerRadius: cornerRadius)
+                )
+        } else {
+            content
+                .modifier(CarSurfaceModifier(cornerRadius: cornerRadius))
+        }
+    }
+}
+
+public struct CarGlassGroup<Content: View>: View {
+    private let spacing: CGFloat
+    @ViewBuilder private let content: Content
+
+    public init(spacing: CGFloat = 10, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    public var body: some View {
+        if #available(iOS 26, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content
+            }
+        } else {
+            content
+        }
+    }
 }
 
 /// Thin monochrome or semantic divider matching the iOS hairline scale.

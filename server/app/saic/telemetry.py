@@ -24,11 +24,25 @@ def _is_no_value(d: float | None) -> bool:
     return d is None or d in (-128.0, -1.0, 255.0)
 
 
-def _flag(d: float | None) -> int | None:
-    if _is_no_value(d):
+def _strict_flag(d: float | None) -> int | None:
+    if d is None or not math.isfinite(d):
         return None
-    assert d is not None
-    return 1 if d > 0 else 0
+    if d == 1.0:
+        return 1
+    if d == 0.0:
+        return 0
+    return None
+
+
+def _climate_flag(d: float | None) -> int | None:
+    # SAIC remoteClimateStatus uses 0=off and active modes 1..5 (e.g. 1=fan, 2/3=AC, 5=defrost).
+    if d is None or not math.isfinite(d) or d in (-128.0, -1.0, 15.0, 255.0):
+        return None
+    if d == 0.0:
+        return 0
+    if d in (1.0, 2.0, 3.0, 4.0, 5.0):
+        return 1
+    return None
 
 
 def _temp_val(d: float | None) -> float | None:
@@ -135,8 +149,7 @@ def decode_sample(
     if charge_code is not None and charge_code != -128:
         charging_flag = 1 if charge_code in (1, 3, 10, 12) else 0
 
-    gun_raw = _num(rvs.get("chargingGunState"))
-    gun_connected = (1 if gun_raw > 0 else 0) if gun_raw is not None else None
+    gun_connected = _strict_flag(_num(rvs.get("chargingGunState")))
 
     voltage_v = current_a = power_kw = None
     raw_v = _num(chrg.get("bmsPackVol"))
@@ -176,24 +189,24 @@ def decode_sample(
             aux_v = v
 
     doors = [
-        (1, _num(basic.get("driverDoor"))),
-        (2, _num(basic.get("passengerDoor"))),
-        (4, _num(basic.get("rearLeftDoor"))),
-        (8, _num(basic.get("rearRightDoor"))),
+        (1, _strict_flag(_num(basic.get("driverDoor")))),
+        (2, _strict_flag(_num(basic.get("passengerDoor")))),
+        (4, _strict_flag(_num(basic.get("rearLeftDoor")))),
+        (8, _strict_flag(_num(basic.get("rearRightDoor")))),
     ]
-    known_doors = [(bit, val) for bit, val in doors if not _is_no_value(val)]
-    doors_open = sum(1 for _, val in known_doors if (val or 0) > 0) if known_doors else None
-    doors_mask = sum(bit for bit, val in known_doors if (val or 0) > 0) if known_doors else None
+    known_doors = [(bit, val) for bit, val in doors if val is not None]
+    doors_open = sum(val for _, val in known_doors) if known_doors else None
+    doors_mask = sum(bit for bit, val in known_doors if val == 1) if known_doors else None
 
     windows = [
-        (1, _num(basic.get("driverWindow"))),
-        (2, _num(basic.get("passengerWindow"))),
-        (4, _num(basic.get("rearLeftWindow"))),
-        (8, _num(basic.get("rearRightWindow"))),
+        (1, _strict_flag(_num(basic.get("driverWindow")))),
+        (2, _strict_flag(_num(basic.get("passengerWindow")))),
+        (4, _strict_flag(_num(basic.get("rearLeftWindow")))),
+        (8, _strict_flag(_num(basic.get("rearRightWindow")))),
     ]
-    known_wins = [(bit, val) for bit, val in windows if not _is_no_value(val)]
-    windows_open = sum(1 for _, val in known_wins if (val or 0) > 0) if known_wins else None
-    windows_mask = sum(bit for bit, val in known_wins if (val or 0) > 0) if known_wins else None
+    known_wins = [(bit, val) for bit, val in windows if val is not None]
+    windows_open = sum(val for _, val in known_wins) if known_wins else None
+    windows_mask = sum(bit for bit, val in known_wins if val == 1) if known_wins else None
 
     seat_l_raw = _num(basic.get("frontLeftSeatHeatLevel"))
     seat_r_raw = _num(basic.get("frontRightSeatHeatLevel"))
@@ -238,8 +251,8 @@ def decode_sample(
     jdist_raw = _num(basic.get("currentJourneyDistance"))
 
     lat, lon, speed_kmh, heading = decode_gps(status)
-    eng_raw = _num(basic.get("engineStatus"))
     pm_raw = _num(basic.get("powerMode"))
+    cached = source == "cached"
 
     return {
         "vin": vin.upper(),
@@ -256,25 +269,25 @@ def decode_sample(
         "tyreFrBar": _tyre_bar(_num(basic.get("frontRightTyrePressure"))),
         "tyreRlBar": _tyre_bar(_num(basic.get("rearLeftTyrePressure"))),
         "tyreRrBar": _tyre_bar(_num(basic.get("rearRightTyrePressure"))),
-        "locked": _flag(_num(basic.get("lockStatus"))),
-        "doorsOpen": doors_open,
-        "windowsOpen": windows_open,
-        "doorsOpenMask": doors_mask,
-        "windowsOpenMask": windows_mask,
-        "bonnetOpen": _flag(_num(basic.get("bonnetStatus"))),
-        "bootOpen": _flag(_num(basic.get("bootStatus"))),
-        "sunroofOpen": _flag(_num(basic.get("sunroofStatus"))),
-        "handbrake": _flag(_num(basic.get("handBrake"))),
-        "engineOn": (1 if eng_raw == 1 else 0) if eng_raw is not None and not _is_no_value(eng_raw) else None,
+        "locked": _strict_flag(_num(basic.get("lockStatus"))),
+        "doorsOpen": None if cached else doors_open,
+        "windowsOpen": None if cached else windows_open,
+        "doorsOpenMask": None if cached else doors_mask,
+        "windowsOpenMask": None if cached else windows_mask,
+        "bonnetOpen": None if cached else _strict_flag(_num(basic.get("bonnetStatus"))),
+        "bootOpen": None if cached else _strict_flag(_num(basic.get("bootStatus"))),
+        "sunroofOpen": None if cached else _strict_flag(_num(basic.get("sunroofStatus"))),
+        "handbrake": None if cached else _strict_flag(_num(basic.get("handBrake"))),
+        "engineOn": _strict_flag(_num(basic.get("engineStatus"))),
         "powerMode": int(round(pm_raw)) if pm_raw is not None and not _is_no_value(pm_raw) else None,
         "speedKmh": speed_kmh,
         "heading": heading,
         "journeyId": int(round(jid_raw)) if jid_raw is not None and jid_raw > 0 else None,
         "journeyDistanceKm": round(jdist_raw) / 10.0 if jdist_raw is not None and 0 <= jdist_raw < 100000 else None,
-        "climateOn": _flag(_num(basic.get("remoteClimateStatus"))),
+        "climateOn": _climate_flag(_num(basic.get("remoteClimateStatus"))),
         "seatHeatLeft": seat_l,
         "seatHeatRight": seat_r,
-        "steeringHeat": _flag(_num(basic.get("steeringHeatLevel"))),
+        "steeringHeat": _strict_flag(_num(basic.get("steeringHeatLevel"))),
         "charging": charging_flag,
         "chargeCode": None if charge_code == -128 else charge_code,
         "gunConnected": gun_connected,
