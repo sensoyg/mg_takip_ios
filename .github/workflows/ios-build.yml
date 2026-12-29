@@ -134,6 +134,18 @@ jobs:
             ios/App/MgtWidgetExtension/Info.plist \
             ios/App/MgtWidgetExtension/MgtWidgetExtension.entitlements
 
+      - name: Resolve app version and build number
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            APP_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            APP_VERSION="$(node -p "require('./package.json').version")"
+          fi
+          BUILD_NUMBER="${{ github.run_number }}"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
+          echo "Resolved APP_VERSION=${APP_VERSION}, BUILD_NUMBER=${BUILD_NUMBER}"
+
       - name: Build unsigned Release iOS app
         run: |
           xcodebuild \
@@ -143,6 +155,8 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath ios/build \
+            MARKETING_VERSION="${APP_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -166,14 +180,18 @@ jobs:
           echo "$CONTENTS" | grep -F "Payload/App.app/capacitor.config.json" >/dev/null
           echo "$CONTENTS" | grep -F "Payload/App.app/PlugIns/MgtWidgetExtension.appex/MgtWidgetExtension" >/dev/null
           python3 - <<'PY'
-          import plistlib, zipfile
+          import os, plistlib, zipfile
+
+          expected_version = os.environ["APP_VERSION"]
+          expected_build = os.environ["BUILD_NUMBER"]
 
           with zipfile.ZipFile("MG-Takip-iOS.ipa") as zf:
               app_plist = plistlib.loads(zf.read("Payload/App.app/Info.plist"))
               ext_plist = plistlib.loads(zf.read("Payload/App.app/PlugIns/MgtWidgetExtension.appex/Info.plist"))
 
           assert app_plist.get("CFBundleDisplayName") == "MG Takip", f"Bad app display name: {app_plist.get('CFBundleDisplayName')}"
-          assert app_plist.get("CFBundleShortVersionString") == "1.0.1", f"Bad app version: {app_plist.get('CFBundleShortVersionString')}"
+          assert app_plist.get("CFBundleShortVersionString") == expected_version, f"Bad app version: {app_plist.get('CFBundleShortVersionString')} != {expected_version}"
+          assert app_plist.get("CFBundleVersion") == expected_build, f"Bad app build: {app_plist.get('CFBundleVersion')} != {expected_build}"
           assert app_plist.get("NSSupportsLiveActivities") is True, "Missing NSSupportsLiveActivities on App"
           assert app_plist.get("MgtAppGroup") == "group.com.mgtakip.app", "Missing MgtAppGroup on App"
           assert "com.mgtakip.app.refresh" in app_plist.get("BGTaskSchedulerPermittedIdentifiers", []), "Missing BGTask identifier"
@@ -182,10 +200,12 @@ jobs:
 
           assert ext_plist.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.widgetkit-extension", f"Missing/bad NSExtension: {ext_plist.get('NSExtension')}"
           assert ext_plist.get("CFBundleDisplayName") == "MG Takip Widget", f"Bad widget display name: {ext_plist.get('CFBundleDisplayName')}"
+          assert ext_plist.get("CFBundleShortVersionString") == expected_version, f"Bad widget version: {ext_plist.get('CFBundleShortVersionString')} != {expected_version}"
+          assert ext_plist.get("CFBundleVersion") == expected_build, f"Bad widget build: {ext_plist.get('CFBundleVersion')} != {expected_build}"
           assert ext_plist.get("NSSupportsLiveActivities") is True, "Missing NSSupportsLiveActivities on Widget"
           assert ext_plist.get("MgtAppGroup") == "group.com.mgtakip.app", "Missing MgtAppGroup on Widget"
 
-          print("IPA Info.plist & entitlements checks passed!")
+          print(f"IPA Info.plist & entitlements checks passed! ({expected_version} build {expected_build})")
           PY
           echo "All required IPA entries verified."
 
@@ -196,27 +216,60 @@ jobs:
           path: MG-Takip-iOS.ipa
           if-no-files-found: error
 
-      - name: Publish GitHub Release & update AltStore source
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release & update source.json
+        if: >-
+          (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
+          && github.event_name != 'pull_request'
+          && (github.event.inputs.server_url || '') == ''
+          && github.event.inputs.skip_obfuscate != true
+          && github.event.inputs.skip_obfuscate != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/MG-Takip-iOS.ipa"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" MG-Takip-iOS.ipa --clobber
+          set -euo pipefail
+          SHORT_SHA="$(git rev-parse --short "${GITHUB_SHA}")"
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s "${GITHUB_SHA}")"
+          ASSET_NAME="MG-Takip-iOS-${APP_VERSION}-b${BUILD_NUMBER}.ipa"
+          cp MG-Takip-iOS.ipa "$ASSET_NAME"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            NOTES="MG Takip iOS ${RELEASE_TAG} (build ${BUILD_NUMBER})"
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "$ASSET_NAME" MG-Takip-iOS.ipa --clobber
+            else
+              gh release create "$RELEASE_TAG" "$ASSET_NAME" MG-Takip-iOS.ipa --title "MG Takip iOS ${RELEASE_TAG}" --generate-notes
+            fi
           else
-            gh release create "$TAG" MG-Takip-iOS.ipa --title "MG Takip iOS ${TAG}" --generate-notes
+            RELEASE_TAG="latest"
+            NOTES="v${APP_VERSION} (build ${BUILD_NUMBER} · ${SHORT_SHA}): ${COMMIT_SUBJECT}"
+            RELEASE_BODY="Her main güncellemesinde otomatik derlenen güncel IPA paketi. Son derleme: v${APP_VERSION} (build ${BUILD_NUMBER} · ${SHORT_SHA})."
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "$ASSET_NAME" MG-Takip-iOS.ipa --clobber
+              gh release edit "$RELEASE_TAG" --notes "$RELEASE_BODY"
+            else
+              gh release create "$RELEASE_TAG" "$ASSET_NAME" MG-Takip-iOS.ipa --title "MG Takip iOS (Güncel)" --notes "$RELEASE_BODY" --target "${GITHUB_SHA}"
+            fi
+            OLD_ASSETS="$(gh release view "$RELEASE_TAG" --json assets --jq '[.assets[].name | select(test("^MG-Takip-iOS-.*-b[0-9]+\\.ipa$"))] | sort_by(capture("-b(?<n>[0-9]+)\\.ipa$").n | tonumber) | reverse | .[3:][]')"
+            for old_asset in $OLD_ASSETS; do
+              gh release delete-asset "$RELEASE_TAG" "$old_asset" --yes || true
+            done
           fi
+
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET_NAME}"
+
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git fetch origin main
           git checkout -B main origin/main
           node tools/update-altstore-source.mjs \
-            --version "$VERSION" \
-            --ipa MG-Takip-iOS.ipa \
+            --version "$APP_VERSION" \
+            --build "$BUILD_NUMBER" \
+            --ipa "$ASSET_NAME" \
             --url "$DOWNLOAD_URL" \
-            --notes "MG Takip iOS ${TAG} sürümü (WidgetKit, Live Activity, Control Center, Siri)."
+            --notes "$NOTES"
           git add docs/source.json
-          git diff --cached --quiet || (git commit -m "chore: update AltStore source.json for ${TAG}" && git push origin main)
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update source.json for v${APP_VERSION} (build ${BUILD_NUMBER}) [skip ci]"
+            git push origin main
+          fi

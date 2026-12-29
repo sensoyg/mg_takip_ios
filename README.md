@@ -41,29 +41,32 @@ Proje **MIT lisanslıdır**.
 - **Güvenlik ve gizlilik:** Reklam, analitik veya izleme SDK'sı yoktur. Google Play Billing ve
   Play Integrity tamamen kaldırılmıştır. Release JS paketi otomatik obfuscate edilir.
 
-## Kurulum (SideStore / AltStore)
+## Kurulum (SideInstaller / SideStore / AltStore)
 
 Gereksinimler: **iOS 17.0 veya üzeri** (Denetim Merkezi kontrolleri için **iOS 18.0+**).
 
-### Seçenek 1: SideStore / AltStore Kaynağı (Önerilen)
+### Seçenek 1: SideInstaller Kaynağı (Bilgisayarsız Güncelleme — Önerilen)
 
-SideStore veya AltStore içinde **Sources** bölümüne aşağıdaki adresi ekleyin:
+**SideInstaller v2.7.3+** (veya uyumlu olduğunda SideStore/AltStore) içinde **Tools → Sources**
+bölümüne aşağıdaki adresi ekleyin:
 
 ```
 https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/source.json
 ```
 
-`v*` etiketiyle oluşturulan her GitHub Release sonrasında bu dosya otomatik olarak güncellenir.
+`main` dalına yapılan her güncelleme ve her `v*` etiketi sonrasında GitHub Actions yeni IPA
+paketini yayınlar ve `docs/source.json` dosyasını otomatik olarak `buildVersion` ve `sha256`
+bilgileriyle günceller. Böylece telefonunuzdan tek dokunuşla güncelleme alabilirsiniz.
 
 ### Seçenek 2: GitHub Actions IPA İndirme
 
 1. Bu deponun **Actions** sekmesindeki son başarılı **Build MG Takip iOS IPA** çalışmasını açın.
 2. **Artifacts** altından `MG-Takip-iOS` arşivini indirip `MG-Takip-iOS.ipa` dosyasını çıkarın.
-3. SideStore veya AltStore ile telefonunuza yükleyin (`com.mgtakip.app` + `com.mgtakip.app.widget`).
+3. SideInstaller, `iloader`, SideStore veya AltStore ile telefonunuza yükleyin (`com.mgtakip.app` + `com.mgtakip.app.widget`).
 
-> **App Group notu:** SideStore/AltStore ücretsiz imzalama sırasında App Group kimliğinin sonuna
-> Team ID ekleyebilir. `MgtSharedStore` aktif App Group'u çalışma anında `embedded.mobileprovision`
-> içinden otomatik okuyarak uygulama ile widget arasındaki paylaşımı korur.
+> **App Group notu:** Ücretsiz imzalama sırasında App Group kimliğinin sonuna Team ID eklenebilir.
+> `MgtSharedStore` aktif App Group'u çalışma anında `embedded.mobileprovision` içinden otomatik
+> okuyarak uygulama ile widget arasındaki paylaşımı korur.
 
 ## Özel Sunucu ile Derleme
 

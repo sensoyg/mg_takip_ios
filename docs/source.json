@@ -1,7 +1,7 @@
 {
   "name": "MG Takip",
   "subtitle": "Bağımsız MG iSmart araç takip uygulaması (iOS)",
-  "description": "MG iSmart hesabınızdaki aracınızın batarya, şarj, menzil ve durum verilerini gösteren bağımsız iOS uygulaması. SideStore ve AltStore ile kurulabilir.",
+  "description": "MG iSmart hesabınızdaki aracınızın batarya, şarj, menzil ve durum verilerini gösteren bağımsız iOS uygulaması. SideInstaller, SideStore ve AltStore ile kurulabilir.",
   "identifier": "com.mgtakip.source",
   "sourceURL": "https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/source.json",
   "website": "https://github.com/sensoyg/mg_takip_ios",
