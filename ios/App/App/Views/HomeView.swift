@@ -598,10 +598,10 @@ struct VehicleInfoSheet: View {
 
     private var nextDataLabel: String {
         if store.isServerMode {
-            if store.serverOverview?.poller.paused == true || store.settings.dataPaused {
+            if store.serverOverview?.poller?.paused == true || store.settings.dataPaused {
                 return "Duraklatıldı"
             }
-            return CarFormatters.timeString(ms: store.serverOverview?.poller.nextPollAt ?? store.nextPollAt)
+            return CarFormatters.timeString(ms: store.serverOverview?.poller?.nextPollAt ?? store.nextPollAt)
         }
         return CarFormatters.timeString(ms: store.nextPollAt)
     }

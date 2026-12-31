@@ -100,75 +100,7 @@ struct SettingsView: View {
             .listRowBackground(CarTheme.surface)
 
             // Minimum Yolculuk Mesafesi (both self-hosted and local mode)
-            Section {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("Minimum Yolculuk Mesafesi")
-                            .foregroundStyle(CarTheme.textPrimary)
-                        Spacer()
-                        Text("\(CarFormatters.decimal(store.settings.minTripDistanceKm, digits: 1)) km")
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(CarTheme.charging)
-                    }
-
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(minTripPresets, id: \.self) { preset in
-                                let active = abs(store.settings.minTripDistanceKm - preset) < 0.01
-                                Button {
-                                    CarHaptics.selection()
-                                    minTripKmDraft = CarFormatters.decimal(preset, digits: 1)
-                                    Task { await store.updateMinTripDistance(preset) }
-                                } label: {
-                                    Text(preset == 0 ? "Tümü" : "\(CarFormatters.decimal(preset, digits: 1)) km")
-                                        .font(.caption.weight(.medium))
-                                        .monospacedDigit()
-                                        .foregroundStyle(active ? .black : CarTheme.textPrimary)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            active ? CarTheme.textPrimary : CarTheme.surfacePressed,
-                                            in: Capsule()
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .scrollIndicators(.hidden)
-
-                    HStack(spacing: 10) {
-                        TextField("0,3", text: $minTripKmDraft)
-                            .keyboardType(.decimalPad)
-                            .monospacedDigit()
-                            .foregroundStyle(CarTheme.textPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        Text("km")
-                            .font(.footnote)
-                            .foregroundStyle(CarTheme.textSecondary)
-                        Button("Uygula") {
-                            if let parsed = HistoryFormatters.parseDecimal(minTripKmDraft) {
-                                let clamped = MgtPollSettings.clampMinTripDistance(parsed)
-                                minTripKmDraft = CarFormatters.decimal(clamped, digits: 1)
-                                Task { await store.updateMinTripDistance(clamped) }
-                            } else {
-                                store.showToast("Geçerli bir mesafe (0–50 km) girin.", isError: true)
-                            }
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(CarTheme.textPrimary)
-                    }
-                }
-                .padding(.vertical, 4)
-            } header: {
-                Text("Yolculuk Kaydı")
-            } footer: {
-                Text("Bu mesafenin altındaki kısa hareketler yolculuk listesinde ve rapor toplamlarında gizlenir (0–50 km).")
-            }
-            .listRowBackground(CarTheme.surface)
+            tripDistanceSection
 
             // Öz-Sunucu Yönetimi (Self-Hosted Only)
             if store.isServerMode {
@@ -185,22 +117,7 @@ struct SettingsView: View {
                     }
 
                     if let ov = store.serverOverview {
-                        infoRow("iSmart durumu", ismartStatusLabel(ov.ismart.status))
-                        infoRow("Sunucu poller", serverPollerLabel(ov.poller, mg4Live: ov.mg4controlLive))
-                        infoRow(
-                            "Sonraki sunucu çekimi",
-                            (ov.poller.paused || store.settings.dataPaused)
-                                ? "Duraklatıldı"
-                                : CarFormatters.timeString(ms: ov.poller.nextPollAt ?? store.nextPollAt)
-                        )
-                        infoRow(
-                            "MG4Control son veri",
-                            ov.mg4controlLastSeenAt.map {
-                                CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: $0 / 1000.0))
-                            } ?? "Henüz yok"
-                        )
-                        infoRow("Sunucu DB", formatBytes(Int64(ov.storage.dbSizeBytes)))
-                        infoRow("1 Hz kayıt", "\(ov.totals.raw1hzPoints)")
+                        serverStatusRows(ov)
                     }
 
                     Button {
@@ -683,6 +600,99 @@ struct SettingsView: View {
         }
     }
 
+    private var tripDistanceSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Minimum Yolculuk Mesafesi")
+                        .foregroundStyle(CarTheme.textPrimary)
+                    Spacer()
+                    Text("\(CarFormatters.decimal(store.settings.minTripDistanceKm, digits: 1)) km")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.charging)
+                }
+
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(minTripPresets, id: \.self) { preset in
+                            let active = abs(store.settings.minTripDistanceKm - preset) < 0.01
+                            Button {
+                                CarHaptics.selection()
+                                minTripKmDraft = CarFormatters.decimal(preset, digits: 1)
+                                Task { await store.updateMinTripDistance(preset) }
+                            } label: {
+                                Text(preset == 0 ? "Tümü" : "\(CarFormatters.decimal(preset, digits: 1)) km")
+                                    .font(.caption.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(active ? .black : CarTheme.textPrimary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        active ? CarTheme.textPrimary : CarTheme.surfacePressed,
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+
+                HStack(spacing: 10) {
+                    TextField("0,3", text: $minTripKmDraft)
+                        .keyboardType(.decimalPad)
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Text("km")
+                        .font(.footnote)
+                        .foregroundStyle(CarTheme.textSecondary)
+                    Button("Uygula") {
+                        if let parsed = HistoryFormatters.parseDecimal(minTripKmDraft) {
+                            let clamped = MgtPollSettings.clampMinTripDistance(parsed)
+                            minTripKmDraft = CarFormatters.decimal(clamped, digits: 1)
+                            Task { await store.updateMinTripDistance(clamped) }
+                        } else {
+                            store.showToast("Geçerli bir mesafe (0–50 km) girin.", isError: true)
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CarTheme.textPrimary)
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text("Yolculuk Kaydı")
+        } footer: {
+            Text("Bu mesafenin altındaki kısa hareketler yolculuk listesinde ve rapor toplamlarında gizlenir (0–50 km).")
+        }
+        .listRowBackground(CarTheme.surface)
+    }
+
+    @ViewBuilder
+    private func serverStatusRows(_ ov: MgtServerOverview) -> some View {
+        let paused = (ov.poller?.paused == true) || store.settings.dataPaused
+        infoRow("iSmart durumu", ismartStatusLabel(ov.ismart?.status ?? "unconfigured"))
+        infoRow("Sunucu poller", serverPollerLabel(ov.poller, mg4Live: ov.mg4controlLive))
+        infoRow(
+            "Sonraki sunucu çekimi",
+            paused
+                ? "Duraklatıldı"
+                : CarFormatters.timeString(ms: ov.poller?.nextPollAt ?? store.nextPollAt)
+        )
+        infoRow(
+            "MG4Control son veri",
+            ov.mg4controlLastSeenAt.map {
+                CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: $0 / 1000.0))
+            } ?? "Henüz yok"
+        )
+        infoRow("Sunucu DB", formatBytes(ov.storage.dbSizeBytes))
+        infoRow("1 Hz kayıt", "\(ov.totals.raw1hzPoints)")
+    }
+
     private var modeLabel: String {
         if store.isDemo { return "Demo" }
         return store.isServerMode ? "Öz-Sunucu" : "Telefon-yerel (iSmart)"
@@ -697,10 +707,10 @@ struct SettingsView: View {
         }
     }
 
-    private func serverPollerLabel(_ poller: MgtServerPollerStatus, mg4Live: Bool) -> String {
-        if poller.paused || store.settings.dataPaused { return "Duraklatıldı" }
+    private func serverPollerLabel(_ poller: MgtServerPollerStatus?, mg4Live: Bool) -> String {
+        if poller?.paused == true || store.settings.dataPaused { return "Duraklatıldı" }
         if mg4Live { return "MG4Control canlı" }
-        if poller.running { return "Aktif" }
+        if poller?.running == true { return "Aktif" }
         return "Beklemede"
     }
 

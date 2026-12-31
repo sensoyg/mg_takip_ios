@@ -1871,7 +1871,7 @@ final class MgtAppStore {
         case .success(let val):
             serverOverview = val
             serverWeightedEnergyPriceTry = val.totals.weightedEnergyPriceTry
-            nextPollAt = val.poller.paused ? nil : val.poller.nextPollAt
+            nextPollAt = (val.poller?.paused == true) ? nil : val.poller?.nextPollAt
             if !val.vehicles.isEmpty {
                 let mappedVehicles = val.vehicles.map { sv in
                     MgtVehicle(
