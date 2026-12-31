@@ -219,6 +219,7 @@ struct MgtMapSheetView: View {
     let updatedLabel: String
     let speedLabel: String
     let canHorn: Bool
+    let heading: Double?
     let onHorn: (() -> Void)?
     let onClose: () -> Void
 
@@ -238,6 +239,7 @@ struct MgtMapSheetView: View {
         updatedLabel: String,
         speedLabel: String,
         canHorn: Bool,
+        heading: Double? = nil,
         onHorn: (() -> Void)?,
         onClose: @escaping () -> Void
     ) {
@@ -248,6 +250,7 @@ struct MgtMapSheetView: View {
         self.updatedLabel = updatedLabel
         self.speedLabel = speedLabel
         self.canHorn = canHorn
+        self.heading = heading
         self.onHorn = onHorn
         self.onClose = onClose
         _tracker = State(initialValue: MgtSheetLocationTracker(carCoordinate: coordinate))
@@ -272,9 +275,16 @@ struct MgtMapSheetView: View {
                             Circle()
                                 .fill(CarTheme.textPrimary)
                                 .frame(width: 34, height: 34)
-                            Image(systemName: "car.fill")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(.black)
+                            if let heading {
+                                Image(systemName: "location.north.fill")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .rotationEffect(.degrees(heading))
+                            } else {
+                                Image(systemName: "car.fill")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.black)
+                            }
                         }
                         Text(title)
                             .font(.caption2.weight(.semibold))

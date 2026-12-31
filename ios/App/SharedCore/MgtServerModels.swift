@@ -167,6 +167,7 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
     public var batteryCapacityKwh: Double?
     public var lat: Double?
     public var lon: Double?
+    public var heading: Double?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -209,6 +210,7 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
         batteryCapacityKwh = decodeLossyDouble(c, forKey: .batteryCapacityKwh)
         lat = decodeLossyDouble(c, forKey: .lat)
         lon = decodeLossyDouble(c, forKey: .lon)
+        heading = decodeLossyDouble(c, forKey: .heading)
     }
 }
 

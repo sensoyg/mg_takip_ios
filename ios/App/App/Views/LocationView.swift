@@ -44,9 +44,16 @@ struct LocationView: View {
                                     Circle()
                                         .fill(CarTheme.textPrimary)
                                         .frame(width: 28, height: 28)
-                                    Image(systemName: "car.fill")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(.black)
+                                    if let heading = store.currentHeading {
+                                        Image(systemName: "location.north.fill")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(.black)
+                                            .rotationEffect(.degrees(heading))
+                                    } else {
+                                        Image(systemName: "car.fill")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(.black)
+                                    }
                                 }
                             }
                         }
@@ -254,6 +261,7 @@ struct LocationView: View {
                     updatedLabel: CarFormatters.timeString(ms: location.ts),
                     speedLabel: speedLabel,
                     canHorn: store.settings.allowWrite && store.settings.allowSensitive,
+                    heading: store.currentHeading,
                     onHorn: {
                         Task { await store.sendCommand("find_car", slot: "find_car") }
                     },

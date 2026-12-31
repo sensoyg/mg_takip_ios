@@ -6,23 +6,19 @@ struct ClimateView: View {
     @State private var localTemp: Int = 22
     @State private var seatLeft: Int = 0
     @State private var seatRight: Int = 0
-    @State private var seatRearLeft: Int = 0
-    @State private var seatRearRight: Int = 0
     @State private var steeringHeat: Int = 0
 
     @State private var tempDebounceTask: Task<Void, Never>?
     @State private var seatDebounceTask: Task<Void, Never>?
-    @State private var rearSeatDebounceTask: Task<Void, Never>?
     @State private var pendingTempValue: Int?
     @State private var pendingFrontSeats: (Int, Int)?
-    @State private var pendingRearSeats: (Int, Int)?
 
     private var sample: MgtSample? { store.currentSample }
     private var climateOn: Bool { sample?.climateOn == 1 }
     private var showSeats: Bool { store.currentVehicle?.isComfortTrim != true }
     private var climateRange: ClosedRange<Int> { store.currentVehicle?.climateRange ?? 17...33 }
     private var hasPendingDebounce: Bool {
-        pendingTempValue != nil || pendingFrontSeats != nil || pendingRearSeats != nil
+        pendingTempValue != nil || pendingFrontSeats != nil
     }
 
     private var activeTint: Color {
@@ -46,33 +42,19 @@ struct ClimateView: View {
                             steeringHeatButton
                                 .position(x: w * 0.347, y: h * 0.397)
 
-                            seatOverlayButton(side: "Sol ön", level: seatLeft) {
+                            seatOverlayButton(side: "Sol", level: seatLeft) {
                                 let next = seatLeft == 0 ? 3 : seatLeft - 1
                                 seatLeft = next
                                 scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
                             }
                             .position(x: w * 0.348, y: h * 0.515)
 
-                            seatOverlayButton(side: "Sağ ön", level: seatRight) {
+                            seatOverlayButton(side: "Sağ", level: seatRight) {
                                 let next = seatRight == 0 ? 3 : seatRight - 1
                                 seatRight = next
                                 scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
                             }
                             .position(x: w * 0.663, y: h * 0.515)
-
-                            rearSeatOverlayButton(side: "Sol arka", level: seatRearLeft) {
-                                let next = seatRearLeft == 0 ? 3 : 0
-                                seatRearLeft = next
-                                scheduleRearSeatsCommand(left: seatRearLeft, right: seatRearRight)
-                            }
-                            .position(x: w * 0.355, y: h * 0.690)
-
-                            rearSeatOverlayButton(side: "Sağ arka", level: seatRearRight) {
-                                let next = seatRearRight == 0 ? 3 : 0
-                                seatRearRight = next
-                                scheduleRearSeatsCommand(left: seatRearLeft, right: seatRearRight)
-                            }
-                            .position(x: w * 0.655, y: h * 0.690)
                         }
                     }
                 }
@@ -87,7 +69,7 @@ struct ClimateView: View {
                     tempBadge("İç", value: sample?.intTempC)
                     Text("·").foregroundStyle(CarTheme.textTertiary)
                     tempBadge("Dış", value: sample?.extTempC)
-                    if showSeats && (steeringHeat > 0 || seatLeft > 0 || seatRight > 0 || seatRearLeft > 0 || seatRearRight > 0) {
+                    if showSeats && (steeringHeat > 0 || seatLeft > 0 || seatRight > 0) {
                         Text("·").foregroundStyle(CarTheme.textTertiary)
                         Text(activeHeatSummary)
                             .font(.caption.weight(.medium))
@@ -276,24 +258,6 @@ struct ClimateView: View {
         }
     }
 
-    private func scheduleRearSeatsCommand(left: Int, right: Int) {
-        rearSeatDebounceTask?.cancel()
-        pendingRearSeats = (left, right)
-        rearSeatDebounceTask = Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled else { return }
-            let target = pendingRearSeats ?? (left, right)
-            pendingRearSeats = nil
-            rearSeatDebounceTask = nil
-            await store.sendCommand(
-                "heated_seats_rear",
-                seatRearLeft: target.0,
-                seatRearRight: target.1,
-                slot: "heated_seats_rear"
-            )
-        }
-    }
-
     private func flushPendingDebouncedCommands() {
         let appStore = store
         if let targetTemp = pendingTempValue {
@@ -317,28 +281,13 @@ struct ClimateView: View {
                 )
             }
         }
-        if let rear = pendingRearSeats {
-            rearSeatDebounceTask?.cancel()
-            rearSeatDebounceTask = nil
-            pendingRearSeats = nil
-            Task {
-                await appStore.sendCommand(
-                    "heated_seats_rear",
-                    seatRearLeft: rear.0,
-                    seatRearRight: rear.1,
-                    slot: "heated_seats_rear"
-                )
-            }
-        }
     }
 
     private var activeHeatSummary: String {
         var parts: [String] = []
         if steeringHeat > 0 { parts.append("Direksiyon") }
-        if seatLeft > 0 { parts.append("Ön Sol \(seatLeft)") }
-        if seatRight > 0 { parts.append("Ön Sağ \(seatRight)") }
-        if seatRearLeft > 0 { parts.append("Arka Sol") }
-        if seatRearRight > 0 { parts.append("Arka Sağ") }
+        if seatLeft > 0 { parts.append("Sol \(seatLeft)") }
+        if seatRight > 0 { parts.append("Sağ \(seatRight)") }
         return parts.joined(separator: " · ")
     }
 
@@ -438,41 +387,5 @@ struct ClimateView: View {
         .buttonStyle(.plain)
         .disabled(!store.settings.allowWrite)
         .accessibilityLabel("\(side) koltuk ısıtma seviye \(level)")
-    }
-
-    private func rearSeatOverlayButton(side: String, level: Int, action: @escaping () -> Void) -> some View {
-        let isOn = level > 0
-        return Button {
-            CarHaptics.selection()
-            action()
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: "heat.waves")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(isOn ? CarTheme.heating : Color.white.opacity(0.64))
-
-                Capsule()
-                    .fill(isOn ? CarTheme.heating : Color.white.opacity(0.26))
-                    .frame(width: 14, height: 3.2)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .background(
-                isOn ? CarTheme.heating.opacity(0.18) : Color.black.opacity(0.26),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        isOn ? CarTheme.heating.opacity(0.75) : Color.white.opacity(0.20),
-                        lineWidth: isOn ? 1.2 : 0.75
-                    )
-            )
-            .frame(minWidth: 46, minHeight: 46)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!store.settings.allowWrite)
-        .accessibilityLabel(isOn ? "\(side) koltuk ısıtma açık, kapat" : "\(side) koltuk ısıtma kapalı, aç")
     }
 }

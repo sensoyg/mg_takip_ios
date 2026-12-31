@@ -4,9 +4,15 @@ struct HomeView: View {
     @Environment(MgtAppStore.self) private var store
     @State private var showUnlockConfirm = false
     @State private var showTrunkConfirm = false
+    @State private var homeAddress: String?
 
     private var vehicle: MgtVehicle? { store.currentVehicle }
     private var sample: MgtSample? { store.currentSample }
+    private var vehicleHeading: Double { store.currentHeading ?? 0 }
+    private var locationGeocodeKey: String {
+        guard let vin = vehicle?.vin, let loc = store.currentLocation else { return "" }
+        return String(format: "%@|%.4f|%.4f", vin, loc.lat, loc.lon)
+    }
 
     var body: some View {
         ScrollView {
@@ -55,6 +61,16 @@ struct HomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .refreshable {
             await store.refreshNow(force: true)
+        }
+        .task(id: locationGeocodeKey) {
+            guard let loc = store.currentLocation else {
+                homeAddress = nil
+                return
+            }
+            if let resolved = await MgtMapApps.reverseGeocode(lat: loc.lat, lon: loc.lon) {
+                let firstStreet = resolved.full.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                homeAddress = (firstStreet?.isEmpty == false) ? firstStreet : resolved.short
+            }
         }
         .confirmationDialog("Kapı kilitleri açılacak. Emin misin?", isPresented: $showUnlockConfirm, titleVisibility: .visible) {
             Button("Kilidi Aç", role: .destructive) {
@@ -366,7 +382,8 @@ struct HomeView: View {
             }
 
             HomeQuickButton(
-                systemImage: "location.fill",
+                systemImage: "location.north.fill",
+                iconRotation: vehicleHeading,
                 title: "Konum",
                 isBusy: false,
                 activeTint: nil,
@@ -387,7 +404,7 @@ struct HomeView: View {
                 glassCardRow(icon: "car.side", title: "Kontrol", subtitle: controlSubtitle, route: .control)
                 glassCardRow(icon: "thermometer.medium", title: "Klima", subtitle: climateSubtitle, route: .climate)
                 glassCardRow(icon: "bolt", title: "Şarj", subtitle: chargeSubtitle, route: .charge)
-                glassCardRow(icon: "location", title: "Konum", subtitle: locationSubtitle, route: .location)
+                glassCardRow(icon: "location.north.fill", iconRotation: vehicleHeading, title: "Konum", subtitle: locationSubtitle, route: .location)
                 glassCardRow(icon: "map", title: "Sürüşlerim & Geçmiş", subtitle: tripsSubtitle, route: .tripsHistory)
                 glassCardRow(icon: "battery.100percent.bolt", title: "Batarya & Raporlar", subtitle: reportsSubtitle, route: .batteryReports)
                 glassCardRow(icon: "calendar.badge.clock", title: "Planlama", subtitle: store.quickAction?.name ?? "Otomasyonlar ve hızlı başlat", route: .schedule)
@@ -398,6 +415,7 @@ struct HomeView: View {
 
     private func glassCardRow(
         icon: String,
+        iconRotation: Double = 0,
         title: String,
         subtitle: String,
         route: MgtRoute
@@ -410,6 +428,8 @@ struct HomeView: View {
                 Image(systemName: icon)
                     .font(.system(size: 18, weight: .regular))
                     .foregroundStyle(CarTheme.textSecondary)
+                    .rotationEffect(.degrees(iconRotation))
+                    .animation(CarTheme.spring, value: iconRotation)
                     .frame(width: 26, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -462,7 +482,12 @@ struct HomeView: View {
 
     private var locationSubtitle: String {
         guard let loc = store.currentLocation else { return "Haritada bul" }
-        let status = (loc.speedKmh ?? 0) > 1.0 ? "\(Int((loc.speedKmh ?? 0).rounded())) km/s" : "Park halinde"
+        let movingSpeed = (loc.speedKmh ?? 0) > 1.0 ? "\(Int((loc.speedKmh ?? 0).rounded())) km/s" : nil
+        let placeName = store.matchingSavedPlace(lat: loc.lat, lon: loc.lon)?.name
+        if let base = placeName ?? homeAddress, !base.isEmpty {
+            return movingSpeed.map { "\(base) · \($0)" } ?? base
+        }
+        let status = movingSpeed ?? "Park halinde"
         return "\(status) · \(CarFormatters.timeString(ms: loc.ts))"
     }
 
@@ -515,6 +540,7 @@ struct MinimalBatteryGlyph: View {
 
 private struct HomeQuickButton: View {
     let systemImage: String
+    var iconRotation: Double = 0
     let title: String
     let isBusy: Bool
     let activeTint: Color?
@@ -545,6 +571,8 @@ private struct HomeQuickButton: View {
                         Image(systemName: systemImage)
                             .font(.system(size: 19, weight: .medium))
                             .foregroundStyle(isActive && activeTint != nil ? activeTint! : CarTheme.textPrimary)
+                            .rotationEffect(.degrees(iconRotation))
+                            .animation(CarTheme.spring, value: iconRotation)
                     }
                 }
                 Text(title)

@@ -152,12 +152,46 @@ final class MgtAppStore {
                 lat: lat,
                 lon: lon,
                 ts: sample.ts,
-                heading: nil,
+                heading: sample.heading,
                 speedKmh: sample.speedKmh,
                 source: sample.source
             )
         }
         return nil
+    }
+
+    var currentHeading: Double? {
+        func normalize(_ raw: Double?) -> Double? {
+            guard let raw, raw.isFinite, raw >= 0, raw <= 360 else { return nil }
+            return ((raw.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
+        }
+
+        let targetVin = currentVehicle?.vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        var candidates: [(ts: Double, heading: Double)] = []
+
+        if let loc = currentLocation, let h = normalize(loc.heading) {
+            candidates.append((loc.ts, h))
+        }
+        if let latest1 = serverOverview?.latest1hz {
+            let v1 = (latest1.vin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if (targetVin.isEmpty || v1.isEmpty || v1 == targetVin), let h = normalize(latest1.heading) {
+                candidates.append((latest1.ts ?? 0, h))
+            }
+        }
+        if let latestS = serverOverview?.latestSample {
+            let vs = (latestS.vin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if (targetVin.isEmpty || vs.isEmpty || vs == targetVin), let h = normalize(latestS.heading) {
+                candidates.append((latestS.ts ?? 0, h))
+            }
+        }
+        if let sample = currentSample, let h = normalize(sample.heading) {
+            candidates.append((sample.ts, h))
+        }
+
+        if let newest = candidates.max(by: { $0.ts < $1.ts }) {
+            return newest.heading
+        }
+        return MgtAnalytics.fallbackBearing(from: currentSamples)
     }
 
     var currentCustomImage: UIImage? {
@@ -349,7 +383,14 @@ final class MgtAppStore {
     private func saveSample(_ sample: MgtSample, persistLocation: Bool) {
         if persistLocation, let lat = sample.lat, let lon = sample.lon,
            MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
-            let loc = MgtVehicleLocation(lat: lat, lon: lon, ts: sample.ts, heading: nil, speedKmh: sample.speedKmh, source: sample.source)
+            let loc = MgtVehicleLocation(
+                lat: lat,
+                lon: lon,
+                ts: sample.ts,
+                heading: sample.heading ?? locationsByVin[sample.vin]?.heading,
+                speedKmh: sample.speedKmh,
+                source: sample.source
+            )
             saveLocation(vin: sample.vin, loc: loc)
         }
 
@@ -588,7 +629,7 @@ final class MgtAppStore {
                 }
                 db.upsertSamples(rows)
                 if let last = generated.last, let lat = last.lat, let lon = last.lon {
-                    saveLocation(vin: dv.vin, loc: MgtVehicleLocation(lat: lat, lon: lon, ts: last.ts, heading: nil, speedKmh: last.speedKmh, source: "demo"))
+                    saveLocation(vin: dv.vin, loc: MgtVehicleLocation(lat: lat, lon: lon, ts: last.ts, heading: last.heading, speedKmh: last.speedKmh, source: "demo"))
                 }
             }
         }
@@ -850,7 +891,7 @@ final class MgtAppStore {
             let nowMs = Date().timeIntervalSince1970 * 1000.0
             let sample = MgtDemoFactory.generateSamples(vin: vehicle.vin, days: 0, nowMs: nowMs).last
             if let sample, let lat = sample.lat, let lon = sample.lon {
-                saveLocation(vin: vehicle.vin, loc: MgtVehicleLocation(lat: lat, lon: lon, ts: nowMs, heading: nil, speedKmh: sample.speedKmh, source: "demo"))
+                saveLocation(vin: vehicle.vin, loc: MgtVehicleLocation(lat: lat, lon: lon, ts: nowMs, heading: sample.heading, speedKmh: sample.speedKmh, source: "demo"))
                 CarHaptics.success()
                 showToast("Araç konumu güncellendi.")
             }
@@ -1519,6 +1560,69 @@ final class MgtAppStore {
         case .success(let val):
             serverOverview = val
             serverWeightedEnergyPriceTry = val.totals.weightedEnergyPriceTry
+            if let activeVin = currentVehicle?.vin {
+                let targetNorm = activeVin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                var candidates: [MgtVehicleLocation] = []
+                if let l1 = val.latest1hz,
+                   let lat = l1.lat, let lon = l1.lon,
+                   MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
+                    let v1 = (l1.vin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    if v1.isEmpty || v1 == targetNorm {
+                        candidates.append(
+                            MgtVehicleLocation(
+                                lat: lat,
+                                lon: lon,
+                                ts: l1.ts ?? 0,
+                                heading: l1.heading,
+                                speedKmh: l1.speedKmh,
+                                source: "mg4control"
+                            )
+                        )
+                    }
+                }
+                if let ls = val.latestSample,
+                   let lat = ls.lat, let lon = ls.lon,
+                   MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
+                    let vs = (ls.vin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    if vs.isEmpty || vs == targetNorm {
+                        candidates.append(
+                            MgtVehicleLocation(
+                                lat: lat,
+                                lon: lon,
+                                ts: ls.ts ?? 0,
+                                heading: ls.heading,
+                                speedKmh: ls.speedKmh,
+                                source: ls.source ?? "server"
+                            )
+                        )
+                    }
+                }
+                if let best = candidates.max(by: { $0.ts < $1.ts }) {
+                    let existing = locationsByVin[activeVin]
+                    let fillsMissingHeading = existing?.heading == nil && best.heading != nil
+                    if existing == nil || best.ts > (existing?.ts ?? 0) || fillsMissingHeading {
+                        let mergedHeading = best.heading ?? existing?.heading
+                        let chosen = (existing != nil && best.ts <= existing!.ts && fillsMissingHeading)
+                            ? MgtVehicleLocation(
+                                lat: existing!.lat,
+                                lon: existing!.lon,
+                                ts: existing!.ts,
+                                heading: mergedHeading,
+                                speedKmh: existing!.speedKmh,
+                                source: existing!.source
+                            )
+                            : MgtVehicleLocation(
+                                lat: best.lat,
+                                lon: best.lon,
+                                ts: best.ts,
+                                heading: mergedHeading,
+                                speedKmh: best.speedKmh,
+                                source: best.source
+                            )
+                        saveLocation(vin: activeVin, loc: chosen)
+                    }
+                }
+            }
         case .failure(let err):
             if firstError == nil { firstError = err.localizedDescription }
         }
@@ -2010,7 +2114,8 @@ final class MgtAppStore {
             energySinceChargeKwh: t.energySinceChargeKwh,
             batteryCapacityKwh: t.batteryCapacityKwh,
             lat: t.lat,
-            lon: t.lon
+            lon: t.lon,
+            heading: t.heading
         )
     }
 

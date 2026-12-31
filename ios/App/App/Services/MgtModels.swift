@@ -248,6 +248,7 @@ struct MgtSample: Codable, Identifiable, Sendable {
     var batteryCapacityKwh: Double?
     var lat: Double?
     var lon: Double?
+    var heading: Double? = nil
 
     var id: String { "\(vin)-\(Int64(ts))" }
     var isCharging: Bool { charging == 1 }
@@ -300,6 +301,7 @@ struct MgtSample: Codable, Identifiable, Sendable {
         if out.seatHeatLeft == nil { out.seatHeatLeft = prev.seatHeatLeft }
         if out.seatHeatRight == nil { out.seatHeatRight = prev.seatHeatRight }
         if out.steeringHeat == nil { out.steeringHeat = prev.steeringHeat }
+        if out.heading == nil { out.heading = prev.heading }
         if out.odometerKm == nil || (out.odometerKm ?? 0) <= 0, let prevOdo = prev.odometerKm, prevOdo > 0 {
             out.odometerKm = prevOdo
         }
@@ -771,6 +773,41 @@ enum MgtAnalytics {
         }
         return result
     }
+
+    static func bearingDegrees(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double) -> Double {
+        let lat1 = fromLat * .pi / 180.0
+        let lon1 = fromLon * .pi / 180.0
+        let lat2 = toLat * .pi / 180.0
+        let lon2 = toLon * .pi / 180.0
+        let dLon = lon2 - lon1
+        let y = sin(dLon) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
+        let rad = atan2(y, x)
+        let deg = rad * 180.0 / .pi
+        return ((deg.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
+    }
+
+    static func fallbackBearing(from samples: [MgtSample]) -> Double? {
+        let valid = samples
+            .filter { MgtSaicClient.isValidCoordinate(lat: $0.lat, lon: $0.lon) }
+            .sorted { $0.ts < $1.ts }
+            .suffix(40)
+        let pts = Array(valid)
+        guard pts.count >= 2,
+              let endSample = pts.last,
+              let endLat = endSample.lat, let endLon = endSample.lon else {
+            return nil
+        }
+        let endLoc = CLLocation(latitude: endLat, longitude: endLon)
+        for prev in pts.dropLast().reversed() {
+            guard let pLat = prev.lat, let pLon = prev.lon else { continue }
+            let dist = CLLocation(latitude: pLat, longitude: pLon).distance(from: endLoc)
+            if dist >= 5.0 {
+                return bearingDegrees(fromLat: pLat, fromLon: pLon, toLat: endLat, toLon: endLon)
+            }
+        }
+        return nil
+    }
 }
 
 // MARK: - Command Status, API Usage & Adaptive Polling
@@ -983,7 +1020,13 @@ enum MgtDemoFactory {
                     targetSoc: 80.0,
                     batteryCapacityKwh: 61.7,
                     lat: 41.0432 + sin(ts / 3_600_000.0) * 0.005,
-                    lon: 29.0094 + cos(ts / 3_600_000.0) * 0.007
+                    lon: 29.0094 + cos(ts / 3_600_000.0) * 0.007,
+                    heading: MgtAnalytics.bearingDegrees(
+                        fromLat: 41.0432 + sin(ts / 3_600_000.0) * 0.005,
+                        fromLon: 29.0094 + cos(ts / 3_600_000.0) * 0.007,
+                        toLat: 41.0432 + sin((ts + 60_000.0) / 3_600_000.0) * 0.005,
+                        toLon: 29.0094 + cos((ts + 60_000.0) / 3_600_000.0) * 0.007
+                    )
                 )
             )
             ts += stepMs
