@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -242,3 +243,220 @@ def test_vehicle_rename_paused_poller_saved_places_and_mobile_sync(tmp_path: Pat
         assert fake.last_cmd[2] is not None
         assert fake.last_cmd[2]["targetSoc"] == 80
 
+
+def test_startup_migrates_legacy_db_without_new_columns(tmp_path: Path) -> None:
+    db_path = tmp_path / "mgtakip-server.sqlite"
+    t0 = 1_735_600_000_000.0
+    gap_ms = 40 * 60_000.0  # 40 min gap (< 120 min AC sleep merge window)
+
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE users (
+          id TEXT PRIMARY KEY,
+          email TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          is_admin INTEGER NOT NULL DEFAULT 0,
+          created_at REAL NOT NULL
+        );
+        CREATE TABLE sessions (
+          token_hash TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          name TEXT,
+          created_at REAL NOT NULL,
+          last_used_at REAL NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        CREATE TABLE device_keys (
+          id TEXT PRIMARY KEY,
+          label TEXT NOT NULL,
+          key_prefix TEXT NOT NULL,
+          key_hash TEXT NOT NULL UNIQUE,
+          vin TEXT,
+          created_at REAL NOT NULL,
+          last_used_at REAL,
+          revoked INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE kv (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+        CREATE TABLE vehicles (
+          vin TEXT PRIMARY KEY,
+          name TEXT,
+          brand TEXT,
+          model TEXT,
+          model_year TEXT,
+          colour TEXT,
+          series TEXT,
+          battery_capacity_kwh REAL,
+          active INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE samples (
+          vin TEXT NOT NULL,
+          ts REAL NOT NULL,
+          source TEXT NOT NULL,
+          json TEXT NOT NULL,
+          PRIMARY KEY (vin, ts)
+        );
+        CREATE TABLE trips (
+          id TEXT PRIMARY KEY,
+          vin TEXT NOT NULL,
+          source TEXT NOT NULL,
+          start_ts REAL NOT NULL,
+          end_ts REAL,
+          distance_km REAL,
+          duration_s REAL,
+          start_soc REAL,
+          end_soc REAL,
+          consumed_kwh REAL,
+          regen_kwh REAL,
+          net_kwh REAL,
+          avg_kwh_per_100km REAL,
+          max_speed_kmh REAL,
+          avg_speed_kmh REAL,
+          ascent_m REAL,
+          descent_m REAL,
+          start_lat REAL,
+          start_lon REAL,
+          end_lat REAL,
+          end_lon REAL,
+          cost_try REAL,
+          unit_price_try REAL,
+          cost_source TEXT,
+          outside_temp_avg_c REAL,
+          batt_temp_avg_c REAL,
+          soh_pct REAL,
+          profile_name TEXT,
+          point_count INTEGER NOT NULL DEFAULT 0,
+          updated_at REAL NOT NULL
+        );
+        CREATE TABLE charges (
+          id TEXT PRIMARY KEY,
+          vin TEXT NOT NULL,
+          source TEXT NOT NULL,
+          start_ts REAL NOT NULL,
+          end_ts REAL,
+          is_dc INTEGER NOT NULL DEFAULT 0,
+          start_soc REAL,
+          end_soc REAL,
+          peak_kw REAL,
+          avg_kw REAL,
+          energy_kwh REAL,
+          duration_s REAL,
+          lat REAL,
+          lon REAL,
+          batt_temp_start_c REAL,
+          batt_temp_end_c REAL,
+          batt_temp_max_c REAL,
+          outside_temp_c REAL,
+          cost_try REAL,
+          unit_price_try REAL,
+          cost_override INTEGER NOT NULL DEFAULT 0,
+          currency TEXT NOT NULL DEFAULT 'TRY',
+          soh_pct REAL,
+          point_count INTEGER NOT NULL DEFAULT 0,
+          updated_at REAL NOT NULL
+        );
+        CREATE TABLE telemetry_1hz (
+          vin TEXT NOT NULL,
+          ts REAL NOT NULL,
+          trip_id TEXT,
+          charge_id TEXT,
+          lat REAL,
+          lon REAL,
+          heading REAL,
+          altitude_m REAL,
+          speed_kmh REAL,
+          power_kw REAL,
+          soc REAL,
+          range_km REAL,
+          odometer_km REAL,
+          voltage_v REAL,
+          current_a REAL,
+          batt_temp_c REAL,
+          outside_temp_c REAL,
+          inside_temp_c REAL,
+          consumed_kwh REAL,
+          regen_kwh REAL,
+          soh_pct REAL,
+          tyre_fl_bar REAL,
+          tyre_fr_bar REAL,
+          tyre_rl_bar REAL,
+          tyre_rr_bar REAL,
+          tyre_fl_temp_c REAL,
+          tyre_fr_temp_c REAL,
+          tyre_rl_temp_c REAL,
+          tyre_rr_temp_c REAL,
+          charging INTEGER,
+          is_dc INTEGER,
+          drive_mode TEXT,
+          regen_level TEXT,
+          hvac_setpoint_c REAL,
+          PRIMARY KEY (vin, ts)
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO vehicles (vin, name, brand, model, active) VALUES (?, ?, ?, ?, 1)",
+        (VIN, "MG4", "MG", "MG4"),
+    )
+    conn.execute(
+        """
+        INSERT INTO charges (id, vin, source, start_ts, end_ts, is_dc, start_soc, end_soc, lat, lon, point_count, updated_at)
+        VALUES (?, ?, 'mg4control', ?, ?, 0, 50, 52, 41.0, 29.0, 1, ?)
+        """,
+        ("chg_1", VIN, t0, t0 + 10_000.0, t0),
+    )
+    conn.execute(
+        """
+        INSERT INTO charges (id, vin, source, start_ts, end_ts, is_dc, start_soc, end_soc, lat, lon, point_count, updated_at)
+        VALUES (?, ?, 'mg4control', ?, ?, 0, 52, 55, 41.0, 29.0, 1, ?)
+        """,
+        ("chg_2", VIN, t0 + 10_000.0 + gap_ms, t0 + 20_000.0 + gap_ms, t0 + gap_ms),
+    )
+    conn.execute(
+        """
+        INSERT INTO telemetry_1hz (vin, ts, charge_id, lat, lon, soc, power_kw, charging, is_dc)
+        VALUES (?, ?, 'chg_1', 41.0, 29.0, 50, 6.6, 1, 0)
+        """,
+        (VIN, t0),
+    )
+    conn.execute(
+        """
+        INSERT INTO telemetry_1hz (vin, ts, charge_id, lat, lon, soc, power_kw, charging, is_dc)
+        VALUES (?, ?, 'chg_2', 41.0, 29.0, 55, 6.6, 1, 0)
+        """,
+        (VIN, t0 + 15_000.0 + gap_ms),
+    )
+    conn.commit()
+    conn.close()
+
+    app = create_app(
+        {
+            "data_dir": str(tmp_path),
+            "disable_background": True,
+            "admin_password": "TestPassword123!",
+        }
+    )
+    with TestClient(app) as client:
+        r = client.get("/healthz")
+        assert r.status_code == 200
+        assert r.json()["ok"] is True
+
+    check = sqlite3.connect(str(db_path))
+    try:
+        veh_cols = {row[1] for row in check.execute("PRAGMA table_info(vehicles)").fetchall()}
+        t1hz_cols = {row[1] for row in check.execute("PRAGMA table_info(telemetry_1hz)").fetchall()}
+        idx_names = {
+            row[0] for row in check.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
+        }
+        chg_count = check.execute("SELECT COUNT(*) FROM charges WHERE vin = ?", (VIN,)).fetchone()[0]
+    finally:
+        check.close()
+
+    assert "capabilities_json" in veh_cols
+    assert "ready" in t1hz_cols
+    assert "ready_session_id" in t1hz_cols
+    assert "idx_t1hz_ready_session" in idx_names
+    assert chg_count == 1

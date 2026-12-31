@@ -174,7 +174,6 @@ CREATE TABLE IF NOT EXISTS telemetry_1hz (
 );
 CREATE INDEX IF NOT EXISTS idx_t1hz_trip ON telemetry_1hz (trip_id, ts);
 CREATE INDEX IF NOT EXISTS idx_t1hz_charge ON telemetry_1hz (charge_id, ts);
-CREATE INDEX IF NOT EXISTS idx_t1hz_ready_session ON telemetry_1hz (vin, ready_session_id);
 """
 
 
