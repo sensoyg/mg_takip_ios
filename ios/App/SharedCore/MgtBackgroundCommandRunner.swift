@@ -180,8 +180,46 @@ public enum MgtBackgroundCommandRunner {
         do {
             let telemetry: MgtSaicTelemetry?
             if session.mode == "server" {
-                let server = MgtServerClient(serverUrl: session.serverUrl, token: session.accountToken)
-                telemetry = try await server.syncLatestSnapshot(vin: session.vin)
+                let server = MgtServerClient(serverUrl: session.effectiveServerUrl, token: session.accountToken)
+                if let ov = try? await server.fetchOverviewQuick(vin: session.vin, timeoutSeconds: 10) {
+                    let s = ov.latestSample
+                    let hz = ov.latest1hz
+                    let sTs = s?.ts ?? 0
+                    let hzTs = hz?.ts ?? 0
+                    let hzNewer = hzTs > sTs
+                    let chgInt = hzNewer ? (hz?.charging ?? s?.charging) : (s?.charging ?? hz?.charging)
+                    let isCharging: Bool? = (chgInt == 0 || chgInt == 1) ? (chgInt == 1) : nil
+                    let isDc: Bool = {
+                        if hzNewer, let hzDc = hz?.isDc, hzDc == 0 || hzDc == 1 {
+                            return hzDc == 1
+                        }
+                        if let code = s?.chargeCode {
+                            return code == 10 || code == 11 || code == 12
+                        }
+                        return hz?.isDc == 1
+                    }()
+                    let powVal: Double? = (isCharging == false)
+                        ? 0
+                        : (hzNewer ? (hz?.powerKw.map { abs($0) } ?? s?.chargingPowerKw) : (s?.chargingPowerKw ?? hz?.powerKw.map { abs($0) }))
+                    var t = MgtSaicTelemetry(
+                        soc: hzNewer ? (hz?.soc ?? s?.soc) : (s?.soc ?? hz?.soc),
+                        rangeKm: hzNewer ? (hz?.rangeKm ?? s?.rangeKm) : (s?.rangeKm ?? hz?.rangeKm),
+                        locked: s?.locked,
+                        climateOn: s?.climateOn,
+                        charging: isCharging,
+                        gunConnected: (s?.gunConnected == 0 || s?.gunConnected == 1) ? (s?.gunConnected == 1) : nil,
+                        chargingPowerKw: powVal,
+                        chargeRemainingMin: isCharging == false ? nil : s?.chargeRemainingMin,
+                        targetSoc: s?.targetSoc,
+                        isDc: isDc
+                    )
+                    t.lat = hzNewer ? (hz?.lat ?? s?.lat) : (s?.lat ?? hz?.lat)
+                    t.lon = hzNewer ? (hz?.lon ?? s?.lon) : (s?.lon ?? hz?.lon)
+                    t.heading = hzNewer ? (hz?.heading ?? s?.heading) : (s?.heading ?? hz?.heading)
+                    telemetry = t
+                } else {
+                    telemetry = try await server.syncLatestSnapshot(vin: session.vin)
+                }
             } else {
                 let client = MgtSaicClient(config: session)
                 client.onTokenUpdated = { newToken, expiresAt in

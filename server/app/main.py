@@ -4,6 +4,7 @@ import asyncio
 import gzip
 import json
 import logging
+import math
 import re
 import time
 import zlib
@@ -37,6 +38,7 @@ from .telemetry import (
     get_charge_detail,
     get_trip_detail,
     ingest_batch,
+    reconcile_fragmented_sessions,
 )
 
 logger = logging.getLogger("mgtakip.api")
@@ -68,6 +70,10 @@ class ChargeCostPatch(BaseModel):
     currency: str | None = Field(default="TRY", max_length=8)
 
 
+class VehiclePatch(BaseModel):
+    name: str | None = Field(default=None, max_length=40)
+
+
 class SettingsPatch(BaseModel):
     acPriceTry: float | None = Field(default=None, ge=0, le=500)
     dcPriceTry: float | None = Field(default=None, ge=0, le=500)
@@ -75,6 +81,8 @@ class SettingsPatch(BaseModel):
     pollNightMin: int | None = Field(default=None, ge=15, le=1440)
     mg4controlActiveWindowMin: int | None = Field(default=None, ge=1, le=60)
     minTripDistanceKm: float | None = Field(default=None, ge=0.0, le=50.0)
+    dataPaused: bool | None = None
+    savedPlaces: list[dict[str, Any]] | None = None
 
 
 class IsmartConfigRequest(BaseModel):
@@ -157,6 +165,45 @@ async def _read_json_maybe_gzip(request: Request) -> dict[str, Any]:
     return parsed
 
 
+def _sanitize_saved_places(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw[:50]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:40]
+        if not name:
+            continue
+        try:
+            lat = float(item.get("lat"))
+            lon = float(item.get("lon"))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            continue
+        try:
+            radius_m = float(item.get("radiusM") if item.get("radiusM") is not None else 150.0)
+        except (TypeError, ValueError):
+            radius_m = 150.0
+        if not math.isfinite(radius_m):
+            radius_m = 150.0
+        radius_m = max(50.0, min(5000.0, radius_m))
+        place_id = str(item.get("id") or f"place_{len(out) + 1}").strip()[:64] or f"place_{len(out) + 1}"
+        icon = str(item.get("icon") or "mappin").strip()[:32] or "mappin"
+        out.append(
+            {
+                "id": place_id,
+                "name": name,
+                "lat": round(lat, 6),
+                "lon": round(lon, 6),
+                "radiusM": round(radius_m, 1),
+                "icon": icon,
+            }
+        )
+    return out
+
+
 def _get_settings_dict(db: Database, cfg: ServerConfig) -> dict[str, Any]:
     stored = db.get_json_kv("server.settings") or {}
     tariffs = get_tariffs(db, cfg)
@@ -178,6 +225,8 @@ def _get_settings_dict(db: Database, cfg: ServerConfig) -> dict[str, Any]:
             1, int(mg4_win_raw if mg4_win_raw is not None else cfg.mg4control_active_window_min)
         ),
         "minTripDistanceKm": min_trip_km,
+        "dataPaused": bool(stored.get("dataPaused", False)),
+        "savedPlaces": _sanitize_saved_places(stored.get("savedPlaces")),
         "timezone": cfg.timezone,
         "domain": cfg.domain,
         "backupRetainCount": cfg.backup_retain_count,
@@ -224,9 +273,16 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         db = Database(cfg.db_path, cfg.backup_dir)
+        try:
+            rec = reconcile_fragmented_sessions(db, cfg)
+            if any(rec.values()):
+                logger.info("Reconciled fragmented sessions on startup: %s", rec)
+        except Exception as exc:
+            logger.exception("Session reconciliation failed on startup: %s", exc)
         box = SecretBox(load_or_create_secret_key(cfg.secret_key, cfg.secret_key_path))
         db.ensure_admin_user(cfg.admin_email, cfg.admin_password)
         poller = AdaptivePoller(db, box, cfg)
+        poller.last_status["paused"] = bool((db.get_json_kv("server.settings") or {}).get("dataPaused", False))
 
         app.state.cfg = cfg
         app.state.db = db
@@ -373,9 +429,12 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         request: Request,
         since: str | None = Query(default=None),
         limit: int = Query(default=500, ge=1, le=2000),
+        vin: str | None = Query(default=None),
         user: dict[str, Any] = Depends(require_user),
     ) -> dict[str, Any]:
         db = _get_db(request)
+        cfg = _get_cfg(request)
+        poller = _get_poller(request)
         since_ms: float | None = None
         if since and since.strip():
             try:
@@ -384,12 +443,22 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 since_ms = None
         samples = db.list_samples_since(since_ms, limit=limit)
         vehicles = db.list_vehicles()
+        active_vin = _resolve_vin(db, vin)
+        latest_1hz_row = (
+            db.query_one("SELECT * FROM telemetry_1hz WHERE vin = ? ORDER BY ts DESC LIMIT 1", (active_vin,))
+            if active_vin
+            else None
+        )
         max_ts = max((float(s.get("ts") or 0) for s in samples), default=since_ms or 0.0)
         return {
             "ok": True,
             "cursor": str(int(max_ts)) if max_ts > 0 else "",
+            "hasMore": len(samples) >= limit,
             "vehicles": vehicles,
             "samples": samples,
+            "latest1hz": dict(latest_1hz_row) if latest_1hz_row else None,
+            "settings": _get_settings_dict(db, cfg),
+            "poller": poller.last_status,
             "serverTime": time.time() * 1000.0,
         }
 
@@ -400,9 +469,10 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(require_user),
     ) -> JSONResponse:
         db = _get_db(request)
+        cfg = _get_cfg(request)
         poller = _get_poller(request)
         action = body.action.strip().lower()
-        payload = body.payload or {}
+        payload = dict(body.payload or {})
 
         if action in ("refresh", "poll"):
             vin = _resolve_vin(db, str(payload.get("vin") or ""))
@@ -413,7 +483,15 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                     status_code=502,
                     content={"ok": False, "error": res.get("reason") or "poll_failed", "message": res.get("error") or "Durum yenilenemedi."},
                 )
-            return JSONResponse(content={"ok": True, "message": "Araç durumu yenilendi.", "result": res})
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "message": "Araç durumu yenilendi.",
+                    "sample": db.latest_sample(vin) if vin else None,
+                    "poller": poller.last_status,
+                    "result": res,
+                }
+            )
 
         if action != "command":
             return JSONResponse(
@@ -428,6 +506,15 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 status_code=400,
                 content={"ok": False, "error": "missing_params", "message": "VIN veya komut eksik."},
             )
+
+        if command == "charge_current" and payload.get("targetSoc") is None:
+            known_soc = db.latest_sample_field(vin, "targetSoc")
+            if known_soc is not None:
+                payload["targetSoc"] = known_soc
+        elif command == "target_soc" and payload.get("currentLimitA") is None:
+            known_amps = db.latest_sample_field(vin, "chargeCurrentLimitA")
+            if known_amps is not None:
+                payload["currentLimitA"] = known_amps
 
         client = poller.build_client()
         if client is None:
@@ -444,8 +531,9 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 content={"ok": False, "error": "saic_error", "message": str(err)},
             )
 
-        poller.trigger_poll_now(vin)
-        return JSONResponse(content={"ok": True, "message": msg})
+        if not cfg.disable_background:
+            poller.schedule_post_command_polls(vin)
+        return JSONResponse(content={"ok": True, "message": msg, "verifyDelaysSec": [6, 15, 26]})
 
     # --- Write-Only MG4Control Ingest Endpoints (X-Device-Key ONLY) ---
 
@@ -767,6 +855,18 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         weighted = compute_weighted_energy_price(db, cfg, vin) if vin else get_tariffs(db, cfg)["acPriceTry"]
         return {"ok": True, "settings": _get_settings_dict(db, cfg), "weightedEnergyPriceTry": weighted}
 
+    @app.patch("/api/v1/vehicles/{vin}")
+    async def v1_vehicle_patch(
+        vin: str,
+        body: VehiclePatch,
+        request: Request,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        updated = _get_db(request).update_vehicle_name(vin, body.name)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Vehicle not found")
+        return {"ok": True, "vehicle": updated}
+
     @app.put("/api/v1/settings")
     @app.patch("/api/v1/settings")
     async def v1_settings_put(
@@ -776,8 +876,10 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         db = _get_db(request)
         cfg = _get_cfg(request)
+        poller = _get_poller(request)
         current = db.get_json_kv("server.settings") or {}
         tariff_changed = False
+        pause_changed = False
         for field_name in (
             "acPriceTry",
             "dcPriceTry",
@@ -791,7 +893,21 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 if field_name in ("acPriceTry", "dcPriceTry") and current.get(field_name) != val:
                     tariff_changed = True
                 current[field_name] = val
+        if body.dataPaused is not None:
+            pause_changed = bool(current.get("dataPaused", False)) != bool(body.dataPaused)
+            current["dataPaused"] = bool(body.dataPaused)
+        if body.savedPlaces is not None:
+            current["savedPlaces"] = _sanitize_saved_places(body.savedPlaces)
         db.set_json_kv("server.settings", current)
+        if pause_changed:
+            paused = bool(current.get("dataPaused", False))
+            poller.last_status["paused"] = paused
+            if paused:
+                poller.last_status["nextPollAt"] = None
+            else:
+                interval_sec = poller._current_interval_sec()
+                poller.last_status["nextPollAt"] = time.time() * 1000.0 + interval_sec * 1000.0
+                poller.trigger_poll_now()
         if tariff_changed:
             for v in db.list_vehicles():
                 recalculate_weighted_trips(db, cfg, v["vin"])

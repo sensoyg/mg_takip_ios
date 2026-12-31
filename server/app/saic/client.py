@@ -20,6 +20,98 @@ class SaicError(RuntimeError):
         self.auth_failed = auth_failed
 
 
+def _normalize_cfg_key(raw: Any) -> str:
+    return "".join(ch for ch in str(raw or "").upper() if ch.isalnum())
+
+
+def parse_vehicle_capabilities(item: dict[str, Any]) -> dict[str, Any]:
+    props: dict[str, str] = {}
+    for entry in (item.get("vehicleModelConfiguration") or []):
+        if not isinstance(entry, dict):
+            continue
+        code = _normalize_cfg_key(entry.get("itemCode") or entry.get("code"))
+        name = _normalize_cfg_key(entry.get("itemName") or entry.get("name"))
+        val = entry.get("itemValue") if entry.get("itemValue") is not None else entry.get("value")
+        val_str = str(val).strip().upper() if val is not None else ""
+        if code:
+            props[code] = val_str
+        if name and name not in props:
+            props[name] = val_str
+
+    raw_json_str = item.get("modelConfigurationJsonStr")
+    if isinstance(raw_json_str, str) and raw_json_str.strip():
+        for part in raw_json_str.split(";"):
+            fields: dict[str, str] = {}
+            for pair in part.split(","):
+                if ":" not in pair:
+                    continue
+                k, v = pair.split(":", 1)
+                fields[k.strip().lower()] = v.strip()
+            val_str = fields.get("value", "").upper()
+            code = _normalize_cfg_key(fields.get("code"))
+            name = _normalize_cfg_key(fields.get("name"))
+            if code and code not in props:
+                props[code] = val_str
+            if name and name not in props:
+                props[name] = val_str
+
+    series = str(item.get("series") or "").strip().upper()
+    model = str(item.get("modelName") or "").strip().upper()
+    is_mg4 = series.startswith("EH32") or "MG4" in model
+
+    s35 = props.get("S35")
+    if s35 is None:
+        s35 = props.get("SUNROOF")
+    window = props.get("WINDOW")
+    heated_seat = props.get("HEATEDSEAT")
+    btype = props.get("BTYPE")
+
+    sunroof: bool | None
+    if s35 == "0" or (is_mg4 and s35 != "1"):
+        sunroof = False
+    elif s35 == "1":
+        sunroof = True
+    else:
+        sunroof = None
+
+    remote_windows: bool | None
+    if is_mg4 or window == "0000":
+        remote_windows = False
+    elif window and window != "0000":
+        remote_windows = True
+    else:
+        remote_windows = None
+
+    front_heated_seats: bool | None
+    if heated_seat in ("1", "2"):
+        front_heated_seats = True
+    elif heated_seat == "0":
+        front_heated_seats = False
+    else:
+        front_heated_seats = None
+
+    target_soc: bool | None
+    if btype == "1":
+        target_soc = True
+    elif btype == "0":
+        target_soc = False
+    else:
+        target_soc = None
+
+    epb: bool | None = True if (is_mg4 or series.startswith(("AH4EM", "MZS3E", "EC32", "EP2", "ZS EV"))) else None
+
+    keep_keys = ("S35", "HEATEDSEAT", "BTYPE", "WINDOW", "S61", "T11", "BATTERY")
+    return {
+        "sunroof": sunroof,
+        "remoteWindows": remote_windows,
+        "frontHeatedSeats": front_heated_seats,
+        "rearHeatedSeats": False if is_mg4 else None,
+        "targetSoc": target_soc,
+        "epb": epb,
+        "rawConfig": {k: props[k] for k in keep_keys if k in props},
+    }
+
+
 TokenCallback = Callable[[str, float], Awaitable[None] | None]
 
 
@@ -116,6 +208,7 @@ class SaicClient:
                         "modelYear": item.get("modelYear"),
                         "colour": item.get("colorName"),
                         "series": item.get("series"),
+                        "capabilities": parse_vehicle_capabilities(item),
                         "active": 1,
                     }
                 )
@@ -143,6 +236,21 @@ class SaicClient:
             except SaicError:
                 charging_data = {}
             return decode_sample(vin=vin, status=status_data, charging=charging_data, source=source)
+
+        return await self._with_auth_retry(_call)
+
+    async def get_charging_settings(self, vin: str) -> dict[str, Any]:
+        async def _call() -> dict[str, Any]:
+            vin_hash = sha256_hex(vin)
+            return await self._post_json_with_event_id(
+                "/vehicle/charging/setting",
+                {
+                    "onBdChrgTrgtSOCReq": 0,
+                    "altngChrgCrntReq": 0,
+                    "tboxV2XSpSOCReq": 0,
+                    "vin": vin_hash,
+                },
+            )
 
         return await self._with_auth_retry(_call)
 
@@ -214,11 +322,20 @@ class SaicClient:
                 code = soc_map.get(target)
                 if not code:
                     raise SaicError("Hedef SOC 40–100 arasında 10'un katı olmalı.")
+                amp_map = {6: 1, 8: 2, 16: 3, 0: 4}
+                current_code = 0
+                raw_amps = params_in.get("currentLimitA")
+                if raw_amps is not None and str(raw_amps).strip() != "":
+                    try:
+                        parsed_amps = int(round(float(raw_amps)))
+                        current_code = amp_map.get(parsed_amps, 0)
+                    except (TypeError, ValueError):
+                        current_code = 0
                 await self._post_json_with_event_id(
                     "/vehicle/charging/setting",
                     {
                         "onBdChrgTrgtSOCReq": code,
-                        "altngChrgCrntReq": 0,
+                        "altngChrgCrntReq": current_code,
                         "tboxV2XSpSOCReq": 0,
                         "vin": vin_hash,
                     },
@@ -230,10 +347,31 @@ class SaicClient:
                 code = amp_map.get(amps)
                 if not code:
                     raise SaicError("Şarj akımı 6, 8, 16 A veya maksimum olmalı.")
+                soc_map = {40: 1, 50: 2, 60: 3, 70: 4, 80: 5, 90: 6, 100: 7}
+                target_code = 0
+                raw_soc = params_in.get("targetSoc")
+                if raw_soc is not None and str(raw_soc).strip() != "":
+                    try:
+                        rounded_soc = int(round(float(raw_soc) / 10.0) * 10)
+                        target_code = soc_map.get(rounded_soc, 0)
+                    except (TypeError, ValueError):
+                        target_code = 0
+                if target_code == 0:
+                    try:
+                        cur_settings = await self.get_charging_settings(vin)
+                        raw_cmd = cur_settings.get("bmsOnBdChrgTrgtSOCDspCmd")
+                        if raw_cmd is None and isinstance(cur_settings.get("chrgMgmtData"), dict):
+                            raw_cmd = cur_settings["chrgMgmtData"].get("bmsOnBdChrgTrgtSOCDspCmd")
+                        if raw_cmd is not None:
+                            parsed_cmd = int(round(float(raw_cmd)))
+                            if 1 <= parsed_cmd <= 7:
+                                target_code = parsed_cmd
+                    except (SaicError, TypeError, ValueError):
+                        target_code = 0
                 await self._post_json_with_event_id(
                     "/vehicle/charging/setting",
                     {
-                        "onBdChrgTrgtSOCReq": 0,
+                        "onBdChrgTrgtSOCReq": target_code,
                         "altngChrgCrntReq": code,
                         "tboxV2XSpSOCReq": 0,
                         "vin": vin_hash,

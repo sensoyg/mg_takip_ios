@@ -213,3 +213,141 @@ def test_backup_rotation(tmp_path: Path) -> None:
         assert not old.exists()
     finally:
         db.close()
+
+
+def test_ac_sleep_gap_merge_and_energy_fallback(tmp_path: Path) -> None:
+    db, cfg = _make_db(tmp_path)
+    try:
+        t0 = 1_760_200_000_000.0
+        pts = [
+            {"ts": t0, "charging": 1, "isDc": 0, "soc": 30.0, "powerKw": 0.0, "odometerKm": 500.0, "lat": 41.0, "lon": 29.0},
+            {"ts": t0 + 25 * 60_000.0, "charging": 1, "isDc": 0, "soc": 35.0, "powerKw": 0.0, "odometerKm": 500.0, "lat": 41.0, "lon": 29.0},
+            {"ts": t0 + 85 * 60_000.0, "charging": 1, "isDc": 0, "soc": 45.0, "powerKw": 0.0, "odometerKm": 500.0, "lat": 41.0, "lon": 29.0},
+        ]
+        res = ingest_batch(db, cfg, {"vin": VIN, "points": pts})
+        assert res["ok"] is True
+        charges = db.query_all("SELECT * FROM charges WHERE vin = ?", (VIN,))
+        assert len(charges) == 1
+        assert charges[0]["start_soc"] == 30.0
+        assert charges[0]["end_soc"] == 45.0
+        # Delta-SoC fallback (15% of 61.7 kWh = ~9.26 kWh) kicks in when powerKw is 0
+        assert float(charges[0]["energy_kwh"]) > 8.5
+    finally:
+        db.close()
+
+
+def test_reconcile_fragmented_charges_and_trips_is_idempotent(tmp_path: Path) -> None:
+    from app.telemetry import reconcile_fragmented_sessions
+
+    db, cfg = _make_db(tmp_path)
+    try:
+        t0 = 1_760_300_000_000.0
+        now = time.time() * 1000.0
+        with db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO charges (id, vin, source, start_ts, end_ts, is_dc, start_soc, end_soc, energy_kwh, duration_s, lat, lon, point_count, updated_at) VALUES (?, ?, 'mg4control', ?, ?, 0, 40, 45, 0.0, 120, 41.0, 29.0, 2, ?)",
+                ("chg_1", VIN, t0, t0 + 2 * 60_000.0, now),
+            )
+            conn.execute(
+                "INSERT INTO charges (id, vin, source, start_ts, end_ts, is_dc, start_soc, end_soc, energy_kwh, duration_s, lat, lon, point_count, updated_at) VALUES (?, ?, 'mg4control', ?, ?, 0, 45, 55, 0.0, 120, 41.0, 29.0, 2, ?)",
+                ("chg_2", VIN, t0 + 30 * 60_000.0, t0 + 32 * 60_000.0, now),
+            )
+            conn.execute("INSERT INTO telemetry_1hz (vin, ts, charge_id, charging, is_dc, soc, power_kw, lat, lon) VALUES (?, ?, 'chg_1', 1, 0, 40, 7.0, 41.0, 29.0)", (VIN, t0))
+            conn.execute("INSERT INTO telemetry_1hz (vin, ts, charge_id, charging, is_dc, soc, power_kw, lat, lon) VALUES (?, ?, 'chg_2', 1, 0, 55, 7.0, 41.0, 29.0)", (VIN, t0 + 32 * 60_000.0))
+
+            t_trip = t0 + 5 * 3_600_000.0
+            conn.execute(
+                "INSERT INTO trips (id, vin, source, start_ts, end_ts, distance_km, duration_s, start_soc, end_soc, consumed_kwh, regen_kwh, net_kwh, end_lat, end_lon, point_count, updated_at) VALUES (?, ?, 'mg4control', ?, ?, 3.0, 300, 80, 78, 0.6, 0.1, 0.5, 41.01, 29.01, 2, ?)",
+                ("trp_1", VIN, t_trip, t_trip + 5 * 60_000.0, now),
+            )
+            conn.execute(
+                "INSERT INTO trips (id, vin, source, start_ts, end_ts, distance_km, duration_s, start_soc, end_soc, consumed_kwh, regen_kwh, net_kwh, start_lat, start_lon, point_count, updated_at) VALUES (?, ?, 'mg4control', ?, ?, 4.0, 300, 78, 76, 0.8, 0.1, 0.7, 41.0101, 29.0101, 2, ?)",
+                ("trp_2", VIN, t_trip + 6 * 60_000.0, t_trip + 11 * 60_000.0, now),
+            )
+            conn.execute("INSERT INTO telemetry_1hz (vin, ts, trip_id, charging, speed_kmh, odometer_km, soc, lat, lon) VALUES (?, ?, 'trp_1', 0, 40, 100.0, 80, 41.01, 29.01)", (VIN, t_trip))
+            conn.execute("INSERT INTO telemetry_1hz (vin, ts, trip_id, charging, speed_kmh, odometer_km, soc, lat, lon) VALUES (?, ?, 'trp_2', 0, 45, 107.0, 76, 41.0101, 29.0101)", (VIN, t_trip + 11 * 60_000.0))
+
+        first = reconcile_fragmented_sessions(db, cfg)
+        assert first["mergedCharges"] == 1
+        assert first["mergedTrips"] == 1
+        assert len(db.query_all("SELECT id FROM charges WHERE vin = ?", (VIN,))) == 1
+        assert len(db.query_all("SELECT id FROM trips WHERE vin = ?", (VIN,))) == 1
+
+        second = reconcile_fragmented_sessions(db, cfg)
+        assert second["mergedCharges"] == 0
+        assert second["mergedTrips"] == 0
+    finally:
+        db.close()
+
+
+def test_ready_session_continuity_and_history_dedupe_and_rich_sample(tmp_path: Path) -> None:
+    db, cfg = _make_db(tmp_path)
+    try:
+        t0 = 1_760_400_000_000.0
+        pts = [
+            {
+                "ts": t0,
+                "charging": 0,
+                "ready": 1,
+                "readySessionId": "rdy_alpha",
+                "speedKmh": 30.0,
+                "odometerKm": 200.0,
+                "soc": 70.0,
+                "battTempC": 21.5,
+                "sohPct": 97.2,
+                "tyreFlTempC": 24.0,
+                "driveMode": "ECO",
+                "regenLevel": "HIGH",
+                "hvacSetpointC": 22.0,
+            },
+            # Stopped at traffic light for 10 min under same READY session -> stays ONE trip
+            {"ts": t0 + 10 * 60_000.0, "charging": 0, "ready": 1, "readySessionId": "rdy_alpha", "speedKmh": 0.0, "odometerKm": 202.0, "soc": 69.0},
+            # Explicit ready=0 boundary marker
+            {"ts": t0 + 11 * 60_000.0, "charging": 0, "ready": 0, "speedKmh": 0.0, "odometerKm": 202.0, "soc": 69.0},
+            # New READY session right after -> SECOND trip
+            {"ts": t0 + 12 * 60_000.0, "charging": 0, "ready": 1, "readySessionId": "rdy_beta", "speedKmh": 25.0, "odometerKm": 202.0, "soc": 69.0},
+            {"ts": t0 + 14 * 60_000.0, "charging": 0, "ready": 1, "readySessionId": "rdy_beta", "speedKmh": 0.0, "odometerKm": 204.0, "soc": 68.0},
+        ]
+        # Include an overlapping historical trip summary covering rdy_alpha window
+        history_trip = {
+            "startTs": t0 + 3 * 60_000.0,
+            "endTs": t0 + 8 * 60_000.0,
+            "distanceKm": 1.8,
+            "netKwh": 0.4,
+            "costTry": 1.2,
+        }
+        ingest_batch(db, cfg, {"vin": VIN, "points": pts, "trips": [history_trip]})
+
+        trips = db.query_all("SELECT id, source, cost_try FROM trips WHERE vin = ? ORDER BY start_ts ASC", (VIN,))
+        assert len(trips) == 2
+        assert trips[0]["source"] == "mg4control"
+        assert float(trips[0]["cost_try"]) == 1.2
+
+        samples = db.list_samples_since(None, limit=50)
+        rich = next(s for s in samples if s.get("battTempC") is not None)
+        assert rich["battTempC"] == 21.5
+        assert rich["sohPct"] == 97.2
+        assert rich["tyreFlTempC"] == 24.0
+        assert rich["driveMode"] == "ECO"
+        assert rich["regenLevel"] == "HIGH"
+        assert rich["hvacSetpointC"] == 22.0
+    finally:
+        db.close()
+
+
+def test_legacy_1hz_continuous_stream_stays_single_trip(tmp_path: Path) -> None:
+    db, cfg = _make_db(tmp_path)
+    try:
+        t0 = 1_760_500_000_000.0
+        pts = [
+            {"ts": t0, "charging": 0, "speedKmh": 20.0, "odometerKm": 300.0, "soc": 60.0},
+            {"ts": t0 + 1_000.0, "charging": 0, "speedKmh": 0.0, "odometerKm": 300.0, "soc": 60.0},
+            {"ts": t0 + 2_000.0, "charging": 0, "speedKmh": 0.0, "odometerKm": 300.0, "soc": 60.0},
+            {"ts": t0 + 3_000.0, "charging": 0, "speedKmh": 18.0, "odometerKm": 300.5, "soc": 59.9},
+        ]
+        ingest_batch(db, cfg, {"vin": VIN, "points": pts})
+        trips = db.query_all("SELECT id FROM trips WHERE vin = ?", (VIN,))
+        assert len(trips) == 1
+    finally:
+        db.close()
+

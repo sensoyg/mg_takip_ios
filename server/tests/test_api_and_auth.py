@@ -164,3 +164,81 @@ def test_auth_device_key_isolation_and_gzip_limits(tmp_path: Path) -> None:
         # Logout invalidates session
         assert client.post("/api/v1/logout", headers=auth).status_code == 200
         assert client.get("/api/v1/overview", headers=auth).status_code == 401
+
+
+def test_vehicle_rename_paused_poller_saved_places_and_mobile_sync(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        login = client.post("/api/mobile/login", json={"email": "owner@example.com", "password": "strong-test-password"})
+        auth = {"Authorization": f"Bearer {login.json()['token']}"}
+        db = client.app.state.db
+        db.upsert_vehicle({"vin": VIN, "brand": "MG", "model": "MG4", "series": "EH32"})
+        db.upsert_sample({"vin": VIN, "ts": time.time() * 1000.0, "source": "live", "soc": 65, "targetSoc": 80})
+
+        # Rename vehicle via PATCH /api/v1/vehicles/{vin}
+        patched = client.patch(f"/api/v1/vehicles/{VIN}", headers=auth, json={"name": "Benim MG4"})
+        assert patched.status_code == 200
+        assert patched.json()["vehicle"]["name"] == "Benim MG4"
+
+        # Partial upsert (e.g., MG4Control) MUST preserve custom name
+        db.upsert_vehicle({"vin": VIN})
+        assert db.list_vehicles()[0]["name"] == "Benim MG4"
+
+        # Settings persist dataPaused and sanitized savedPlaces
+        s_res = client.patch(
+            "/api/v1/settings",
+            headers=auth,
+            json={
+                "dataPaused": True,
+                "savedPlaces": [
+                    {"id": "home", "name": "Ev", "lat": 41.0, "lon": 29.0, "radiusM": 10, "icon": "house"},
+                    {"id": "bad", "name": "Invalid", "lat": 999.0, "lon": 29.0},
+                ],
+            },
+        )
+        assert s_res.status_code == 200
+        st = s_res.json()["settings"]
+        assert st["dataPaused"] is True
+        assert len(st["savedPlaces"]) == 1
+        assert st["savedPlaces"][0]["radiusM"] == 50.0  # clamped minimum
+
+        # Poller skips when dataPaused=True and force=False
+        class FakeSaic:
+            def __init__(self) -> None:
+                self.polls = 0
+                self.last_cmd: tuple[str, str, dict | None] | None = None
+
+            async def fetch_status_and_charging(self, vin: str) -> dict:
+                self.polls += 1
+                return {"vin": vin, "ts": time.time() * 1000.0, "source": "live", "soc": 66}
+
+            async def execute_command(self, vin: str, command: str, extra: dict | None = None) -> str:
+                self.last_cmd = (vin, command, extra)
+                return "OK"
+
+        fake = FakeSaic()
+        client.app.state.poller.build_client = lambda: fake  # type: ignore[method-assign]
+        res_paused = asyncio.run(client.app.state.poller.poll_once(force=False))
+        assert res_paused["paused"] is True
+        assert fake.polls == 0
+
+        # Mobile sync includes hasMore, settings, poller, latest1hz
+        sync = client.get("/api/mobile/sync?limit=1", headers=auth).json()
+        assert sync["ok"] is True
+        assert sync["hasMore"] is True
+        assert sync["settings"]["dataPaused"] is True
+        assert "paused" in sync["poller"]
+        assert "nextPollAt" in sync["poller"]
+        assert "latest1hz" in sync
+
+        # Mobile action charge_current injects latest targetSoc and returns verifyDelaysSec
+        cmd = client.post(
+            "/api/mobile/action",
+            headers=auth,
+            json={"action": "command", "payload": {"vin": VIN, "command": "charge_current", "currentLimitA": 8}},
+        )
+        assert cmd.status_code == 200
+        assert cmd.json()["verifyDelaysSec"] == [6, 15, 26]
+        assert fake.last_cmd is not None
+        assert fake.last_cmd[2] is not None
+        assert fake.last_cmd[2]["targetSoc"] == 80
+

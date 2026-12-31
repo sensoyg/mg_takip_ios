@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS vehicles (
   colour TEXT,
   series TEXT,
   battery_capacity_kwh REAL,
+  capabilities_json TEXT,
   active INTEGER NOT NULL DEFAULT 1
 );
 
@@ -167,10 +168,13 @@ CREATE TABLE IF NOT EXISTS telemetry_1hz (
   drive_mode TEXT,
   regen_level TEXT,
   hvac_setpoint_c REAL,
+  ready INTEGER,
+  ready_session_id TEXT,
   PRIMARY KEY (vin, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_t1hz_trip ON telemetry_1hz (trip_id, ts);
 CREATE INDEX IF NOT EXISTS idx_t1hz_charge ON telemetry_1hz (charge_id, ts);
+CREATE INDEX IF NOT EXISTS idx_t1hz_ready_session ON telemetry_1hz (vin, ready_session_id);
 """
 
 
@@ -189,6 +193,21 @@ class Database:
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.execute("PRAGMA busy_timeout=5000;")
             self._conn.executescript(SCHEMA_SQL)
+            self._migrate_schema()
+
+    def _migrate_schema(self) -> None:
+        veh_cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(vehicles)").fetchall()}
+        if "capabilities_json" not in veh_cols:
+            self._conn.execute("ALTER TABLE vehicles ADD COLUMN capabilities_json TEXT")
+
+        t1hz_cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(telemetry_1hz)").fetchall()}
+        if "ready" not in t1hz_cols:
+            self._conn.execute("ALTER TABLE telemetry_1hz ADD COLUMN ready INTEGER")
+        if "ready_session_id" not in t1hz_cols:
+            self._conn.execute("ALTER TABLE telemetry_1hz ADD COLUMN ready_session_id TEXT")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_t1hz_ready_session ON telemetry_1hz (vin, ready_session_id)"
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -367,23 +386,62 @@ class Database:
 
     # --- Vehicles & Samples ---
 
+    @staticmethod
+    def _vehicle_row_to_dict(r: sqlite3.Row) -> dict[str, Any]:
+        raw_cap = r["capabilities_json"] if "capabilities_json" in r.keys() else None
+        caps: dict[str, Any] | None = None
+        if raw_cap:
+            try:
+                parsed = json.loads(str(raw_cap))
+                if isinstance(parsed, dict):
+                    caps = parsed
+            except json.JSONDecodeError:
+                caps = None
+        return {
+            "vin": str(r["vin"]),
+            "name": r["name"],
+            "brand": r["brand"],
+            "model": r["model"],
+            "modelYear": r["model_year"],
+            "colour": r["colour"],
+            "series": r["series"],
+            "batteryCapacityKwh": r["battery_capacity_kwh"],
+            "capabilities": caps,
+            "active": int(r["active"]),
+        }
+
     def upsert_vehicle(self, data: dict[str, Any]) -> None:
         vin = str(data.get("vin") or "").strip().upper()
         if not vin:
             return
         existing = self.query_one("SELECT * FROM vehicles WHERE vin = ?", (vin,))
+
         def pick(key: str, alt: str | None = None) -> Any:
             val = data.get(key)
             if val is None and alt:
                 val = data.get(alt)
-            if val is None and existing:
+            if val is None and existing and key in existing.keys():
                 return existing[key]
             return val
 
+        raw_caps = data.get("capabilities")
+        caps_json: str | None
+        if isinstance(raw_caps, dict):
+            caps_json = json.dumps(raw_caps, ensure_ascii=False)
+        elif isinstance(data.get("capabilities_json"), str) and str(data["capabilities_json"]).strip():
+            caps_json = str(data["capabilities_json"])
+        elif existing and "capabilities_json" in existing.keys():
+            caps_json = existing["capabilities_json"]
+        else:
+            caps_json = None
+
         self.execute(
             """
-            INSERT OR REPLACE INTO vehicles (vin, name, brand, model, model_year, colour, series, battery_capacity_kwh, active)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR REPLACE INTO vehicles (
+              vin, name, brand, model, model_year, colour, series,
+              battery_capacity_kwh, capabilities_json, active
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 vin,
@@ -394,26 +452,27 @@ class Database:
                 pick("colour", "colorName"),
                 pick("series"),
                 pick("battery_capacity_kwh", "batteryCapacityKwh"),
+                caps_json,
                 int(pick("active") if pick("active") is not None else 1),
             ),
         )
 
+    def update_vehicle_name(self, vin: str, name: str | None) -> dict[str, Any] | None:
+        clean_vin = str(vin or "").strip().upper()
+        if not clean_vin:
+            return None
+        existing = self.query_one("SELECT * FROM vehicles WHERE vin = ?", (clean_vin,))
+        if not existing:
+            return None
+        cleaned = (name or "").strip()[:40]
+        db_name = cleaned if cleaned else None
+        self.execute("UPDATE vehicles SET name = ? WHERE vin = ?", (db_name, clean_vin))
+        updated = self.query_one("SELECT * FROM vehicles WHERE vin = ?", (clean_vin,))
+        return self._vehicle_row_to_dict(updated) if updated else None
+
     def list_vehicles(self) -> list[dict[str, Any]]:
         rows = self.query_all("SELECT * FROM vehicles WHERE active = 1 ORDER BY vin ASC")
-        return [
-            {
-                "vin": str(r["vin"]),
-                "name": r["name"],
-                "brand": r["brand"],
-                "model": r["model"],
-                "modelYear": r["model_year"],
-                "colour": r["colour"],
-                "series": r["series"],
-                "batteryCapacityKwh": r["battery_capacity_kwh"],
-                "active": int(r["active"]),
-            }
-            for r in rows
-        ]
+        return [self._vehicle_row_to_dict(r) for r in rows]
 
     def upsert_sample(self, sample: dict[str, Any]) -> None:
         vin = str(sample.get("vin") or "").strip().upper()
@@ -457,6 +516,20 @@ class Database:
             return json.loads(str(row["json"]))
         except json.JSONDecodeError:
             return None
+
+    def latest_sample_field(self, vin: str, field: str, scan_limit: int = 50) -> Any:
+        rows = self.query_all(
+            "SELECT json FROM samples WHERE vin = ? ORDER BY ts DESC LIMIT ?",
+            (vin.upper(), scan_limit),
+        )
+        for r in rows:
+            try:
+                obj = json.loads(str(r["json"]))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and obj.get(field) is not None:
+                return obj[field]
+        return None
 
     def latest_1hz_ts(self, vin: str) -> float | None:
         row = self.query_one("SELECT MAX(ts) AS max_ts FROM telemetry_1hz WHERE vin = ?", (vin.upper(),))

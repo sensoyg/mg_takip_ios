@@ -103,8 +103,30 @@ struct MgtVehicle: Codable, Identifiable, Hashable, Sendable {
     var colour: String?
     var series: String?
     var active: Int?
+    var capabilities: MgtVehicleCapabilities? = nil
 
     var id: String { vin }
+
+    static func == (lhs: MgtVehicle, rhs: MgtVehicle) -> Bool {
+        lhs.vin == rhs.vin &&
+            lhs.accountId == rhs.accountId &&
+            lhs.name == rhs.name &&
+            lhs.brand == rhs.brand &&
+            lhs.model == rhs.model &&
+            lhs.modelYear == rhs.modelYear &&
+            lhs.colour == rhs.colour &&
+            lhs.series == rhs.series &&
+            lhs.active == rhs.active &&
+            lhs.capabilities == rhs.capabilities
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(vin)
+        hasher.combine(name)
+        hasher.combine(model)
+        hasher.combine(series)
+        hasher.combine(active)
+    }
 
     var displayTitle: String {
         if let n = name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
@@ -119,6 +141,29 @@ struct MgtVehicle: Codable, Identifiable, Hashable, Sendable {
 
     var isDemo: Bool {
         vin.uppercased().hasPrefix("DEMO")
+    }
+
+    var isMg4Series: Bool {
+        let s = (series ?? "").uppercased()
+        let m = (model ?? "").uppercased()
+        let n = (name ?? "").uppercased()
+        return s.hasPrefix("EH32") || m.contains("MG4") || n.contains("MG4")
+    }
+
+    var hasSunroof: Bool? {
+        if let cap = capabilities?.sunroof { return cap }
+        return isMg4Series ? false : nil
+    }
+
+    var supportsRemoteWindows: Bool? {
+        if let cap = capabilities?.remoteWindows { return cap }
+        return isMg4Series ? false : nil
+    }
+
+    var hasEpb: Bool {
+        if let cap = capabilities?.epb { return cap }
+        let s = (series ?? "").uppercased()
+        return isMg4Series || s.hasPrefix("AH4EM") || s.hasPrefix("MZS3E") || s.hasPrefix("EC32") || s.hasPrefix("EP2") || s.hasPrefix("ZS EV")
     }
 
     var isComfortTrim: Bool {
@@ -249,12 +294,36 @@ struct MgtSample: Codable, Identifiable, Sendable {
     var lat: Double?
     var lon: Double?
     var heading: Double? = nil
+    var battTempC: Double? = nil
+    var sohPct: Double? = nil
+    var tyreFlTempC: Double? = nil
+    var tyreFrTempC: Double? = nil
+    var tyreRlTempC: Double? = nil
+    var tyreRrTempC: Double? = nil
+    var driveMode: String? = nil
+    var regenLevel: String? = nil
+    var hvacSetpointC: Double? = nil
 
     var id: String { "\(vin)-\(Int64(ts))" }
     var isCharging: Bool { charging == 1 }
     var isDcCharge: Bool { chargeCode == 10 || chargeCode == 11 || chargeCode == 12 }
     var isMoving: Bool { (speedKmh ?? 0) > 1.0 }
     var isPowered: Bool { engineOn == 1 || (powerMode ?? 0) > 0 }
+
+    /// Resolves Electronic Parking Brake (EPB) engagement safely for MG4 / EPB-equipped EVs
+    /// where `basicVehicleStatus.handBrake` often reports `0` while parked.
+    func resolvedHandbrakeEngaged(for vehicle: MgtVehicle?) -> Bool? {
+        if handbrake == 1 { return true }
+        let hasEpb = vehicle?.hasEpb ?? false
+        if hasEpb {
+            if isMoving { return false }
+            if locked == 1 || isCharging { return true }
+            if engineOn == 0 && (speedKmh ?? 0) <= 0.5 { return true }
+            if engineOn == 1 && handbrake == 0 { return false }
+        }
+        if handbrake == 0 { return false }
+        return nil
+    }
 
     var acInputKw: Double? {
         guard let v = chargeAcVoltageV, let a = chargeAcCurrentA, v > 0, a > 0 else { return nil }
@@ -296,14 +365,36 @@ struct MgtSample: Codable, Identifiable, Sendable {
         if out.tyreFrBar == nil { out.tyreFrBar = prev.tyreFrBar }
         if out.tyreRlBar == nil { out.tyreRlBar = prev.tyreRlBar }
         if out.tyreRrBar == nil { out.tyreRrBar = prev.tyreRrBar }
+        if out.tyreFlTempC == nil { out.tyreFlTempC = prev.tyreFlTempC }
+        if out.tyreFrTempC == nil { out.tyreFrTempC = prev.tyreFrTempC }
+        if out.tyreRlTempC == nil { out.tyreRlTempC = prev.tyreRlTempC }
+        if out.tyreRrTempC == nil { out.tyreRrTempC = prev.tyreRrTempC }
+        if out.battTempC == nil { out.battTempC = prev.battTempC }
+        if out.sohPct == nil { out.sohPct = prev.sohPct }
+        if out.driveMode == nil { out.driveMode = prev.driveMode }
+        if out.regenLevel == nil { out.regenLevel = prev.regenLevel }
+        if out.hvacSetpointC == nil { out.hvacSetpointC = prev.hvacSetpointC }
         if out.auxV == nil { out.auxV = prev.auxV }
         if out.locked == nil { out.locked = prev.locked }
+        if out.climateOn == nil { out.climateOn = prev.climateOn }
+        if out.batteryHeat == nil { out.batteryHeat = prev.batteryHeat }
+        if out.gunConnected == nil { out.gunConnected = prev.gunConnected }
+        if out.targetSoc == nil { out.targetSoc = prev.targetSoc }
+        if out.chargeCurrentLimitA == nil { out.chargeCurrentLimitA = prev.chargeCurrentLimitA }
         if out.seatHeatLeft == nil { out.seatHeatLeft = prev.seatHeatLeft }
         if out.seatHeatRight == nil { out.seatHeatRight = prev.seatHeatRight }
         if out.steeringHeat == nil { out.steeringHeat = prev.steeringHeat }
         if out.heading == nil { out.heading = prev.heading }
+        if out.extTempC == nil { out.extTempC = prev.extTempC }
+        if out.intTempC == nil { out.intTempC = prev.intTempC }
         if out.odometerKm == nil || (out.odometerKm ?? 0) <= 0, let prevOdo = prev.odometerKm, prevOdo > 0 {
             out.odometerKm = prevOdo
+        }
+        if out.soc == nil { out.soc = prev.soc }
+        if out.rangeKm == nil { out.rangeKm = prev.rangeKm }
+        if out.lat == nil || out.lon == nil, let pLat = prev.lat, let pLon = prev.lon {
+            out.lat = pLat
+            out.lon = pLon
         }
         return out
     }
@@ -319,11 +410,24 @@ struct MgtSample: Codable, Identifiable, Sendable {
             tyreFrBar != nil &&
             tyreRlBar != nil &&
             tyreRrBar != nil &&
+            tyreFlTempC != nil &&
+            tyreFrTempC != nil &&
+            tyreRlTempC != nil &&
+            tyreRrTempC != nil &&
+            battTempC != nil &&
+            sohPct != nil &&
             auxV != nil &&
             locked != nil &&
+            climateOn != nil &&
+            batteryHeat != nil &&
+            gunConnected != nil &&
+            targetSoc != nil &&
+            chargeCurrentLimitA != nil &&
             seatHeatLeft != nil &&
             seatHeatRight != nil &&
             steeringHeat != nil &&
+            extTempC != nil &&
+            intTempC != nil &&
             (odometerKm ?? 0) > 0
     }
 

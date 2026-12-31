@@ -42,11 +42,13 @@ struct ChartsView: View {
     }
 
     private enum TelemetryMetric: String, CaseIterable, Identifiable {
-        // Batarya (7)
+        // Batarya (9)
         case soc
         case rangeKm
         case batteryCapacityKwh
         case auxV
+        case battTempC
+        case sohPct
         case batteryHeat
         case fuelPct
         case fuelRangeKm
@@ -97,17 +99,21 @@ struct ChartsView: View {
         case sunroofOpen
         case handbrake
 
-        // Lastikler (4)
+        // Lastikler (8)
         case tyreFlBar
         case tyreFrBar
         case tyreRlBar
         case tyreRrBar
+        case tyreFlTempC
+        case tyreFrTempC
+        case tyreRlTempC
+        case tyreRrTempC
 
         var id: String { rawValue }
 
         var group: TelemetryGroup {
             switch self {
-            case .soc, .rangeKm, .batteryCapacityKwh, .auxV, .batteryHeat, .fuelPct, .fuelRangeKm:
+            case .soc, .rangeKm, .batteryCapacityKwh, .auxV, .battTempC, .sohPct, .batteryHeat, .fuelPct, .fuelRangeKm:
                 return .battery
             case .chargingPowerKw, .chargingVoltageV, .chargingCurrentA,
                  .chargeAcVoltageV, .chargeAcCurrentA, .acInputKw,
@@ -123,7 +129,8 @@ struct ChartsView: View {
                 return .comfort
             case .locked, .doorsOpen, .windowsOpen, .bootOpen, .bonnetOpen, .sunroofOpen, .handbrake:
                 return .state
-            case .tyreFlBar, .tyreFrBar, .tyreRlBar, .tyreRrBar:
+            case .tyreFlBar, .tyreFrBar, .tyreRlBar, .tyreRrBar,
+                 .tyreFlTempC, .tyreFrTempC, .tyreRlTempC, .tyreRrTempC:
                 return .tyres
             }
         }
@@ -134,6 +141,8 @@ struct ChartsView: View {
             case .rangeKm: return "Menzil"
             case .batteryCapacityKwh: return "Kapasite"
             case .auxV: return "12V Akü"
+            case .battTempC: return "Batarya Sıcaklığı"
+            case .sohPct: return "Batarya Sağlığı (SoH)"
             case .batteryHeat: return "Pil Isıtma"
             case .fuelPct: return "Yakıt"
             case .fuelRangeKm: return "Yakıt Menzili"
@@ -177,12 +186,16 @@ struct ChartsView: View {
             case .tyreFrBar: return "Sağ Ön"
             case .tyreRlBar: return "Sol Arka"
             case .tyreRrBar: return "Sağ Arka"
+            case .tyreFlTempC: return "Sol Ön Sıc."
+            case .tyreFrTempC: return "Sağ Ön Sıc."
+            case .tyreRlTempC: return "Sol Arka Sıc."
+            case .tyreRrTempC: return "Sağ Arka Sıc."
             }
         }
 
         func unit(pressureUnit: String) -> String {
             switch self {
-            case .soc, .fuelPct, .targetSoc: return "%"
+            case .soc, .sohPct, .fuelPct, .targetSoc: return "%"
             case .rangeKm, .fuelRangeKm, .odometerKm, .journeyDistanceKm, .mileageSinceChargeKm: return "km"
             case .batteryCapacityKwh, .energySinceChargeKwh: return "kWh"
             case .auxV, .chargingVoltageV, .chargeAcVoltageV: return "V"
@@ -190,7 +203,9 @@ struct ChartsView: View {
             case .chargingCurrentA, .chargeAcCurrentA, .chargeRequestedCurrentA, .chargeCurrentLimitA: return "A"
             case .chargeRemainingMin, .chargingDurationMin: return "dk"
             case .speedKmh: return "km/s"
-            case .extTempC, .intTempC: return "°C"
+            case .extTempC, .intTempC, .battTempC,
+                 .tyreFlTempC, .tyreFrTempC, .tyreRlTempC, .tyreRrTempC:
+                return "°C"
             case .tyreFlBar, .tyreFrBar, .tyreRlBar, .tyreRrBar: return pressureUnit
             case .doorsOpen, .windowsOpen: return "adet"
             case .seatHeatLeft, .seatHeatRight: return "svy"
@@ -207,7 +222,7 @@ struct ChartsView: View {
                 return pressureUnit == "bar" ? 2 : 0
             case .auxV, .acInputKw, .chargeLossKw, .energySinceChargeKwh:
                 return 2
-            case .soc, .batteryCapacityKwh, .chargingPowerKw, .chargingCurrentA,
+            case .soc, .sohPct, .battTempC, .batteryCapacityKwh, .chargingPowerKw, .chargingCurrentA,
                  .chargeAcCurrentA, .chargeRequestedCurrentA, .expectedPowerKw,
                  .journeyDistanceKm, .mileageSinceChargeKm, .extTempC, .intTempC:
                 return 1
@@ -216,12 +231,14 @@ struct ChartsView: View {
             }
         }
 
-        func value(in s: MgtSample, pressureUnit: String) -> Double? {
+        func value(in s: MgtSample, pressureUnit: String, vehicle: MgtVehicle?) -> Double? {
             switch self {
             case .soc: return s.soc
             case .rangeKm: return s.rangeKm
             case .batteryCapacityKwh: return s.batteryCapacityKwh
             case .auxV: return s.auxV
+            case .battTempC: return s.battTempC
+            case .sohPct: return s.sohPct
             case .batteryHeat: return s.batteryHeat.map(Double.init)
             case .fuelPct: return s.fuelPct
             case .fuelRangeKm: return s.fuelRangeKm
@@ -260,11 +277,15 @@ struct ChartsView: View {
             case .bootOpen: return s.bootOpen.map(Double.init)
             case .bonnetOpen: return s.bonnetOpen.map(Double.init)
             case .sunroofOpen: return s.sunroofOpen.map(Double.init)
-            case .handbrake: return s.handbrake.map(Double.init)
+            case .handbrake: return s.resolvedHandbrakeEngaged(for: vehicle).map { $0 ? 1.0 : 0.0 }
             case .tyreFlBar: return convertPressure(s.tyreFlBar, unit: pressureUnit)
             case .tyreFrBar: return convertPressure(s.tyreFrBar, unit: pressureUnit)
             case .tyreRlBar: return convertPressure(s.tyreRlBar, unit: pressureUnit)
             case .tyreRrBar: return convertPressure(s.tyreRrBar, unit: pressureUnit)
+            case .tyreFlTempC: return s.tyreFlTempC
+            case .tyreFrTempC: return s.tyreFrTempC
+            case .tyreRlTempC: return s.tyreRlTempC
+            case .tyreRrTempC: return s.tyreRrTempC
             }
         }
 
@@ -280,6 +301,7 @@ struct ChartsView: View {
         func formatValue(_ value: Double, pressureUnit: String) -> String {
             let num = CarFormatters.decimal(value, digits: digits(pressureUnit: pressureUnit))
             let u = unit(pressureUnit: pressureUnit)
+            if self == .handbrake { return value >= 0.5 ? "Çekili" : "Bırakılı" }
             if u == "%" { return "%\(num)" }
             if u == "durum" { return value >= 0.5 ? "Açık" : "Kapalı" }
             if u == "kod" { return num }
@@ -323,11 +345,15 @@ struct ChartsView: View {
 
     private var visibleGroupMetrics: [TelemetryMetric] {
         let isComfort = store.currentVehicle?.isComfortTrim == true
+        let hasSunroof = store.currentVehicle?.hasSunroof == true
         return selectedGroup.metrics.filter { metric in
             if metric == .fuelPct || metric == .fuelRangeKm {
                 return hasFuelData
             }
             if metric == .windowsOpen && isComfort {
+                return false
+            }
+            if metric == .sunroofOpen && !hasSunroof {
                 return false
             }
             return true
@@ -350,9 +376,10 @@ struct ChartsView: View {
     private var rawSeriesByMetric: [(metric: TelemetryMetric, points: [(ts: Double, value: Double)])] {
         let samples = filteredSamples
         let unit = pressureUnit
+        let vehicle = store.currentVehicle
         return selectedMetrics.map { metric in
             let pts = samples.compactMap { s -> (ts: Double, value: Double)? in
-                guard let v = metric.value(in: s, pressureUnit: unit), v.isFinite else { return nil }
+                guard let v = metric.value(in: s, pressureUnit: unit, vehicle: vehicle), v.isFinite else { return nil }
                 return (s.ts, v)
             }
             return (metric, pts)

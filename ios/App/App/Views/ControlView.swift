@@ -11,12 +11,14 @@ struct ControlView: View {
     private var sample: MgtSample? { store.currentSample }
     private var unit: String { store.settings.pressureUnit }
     private var isComfort: Bool { store.currentVehicle?.isComfortTrim == true }
+    private var supportsRemoteWindows: Bool { store.currentVehicle?.supportsRemoteWindows == true }
+    private var hasSunroof: Bool { store.currentVehicle?.hasSunroof == true }
     private var isLocked: Bool { sample?.locked == 1 }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 24) {
-                // Top-down rim-lit black MG4 with 4 corner tyre pressure pills
+                // Top-down rim-lit black MG4 with 4 corner tyre pressure + temperature pills
                 ZStack {
                     Image("mg4_control")
                         .resizable()
@@ -26,15 +28,15 @@ struct ControlView: View {
 
                     VStack {
                         HStack {
-                            tyrePill("Sol ön", bar: sample?.tyreFlBar)
+                            tyrePill("Sol ön", bar: sample?.tyreFlBar, tempC: sample?.tyreFlTempC ?? store.serverHealth?.tyres?.fl.tempC)
                             Spacer()
-                            tyrePill("Sağ ön", bar: sample?.tyreFrBar)
+                            tyrePill("Sağ ön", bar: sample?.tyreFrBar, tempC: sample?.tyreFrTempC ?? store.serverHealth?.tyres?.fr.tempC)
                         }
                         Spacer()
                         HStack {
-                            tyrePill("Sol arka", bar: sample?.tyreRlBar)
+                            tyrePill("Sol arka", bar: sample?.tyreRlBar, tempC: sample?.tyreRlTempC ?? store.serverHealth?.tyres?.rl.tempC)
                             Spacer()
-                            tyrePill("Sağ arka", bar: sample?.tyreRrBar)
+                            tyrePill("Sağ arka", bar: sample?.tyreRrBar, tempC: sample?.tyreRrTempC ?? store.serverHealth?.tyres?.rr.tempC)
                         }
                     }
                     .padding(.vertical, 64)
@@ -78,8 +80,8 @@ struct ControlView: View {
                 }
                 .padding(.horizontal, 20)
 
-                // Window controls (hidden on Comfort trim)
-                if !isComfort {
+                // Window controls (only when supported by vehicle hardware)
+                if !isComfort && supportsRemoteWindows {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("CAM KONTROLÜ")
                             .font(.caption2.weight(.semibold))
@@ -132,7 +134,7 @@ struct ControlView: View {
                             alert: (sample?.windowsOpen ?? 0) > 0
                         )
                     }
-                    if let sunroof = sample?.sunroofOpen {
+                    if hasSunroof, let sunroof = sample?.sunroofOpen {
                         statusRow(
                             "Sunroof",
                             sunroof == 1 ? "Açık" : "Kapalı",
@@ -151,7 +153,7 @@ struct ControlView: View {
                     )
                     statusRow(
                         "El freni",
-                        sample?.handbrake.map { $0 == 1 ? "Çekili" : "Bırakılı" } ?? "—"
+                        sample?.resolvedHandbrakeEngaged(for: store.currentVehicle).map { $0 ? "Çekili" : "Bırakılı" } ?? "—"
                     )
                     statusRow(
                         "12V akü",
@@ -204,13 +206,21 @@ struct ControlView: View {
         }
     }
 
-    private func tyrePill(_ label: String, bar: Double?) -> some View {
+    private func tyrePill(_ label: String, bar: Double?, tempC: Double?) -> some View {
         let abnormal = MgtAnalytics.isPressureAbnormal(bar: bar)
         return VStack(alignment: .leading, spacing: 2) {
-            Text(MgtAnalytics.formatPressure(bar: bar, unit: unit))
-                .font(.footnote.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(abnormal ? CarTheme.warning : CarTheme.textPrimary)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(MgtAnalytics.formatPressure(bar: bar, unit: unit))
+                    .font(.footnote.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(abnormal ? CarTheme.warning : CarTheme.textPrimary)
+                if let tempC, tempC.isFinite {
+                    Text("\(Int(tempC.rounded()))°C")
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textSecondary)
+                }
+            }
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(CarTheme.textTertiary)

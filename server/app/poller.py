@@ -25,8 +25,17 @@ class AdaptivePoller:
         self._wake = asyncio.Event()
         self._pending_vins: set[str] = set()
         self._task: asyncio.Task[None] | None = None
+        self._followup_tasks: dict[str, asyncio.Task[None]] = {}
+        self._capabilities_checked: set[str] = set()
         self._last_poll_at: dict[str, float] = {}
-        self.last_status: dict[str, Any] = {"running": False, "lastCycleAt": None, "lastError": None, "skippedLive": False}
+        self.last_status: dict[str, Any] = {
+            "running": False,
+            "lastCycleAt": None,
+            "nextPollAt": None,
+            "paused": False,
+            "lastError": None,
+            "skippedLive": False,
+        }
 
     def build_client(self) -> SaicClient | None:
         acct = self.db.get_json_kv("ismart.account")
@@ -62,6 +71,15 @@ class AdaptivePoller:
 
     async def stop(self) -> None:
         self.last_status["running"] = False
+        followup_tasks = list(self._followup_tasks.values())
+        self._followup_tasks.clear()
+        for task in followup_tasks:
+            task.cancel()
+        for task in followup_tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         if self._task:
             self._task.cancel()
             try:
@@ -74,6 +92,39 @@ class AdaptivePoller:
         if vin:
             self._pending_vins.add(vin.upper())
         self._wake.set()
+
+    def schedule_post_command_polls(self, vin: str, delays: tuple[float, ...] = (6.0, 15.0, 26.0)) -> None:
+        vin_up = vin.strip().upper()
+        if not vin_up:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        existing = self._followup_tasks.pop(vin_up, None)
+        if existing and not existing.done():
+            existing.cancel()
+
+        async def _run() -> None:
+            try:
+                elapsed = 0.0
+                for delay in delays:
+                    wait_s = max(0.0, float(delay) - elapsed)
+                    elapsed = float(delay)
+                    if wait_s > 0:
+                        await asyncio.sleep(wait_s)
+                    await self.poll_once(force=True, only_vins={vin_up})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Post-command verification poll failed for %s: %s", vin_up, exc)
+            finally:
+                if self._followup_tasks.get(vin_up) is task:
+                    self._followup_tasks.pop(vin_up, None)
+
+        task = loop.create_task(_run(), name=f"mgt-verify-{vin_up[-6:]}")
+        self._followup_tasks[vin_up] = task
 
     def _current_interval_sec(self) -> int:
         try:
@@ -88,6 +139,18 @@ class AdaptivePoller:
         return (night_min if is_night else idle_min) * 60
 
     async def poll_once(self, *, force: bool = False, only_vins: set[str] | None = None) -> dict[str, Any]:
+        settings = self.db.get_json_kv("server.settings") or {}
+        paused = bool(settings.get("dataPaused", False))
+        if paused and not force:
+            self.last_status.update(
+                {
+                    "paused": True,
+                    "nextPollAt": None,
+                    "skippedLive": False,
+                }
+            )
+            return {"ok": True, "paused": True, "polled": 0, "skipped": 0, "error": None}
+
         client = self.build_client()
         if client is None:
             return {"ok": False, "reason": "no_ismart"}
@@ -98,11 +161,30 @@ class AdaptivePoller:
         if not vehicles:
             return {"ok": False, "reason": "no_vehicles"}
 
+        missing_caps = [
+            v["vin"]
+            for v in vehicles
+            if v.get("capabilities") is None and v["vin"] not in self._capabilities_checked
+        ]
+        if missing_caps and hasattr(client, "list_vehicles"):
+            for mvin in missing_caps:
+                self._capabilities_checked.add(mvin)
+            try:
+                discovered = await client.list_vehicles()
+                if isinstance(discovered, list):
+                    for item in discovered:
+                        if isinstance(item, dict):
+                            self.db.upsert_vehicle(item)
+            except SaicError as err:
+                logger.warning("Capability backfill failed: %s", err)
+            except Exception as exc:
+                logger.warning("Unexpected capability backfill error: %s", exc)
+
         now_ms = time.time() * 1000.0
-        settings = self.db.get_json_kv("server.settings") or {}
         active_window_ms = (
             max(1, int(settings.get("mg4controlActiveWindowMin") or self.cfg.mg4control_active_window_min)) * 60_000.0
         )
+        interval_sec = self._current_interval_sec()
         polled = 0
         skipped = 0
         last_err: str | None = None
@@ -115,7 +197,7 @@ class AdaptivePoller:
                     skipped += 1
                     continue
                 last_p = self._last_poll_at.get(vin, 0.0)
-                if last_p and (now_ms - last_p) < self._current_interval_sec() * 1000.0 * 0.9:
+                if last_p and (now_ms - last_p) < interval_sec * 1000.0 * 0.9:
                     continue
             try:
                 sample = await client.fetch_status_and_charging(vin)
@@ -139,11 +221,13 @@ class AdaptivePoller:
         self.last_status.update(
             {
                 "lastCycleAt": now_ms,
+                "nextPollAt": None if paused else (now_ms + interval_sec * 1000.0),
+                "paused": paused,
                 "lastError": last_err,
                 "skippedLive": skipped > 0 and polled == 0,
             }
         )
-        return {"ok": last_err is None, "polled": polled, "skipped": skipped, "error": last_err}
+        return {"ok": last_err is None, "paused": paused, "polled": polled, "skipped": skipped, "error": last_err}
 
     async def _loop(self) -> None:
         while True:
@@ -161,7 +245,18 @@ class AdaptivePoller:
                 self.last_status["lastError"] = str(exc)
 
             self._wake.clear()
-            timeout = min(300, max(60, self._current_interval_sec()))
+            settings = self.db.get_json_kv("server.settings") or {}
+            paused = bool(settings.get("dataPaused", False))
+            if paused:
+                self.last_status["paused"] = True
+                self.last_status["nextPollAt"] = None
+                timeout = 300.0
+            else:
+                interval_sec = self._current_interval_sec()
+                timeout = float(min(300, max(60, interval_sec)))
+                if self.last_status.get("nextPollAt") is None:
+                    self.last_status["nextPollAt"] = time.time() * 1000.0 + interval_sec * 1000.0
+                self.last_status["paused"] = False
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=timeout)
             except asyncio.TimeoutError:

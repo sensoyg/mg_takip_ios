@@ -45,9 +45,117 @@ struct MgtVehicleProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<MgtVehicleEntry>) -> Void) {
-        let entry = loadEntry()
-        let nextUpdate = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
-        completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
+        let store = MgtSharedStore.shared
+        let cachedEntry = loadEntry()
+        guard let session = store.loadSession(),
+              session.mode == "server",
+              !session.demo,
+              !session.accountToken.isEmpty else {
+            let minutes = cachedEntry.snapshot.charging == true ? 5 : 15
+            let nextUpdate = Calendar.current.date(byAdding: .minute, value: minutes, to: Date()) ?? Date().addingTimeInterval(Double(minutes * 60))
+            completion(Timeline(entries: [cachedEntry], policy: .after(nextUpdate)))
+            return
+        }
+
+        Task {
+            var entry = cachedEntry
+            let client = MgtServerClient(serverUrl: session.effectiveServerUrl, token: session.accountToken)
+            if let overview = try? await client.fetchOverviewQuick(vin: session.vin.isEmpty ? nil : session.vin, timeoutSeconds: 8) {
+                let updatedSnap = Self.mergeOverview(overview, into: cachedEntry.snapshot, session: session)
+                store.saveSnapshot(updatedSnap)
+                store.setLastBackgroundRefreshAt(Date().timeIntervalSince1970 * 1000.0)
+                MgtLiveActivityManager.sync(with: updatedSnap)
+                entry = loadEntry()
+            }
+            let minutes = entry.snapshot.charging == true ? 5 : 15
+            let nextUpdate = Calendar.current.date(byAdding: .minute, value: minutes, to: Date()) ?? Date().addingTimeInterval(Double(minutes * 60))
+            completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
+        }
+    }
+
+    private static func mergeOverview(
+        _ overview: MgtServerOverview,
+        into current: WidgetSnapshot,
+        session: BackgroundSessionConfig
+    ) -> WidgetSnapshot {
+        var snap = current
+        let s = overview.latestSample
+        let hz = overview.latest1hz
+        let activeVin = overview.activeVin ?? s?.vin ?? hz?.vin ?? (session.vin.isEmpty ? snap.vin : session.vin)
+        let matchingVehicle = overview.vehicles.first { $0.vin == activeVin } ?? overview.vehicles.first
+
+        snap.empty = (s == nil && hz == nil && matchingVehicle == nil) ? current.empty : false
+        if let activeVin, !activeVin.isEmpty { snap.vin = activeVin }
+        if let title = matchingVehicle?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            snap.title = title
+        } else if (snap.title ?? "").isEmpty, !session.vehicleTitle.isEmpty {
+            snap.title = session.vehicleTitle
+        }
+
+        let sTs = s?.ts ?? 0
+        let hzTs = hz?.ts ?? 0
+        let hzIsNewer = hzTs > sTs
+
+        if let soc = hzIsNewer ? (hz?.soc ?? s?.soc) : (s?.soc ?? hz?.soc) {
+            snap.soc = soc
+        }
+        if let range = hzIsNewer ? (hz?.rangeKm ?? s?.rangeKm) : (s?.rangeKm ?? hz?.rangeKm) {
+            snap.rangeKm = range
+        }
+        if let target = s?.targetSoc {
+            snap.targetSoc = target
+        }
+        if let locked = s?.locked {
+            snap.locked = locked
+            snap.lockCommand = locked == 1 ? "unlock" : "lock"
+            snap.lockLabel = locked == 1 ? "Kilidi aç" : "Kilitle"
+        }
+        if let climate = s?.climateOn {
+            snap.climateOn = climate
+            snap.climateCommand = climate == 1 ? "climate_off" : "climate_on"
+            snap.climateLabel = climate == 1 ? "Klima kapat" : "Klima aç"
+        }
+
+        let rawCharging = hzIsNewer ? (hz?.charging ?? s?.charging) : (s?.charging ?? hz?.charging)
+        if let rawCharging, rawCharging == 0 || rawCharging == 1 {
+            let isChg = rawCharging == 1
+            snap.charging = isChg
+            snap.chargeCommand = isChg ? "charge_stop" : "charge_start"
+            snap.chargeLabel = isChg ? "Şarjı durdur" : "Şarjı başlat"
+            if !isChg {
+                snap.chargingPowerKw = 0
+                snap.chargeRemainingMin = nil
+                snap.etaLabel = nil
+            }
+        }
+        if let gun = s?.gunConnected, gun == 0 || gun == 1 {
+            snap.gunConnected = gun == 1
+        }
+        if snap.charging == true {
+            if let hzPow = hz?.powerKw, hzIsNewer {
+                snap.chargingPowerKw = abs(hzPow)
+            } else if let sPow = s?.chargingPowerKw {
+                snap.chargingPowerKw = abs(sPow)
+            }
+            if let rem = s?.chargeRemainingMin, rem > 0 {
+                snap.chargeRemainingMin = rem
+                let eta = Date().addingTimeInterval(rem * 60)
+                let f = DateFormatter()
+                f.dateFormat = "HH:mm"
+                snap.etaLabel = f.string(from: eta)
+            }
+        }
+        if let isDc = hz?.isDc, hzIsNewer {
+            snap.isDc = isDc == 1
+        } else if let code = s?.chargeCode {
+            snap.isDc = code == 10 || code == 11 || code == 12
+        }
+        if let speed = hzIsNewer ? (hz?.speedKmh ?? s?.speedKmh) : (s?.speedKmh ?? hz?.speedKmh) {
+            snap.driving = speed > 1.0
+        }
+        let newestTs = max(sTs, hzTs)
+        snap.updatedAt = newestTs > 0 ? newestTs : (Date().timeIntervalSince1970 * 1000.0)
+        return snap
     }
 
     private func loadEntry() -> MgtVehicleEntry {

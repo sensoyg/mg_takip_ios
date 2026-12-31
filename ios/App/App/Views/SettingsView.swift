@@ -173,13 +173,45 @@ struct SettingsView: View {
             // Öz-Sunucu Yönetimi (Self-Hosted Only)
             if store.isServerMode {
                 Section("Öz-Sunucu Yönetimi") {
+                    if let err = store.serverError, !err.isEmpty {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(CarTheme.warning)
+                            Text(err)
+                                .font(.footnote)
+                                .foregroundStyle(CarTheme.warning)
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    if let ov = store.serverOverview {
+                        infoRow("iSmart durumu", ismartStatusLabel(ov.ismart.status))
+                        infoRow("Sunucu poller", serverPollerLabel(ov.poller, mg4Live: ov.mg4controlLive))
+                        infoRow(
+                            "Sonraki sunucu çekimi",
+                            (ov.poller.paused || store.settings.dataPaused)
+                                ? "Duraklatıldı"
+                                : CarFormatters.timeString(ms: ov.poller.nextPollAt ?? store.nextPollAt)
+                        )
+                        infoRow(
+                            "MG4Control son veri",
+                            ov.mg4controlLastSeenAt.map {
+                                CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: $0 / 1000.0))
+                            } ?? "Henüz yok"
+                        )
+                        infoRow("Sunucu DB", formatBytes(Int64(ov.storage.dbSizeBytes)))
+                        infoRow("1 Hz kayıt", "\(ov.totals.raw1hzPoints)")
+                    }
+
                     Button {
                         Task {
-                            await store.refreshServerData()
+                            await store.refreshServerData(notifyOnError: true)
                             await store.refreshDeviceKeys()
                             await store.refreshBackups()
                             syncDraftsFromStore()
-                            store.showToast("Sunucu verileri yenilendi.")
+                            if store.serverError == nil {
+                                store.showToast("Sunucu verileri yenilendi.")
+                            }
                         }
                     } label: {
                         HStack {
@@ -542,34 +574,38 @@ struct SettingsView: View {
                 .tint(CarTheme.charging)
 
                 Toggle(
-                    "Veri toplamayı duraklat",
+                    store.isServerMode ? "Sunucu veri toplamayı duraklat" : "Veri toplamayı duraklat",
                     isOn: Binding(
                         get: { store.settings.dataPaused },
-                        set: { val in store.updateSettings { $0.dataPaused = val } }
+                        set: { val in
+                            Task { await store.setServerDataPaused(val) }
+                        }
                     )
                 )
                 .tint(CarTheme.warning)
 
-                infoRow("Toplam ölçüm", "\(store.currentSamples.count)")
-                infoRow(
-                    "Veritabanı boyutu",
-                    ByteCountFormatter.string(fromByteCount: store.dbSizeBytes, countStyle: .file)
-                )
-                infoRow(
-                    "En eski ölçüm",
-                    store.oldestSampleTs.map {
-                        CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: $0 / 1000.0))
-                    } ?? "—"
-                )
-                infoRow(
-                    "Son 30 gün API",
-                    "\(store.apiUsage.requests) istek · \(formatBytes(Int64(store.apiUsage.bytes))) · \(store.apiUsage.errors) hata"
-                )
+                if !store.isServerMode {
+                    infoRow("Toplam ölçüm", "\(store.currentSamples.count)")
+                    infoRow(
+                        "Veritabanı boyutu",
+                        ByteCountFormatter.string(fromByteCount: store.dbSizeBytes, countStyle: .file)
+                    )
+                    infoRow(
+                        "En eski ölçüm",
+                        store.oldestSampleTs.map {
+                            CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: $0 / 1000.0))
+                        } ?? "—"
+                    )
+                    infoRow(
+                        "Son 30 gün API",
+                        "\(store.apiUsage.requests) istek · \(formatBytes(Int64(store.apiUsage.bytes))) · \(store.apiUsage.errors) hata"
+                    )
 
-                Button("Eski ölçümleri temizle") {
-                    store.pruneOldSamples()
+                    Button("Eski ölçümleri temizle") {
+                        store.pruneOldSamples()
+                    }
+                    .foregroundStyle(CarTheme.textPrimary)
                 }
-                .foregroundStyle(CarTheme.textPrimary)
 
                 Button("Yerel önbelleği temizle", role: .destructive) {
                     showClearCacheConfirm = true
@@ -650,6 +686,22 @@ struct SettingsView: View {
     private var modeLabel: String {
         if store.isDemo { return "Demo" }
         return store.isServerMode ? "Öz-Sunucu" : "Telefon-yerel (iSmart)"
+    }
+
+    private func ismartStatusLabel(_ status: String) -> String {
+        switch status.lowercased() {
+        case "ok": return "Bağlı"
+        case "auth_failed": return "Giriş Hatası"
+        case "unconfigured": return "Ayarlanmadı"
+        default: return status
+        }
+    }
+
+    private func serverPollerLabel(_ poller: MgtServerPollerStatus, mg4Live: Bool) -> String {
+        if poller.paused || store.settings.dataPaused { return "Duraklatıldı" }
+        if mg4Live { return "MG4Control canlı" }
+        if poller.running { return "Aktif" }
+        return "Beklemede"
     }
 
     private func syncDraftsFromStore() {

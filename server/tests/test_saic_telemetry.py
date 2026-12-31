@@ -216,3 +216,57 @@ def test_steering_wheel_heat_command_payload(
 
     assert calls == [(sha256_hex(VIN), "8", [(24, [expected_on])])]
     assert "Direksiyon" in msg
+
+
+def test_parse_vehicle_capabilities_mg4_luxury_2023() -> None:
+    from app.saic.client import parse_vehicle_capabilities
+
+    caps = parse_vehicle_capabilities(
+        {
+            "series": "EH32",
+            "modelName": "MG4 Luxury",
+            "vehicleModelConfiguration": [
+                {"itemCode": "S35", "itemValue": "0"},
+                {"itemCode": "HeatedSeat", "itemValue": "2"},
+                {"itemCode": "BType", "itemValue": "1"},
+                {"itemCode": "WINDOW", "itemValue": "0000"},
+            ],
+        }
+    )
+    assert caps["sunroof"] is False
+    assert caps["remoteWindows"] is False
+    assert caps["frontHeatedSeats"] is True
+    assert caps["rearHeatedSeats"] is False
+    assert caps["targetSoc"] is True
+    assert caps["epb"] is True
+
+
+def test_charge_current_and_target_soc_preserve_paired_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = SaicClient(region="TR", username="user@example.com", password="pw", token="fake-token")
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        posted.append((path, payload))
+        return {}
+
+    async def fake_get_settings(vin: str) -> dict[str, Any]:
+        return {"bmsOnBdChrgTrgtSOCDspCmd": 5}  # 80%
+
+    monkeypatch.setattr(client, "_post_json_with_event_id", fake_post)
+    monkeypatch.setattr(client, "get_charging_settings", fake_get_settings)
+
+    # Explicit targetSoc preserved
+    asyncio.run(client.execute_command(VIN, "charge_current", {"currentLimitA": 8, "targetSoc": 90}))
+    assert posted[-1][1]["altngChrgCrntReq"] == 2
+    assert posted[-1][1]["onBdChrgTrgtSOCReq"] == 6
+
+    # Missing targetSoc falls back to get_charging_settings -> code 5
+    asyncio.run(client.execute_command(VIN, "charge_current", {"currentLimitA": 16}))
+    assert posted[-1][1]["altngChrgCrntReq"] == 3
+    assert posted[-1][1]["onBdChrgTrgtSOCReq"] == 5
+
+    # target_soc preserves explicit currentLimitA
+    asyncio.run(client.execute_command(VIN, "target_soc", {"targetSoc": 80, "currentLimitA": 6}))
+    assert posted[-1][1]["onBdChrgTrgtSOCReq"] == 5
+    assert posted[-1][1]["altngChrgCrntReq"] == 1
+

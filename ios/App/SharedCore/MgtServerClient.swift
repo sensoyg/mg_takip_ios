@@ -261,6 +261,63 @@ public final class MgtServerClient: @unchecked Sendable {
         )
     }
 
+    public func fetchOverviewQuick(vin: String? = nil, timeoutSeconds: TimeInterval = 8) async throws -> MgtServerOverview {
+        guard !serverUrl.isEmpty else {
+            throw MgtSaicError.network("Geçersiz sunucu adresi.")
+        }
+        guard !token.isEmpty else {
+            throw MgtSaicError.authFailed("Sunucu oturumu yok.")
+        }
+        var items: [URLQueryItem] = []
+        if let vin, !vin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "vin", value: vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+        }
+        let url = try makeURL(path: "/api/v1/overview", queryItems: items)
+        var req = URLRequest(url: url, timeoutInterval: timeoutSeconds)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeoutSeconds
+        cfg.timeoutIntervalForResource = max(timeoutSeconds + 2, 10)
+        let quickSession = URLSession(configuration: cfg)
+        defer { quickSession.finishTasksAndInvalidate() }
+
+        let (data, response) = try await quickSession.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw MgtSaicError.network("Geçersiz sunucu yanıtı.")
+        }
+        if http.statusCode == 401 {
+            throw MgtSaicError.authFailed("Sunucu oturumu geçersiz.")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MgtSaicError.network(extractServerError(from: data) ?? "Sunucu hatası (\(http.statusCode)).")
+        }
+        return try JSONDecoder().decode(MgtServerOverview.self, from: data)
+    }
+
+    public func requestServerPoll(vin: String) async throws -> String {
+        try await callAction(action: "refresh", payload: ["vin": vin])
+    }
+
+    private struct VehiclePatchBody: Encodable {
+        var name: String?
+    }
+
+    public func updateVehicleName(vin: String, name: String?) async throws -> MgtServerVehicle {
+        let encodedVin = pathEncode(vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+        let cleaned = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = VehiclePatchBody(name: (cleaned?.isEmpty == false) ? String(cleaned!.prefix(40)) : nil)
+        let body = try JSONEncoder().encode(payload)
+        let res = try await sendAuthorizedJSON(
+            method: "PATCH",
+            path: "/api/v1/vehicles/\(encodedVin)",
+            bodyData: body,
+            as: MgtServerVehiclePatchResponse.self
+        )
+        return res.vehicle
+    }
+
     public func fetchTrips(
         vin: String? = nil,
         limit: Int = 500,

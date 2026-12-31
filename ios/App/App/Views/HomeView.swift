@@ -500,9 +500,9 @@ struct HomeView: View {
 
     private var reportsSubtitle: String {
         if let soh = store.serverHealth?.latestSohPct {
-            return "Sağlık %\(CarFormatters.decimal(soh, digits: 1)) · Lastikler ve aylık maliyet"
+            return "Sağlık %\(CarFormatters.decimal(soh, digits: 1)) · Batarya ve aylık maliyet"
         }
-        return "Sağlık, lastikler ve aylık maliyet"
+        return "Batarya sağlığı ve aylık maliyet"
     }
 }
 
@@ -596,7 +596,18 @@ struct VehicleInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var nameDraft = ""
 
+    private var nextDataLabel: String {
+        if store.isServerMode {
+            if store.serverOverview?.poller.paused == true || store.settings.dataPaused {
+                return "Duraklatıldı"
+            }
+            return CarFormatters.timeString(ms: store.serverOverview?.poller.nextPollAt ?? store.nextPollAt)
+        }
+        return CarFormatters.timeString(ms: store.nextPollAt)
+    }
+
     var body: some View {
+        let sample = store.currentSample
         NavigationStack {
             List {
                 if let vin = store.currentVehicle?.vin {
@@ -626,16 +637,29 @@ struct VehicleInfoSheet: View {
                 }
 
                 Section {
-                    infoRow("Son veri", CarFormatters.timeString(ms: store.currentSample?.ts))
-                    infoRow("Bir sonraki veri", CarFormatters.timeString(ms: store.nextPollAt))
+                    infoRow("Son veri", CarFormatters.timeString(ms: sample?.ts))
+                    infoRow("Bir sonraki veri", nextDataLabel)
+                    if store.isServerMode, let mg4Ts = store.serverOverview?.mg4controlLastSeenAt {
+                        infoRow("MG4Control son veri", CarFormatters.timeString(ms: mg4Ts))
+                    }
                     infoRow(
                         "Kilometre",
-                        store.currentSample?.odometerKm.map { "\(Int($0.rounded())) km" } ?? "—"
+                        sample?.odometerKm.map { "\(Int($0.rounded())) km" } ?? "—"
                     )
                     infoRow(
                         "12V yardımcı akü",
-                        store.currentSample?.auxV.map { "\(CarFormatters.decimal($0, digits: 1)) V" } ?? "—"
+                        sample?.auxV.map { "\(CarFormatters.decimal($0, digits: 1)) V" } ?? "—"
                     )
+                    if let bt = sample?.battTempC {
+                        infoRow("Batarya sıcaklığı", "\(CarFormatters.decimal(bt, digits: 1)) °C")
+                    }
+                    if let soh = sample?.sohPct ?? store.serverHealth?.latestSohPct {
+                        infoRow("Batarya sağlığı (SoH)", "%\(CarFormatters.decimal(soh, digits: 1))")
+                    }
+                    if let mode = sample?.driveMode, !mode.isEmpty {
+                        let regen = sample?.regenLevel.flatMap { $0.isEmpty ? nil : $0 }
+                        infoRow("Sürüş / Rejen", regen.map { "\(mode) · \($0)" } ?? mode)
+                    }
                     infoRow("VIN", store.currentVehicle.map { "…\($0.vin.suffix(6))" } ?? "—")
                 }
                 .listRowBackground(CarTheme.surface)

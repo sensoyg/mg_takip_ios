@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import math
 import time
 import xml.etree.ElementTree as ET
@@ -13,8 +14,16 @@ from .cost import compute_weighted_energy_price, default_charge_unit_price, reca
 from .db import Database
 from .saic.telemetry import is_valid_coordinate
 
-CHARGE_GAP_MS = 10 * 60_000.0  # matches MG4Control REPRISE_MS (10 min)
-TRIP_GAP_MS = 15 * 60_000.0
+logger = logging.getLogger("mgtakip.telemetry")
+
+CHARGE_GAP_MS = 10 * 60_000.0  # legacy alias
+DC_CHARGE_GAP_MS = 15 * 60_000.0
+AC_CHARGE_SLEEP_GAP_MS = 120 * 60_000.0  # covers 20 min daytime & 60 min night poller wakes
+TRIP_GAP_MS = 20 * 60_000.0
+READY_TRIP_GAP_MS = 30 * 60_000.0
+READY_STREAM_GAP_MS = 10_000.0  # active 1 Hz READY stream (legacy APK compatibility)
+CHARGE_SAME_LOCATION_KM = 0.35
+DEFAULT_BATTERY_CAPACITY_KWH = 61.7
 ELEVATION_THRESHOLD_M = 5.0  # matches MG4Control TripCurve.ELEVATION_THRESHOLD_M
 SAMPLE_BUCKET_MS = 60_000.0  # 1-minute unified sample for /api/mobile/sync
 
@@ -90,6 +99,10 @@ def normalize_point(raw: dict[str, Any]) -> dict[str, Any] | None:
         lat = lon = None
     charging = _opt_int(_pick(raw, "charging", "isCharging", "is_charging"))
     is_dc = _opt_int(_pick(raw, "isDc", "is_dc", "dcfc", "isDcfc"))
+    raw_ready = _opt_int(_pick(raw, "ready", "isReady", "is_ready"))
+    ready = raw_ready if raw_ready in (0, 1) else None
+    raw_sid = _pick(raw, "readySessionId", "ready_session_id")
+    ready_session_id = str(raw_sid).strip()[:80] if isinstance(raw_sid, str) and raw_sid.strip() else None
     return {
         "ts": ts,
         "lat": lat,
@@ -122,7 +135,18 @@ def normalize_point(raw: dict[str, Any]) -> dict[str, Any] | None:
         "drive_mode": _pick(raw, "driveMode", "drive_mode"),
         "regen_level": _pick(raw, "regenLevel", "regen_level"),
         "hvac_setpoint_c": _opt_float(_pick(raw, "hvacSetpointC", "hvac_setpoint_c")),
+        "ready": ready,
+        "ready_session_id": ready_session_id,
     }
+
+
+def _vehicle_battery_capacity_kwh(conn: Any, vin: str) -> float:
+    row = conn.execute("SELECT battery_capacity_kwh FROM vehicles WHERE vin = ?", (vin.upper(),)).fetchone()
+    if row and row["battery_capacity_kwh"] is not None:
+        val = float(row["battery_capacity_kwh"])
+        if 10.0 <= val <= 200.0:
+            return val
+    return DEFAULT_BATTERY_CAPACITY_KWH
 
 
 def _recompute_charge_summary(conn: Any, db: Database, cfg: ServerConfig, charge_id: str, vin: str) -> None:
@@ -147,16 +171,21 @@ def _recompute_charge_summary(conn: Any, db: Database, cfg: ServerConfig, charge
     sohs = [float(r["soh_pct"]) for r in rows if r["soh_pct"] is not None]
     is_dc = 1 if any(int(r["is_dc"] or 0) == 1 for r in rows) or (powers and max(powers) > 22.0) else 0
 
-    # Trapezoidal integration of kW over dt (hours) for accurate charge energy
+    # Trapezoidal integration of kW over dt (hours), allowing up to 2.1h sleep gaps within a merged session
     energy_kwh = 0.0
     if len(rows) >= 2:
         for prev, curr in zip(rows, rows[1:]):
             dt_h = (float(curr["ts"]) - float(prev["ts"])) / 3_600_000.0
-            if 0 < dt_h <= 0.25:
+            if 0 < dt_h <= 2.1:
                 p0 = abs(float(prev["power_kw"])) if prev["power_kw"] is not None else 0.0
                 p1 = abs(float(curr["power_kw"])) if curr["power_kw"] is not None else 0.0
                 energy_kwh += ((p0 + p1) / 2.0) * dt_h
     energy_kwh = round(energy_kwh, 3)
+
+    # Fallback to ΔSoC * battery capacity when power samples are missing/zero across sleep wakes
+    if energy_kwh < 0.05 and len(socs) >= 2 and socs[-1] > socs[0]:
+        cap_kwh = _vehicle_battery_capacity_kwh(conn, vin)
+        energy_kwh = round(((socs[-1] - socs[0]) / 100.0) * cap_kwh, 3)
 
     lat = next((float(r["lat"]) for r in rows if r["lat"] is not None), None)
     lon = next((float(r["lon"]) for r in rows if r["lon"] is not None), None)
@@ -327,46 +356,215 @@ def _recompute_trip_summary(conn: Any, db: Database, cfg: ServerConfig, trip_id:
     )
 
 
-def _find_or_create_session(conn: Any, table: str, vin: str, ts: float, gap_ms: float, prefix: str, **extras: Any) -> str:
-    row = conn.execute(
-        f"""
-        SELECT id, end_ts, start_ts
-        FROM {table}
-        WHERE vin = ? AND start_ts <= ? AND COALESCE(end_ts, start_ts) >= ?
-        ORDER BY start_ts DESC LIMIT 1
+def _has_charge_continuity(
+    conn: Any,
+    vin: str,
+    prev_end_ts: float,
+    next_ts: float,
+    prev_lat: float | None,
+    prev_lon: float | None,
+    next_lat: float | None,
+    next_lon: float | None,
+    prev_end_soc: float | None,
+    next_soc: float | None,
+) -> bool:
+    if next_ts > prev_end_ts:
+        trip_between = conn.execute(
+            """
+            SELECT 1 FROM trips
+            WHERE vin = ? AND COALESCE(distance_km, 0) >= 0.3
+              AND start_ts >= ? AND start_ts <= ?
+            LIMIT 1
+            """,
+            (vin, prev_end_ts, next_ts),
+        ).fetchone()
+        if trip_between:
+            return False
+
+        odo_row = conn.execute(
+            """
+            SELECT MIN(odometer_km) AS min_odo, MAX(odometer_km) AS max_odo
+            FROM telemetry_1hz
+            WHERE vin = ? AND ts >= ? AND ts <= ? AND odometer_km IS NOT NULL AND odometer_km > 0
+            """,
+            (vin, prev_end_ts, next_ts),
+        ).fetchone()
+        if odo_row and odo_row["min_odo"] is not None and odo_row["max_odo"] is not None:
+            if float(odo_row["max_odo"]) - float(odo_row["min_odo"]) > 0.5:
+                return False
+
+    if (
+        prev_lat is not None
+        and prev_lon is not None
+        and next_lat is not None
+        and next_lon is not None
+    ):
+        if _haversine_km(prev_lat, prev_lon, next_lat, next_lon) > CHARGE_SAME_LOCATION_KM:
+            return False
+
+    if prev_end_soc is not None and next_soc is not None:
+        if next_soc < prev_end_soc - 2.0:
+            return False
+
+    return True
+
+
+def _find_or_create_charge_session(conn: Any, vin: str, pt: dict[str, Any]) -> str:
+    ts = float(pt["ts"])
+    is_dc = 1 if int(pt["is_dc"] or 0) == 1 else 0
+    gap_ms = DC_CHARGE_GAP_MS if is_dc == 1 else AC_CHARGE_SLEEP_GAP_MS
+
+    rows = conn.execute(
+        """
+        SELECT id, start_ts, end_ts, lat, lon, end_soc, start_soc
+        FROM charges
+        WHERE vin = ? AND is_dc = ? AND start_ts <= ? AND COALESCE(end_ts, start_ts) >= ?
+        ORDER BY COALESCE(end_ts, start_ts) DESC
+        LIMIT 5
         """,
-        (vin, ts + gap_ms, ts - gap_ms),
-    ).fetchone()
-    if row:
-        sid = str(row["id"])
+        (vin, is_dc, ts + gap_ms, ts - gap_ms),
+    ).fetchall()
+
+    for row in rows:
         cur_start = float(row["start_ts"])
         cur_end = float(row["end_ts"] if row["end_ts"] is not None else cur_start)
+        prev_soc = row["end_soc"] if row["end_soc"] is not None else row["start_soc"]
+        if ts > cur_end:
+            ok = _has_charge_continuity(
+                conn,
+                vin,
+                cur_end,
+                ts,
+                float(row["lat"]) if row["lat"] is not None else None,
+                float(row["lon"]) if row["lon"] is not None else None,
+                pt["lat"],
+                pt["lon"],
+                float(prev_soc) if prev_soc is not None else None,
+                pt["soc"],
+            )
+            if not ok:
+                continue
+        elif ts < cur_start:
+            ok = _has_charge_continuity(
+                conn,
+                vin,
+                ts,
+                cur_start,
+                pt["lat"],
+                pt["lon"],
+                float(row["lat"]) if row["lat"] is not None else None,
+                float(row["lon"]) if row["lon"] is not None else None,
+                pt["soc"],
+                float(row["start_soc"]) if row["start_soc"] is not None else None,
+            )
+            if not ok:
+                continue
+
+        sid = str(row["id"])
         new_start = min(cur_start, ts)
         new_end = max(cur_end, ts)
         if new_start != cur_start or new_end != cur_end:
             conn.execute(
-                f"UPDATE {table} SET start_ts = ?, end_ts = ? WHERE id = ?",
+                "UPDATE charges SET start_ts = ?, end_ts = ? WHERE id = ?",
                 (new_start, new_end, sid),
             )
         return sid
-    session_id = f"{prefix}_{vin[-6:]}_{int(ts)}"
+
+    session_id = f"chg_{vin[-6:]}_{int(ts)}"
     now_ms = time.time() * 1000.0
-    if table == "charges":
-        conn.execute(
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO charges (id, vin, source, start_ts, end_ts, is_dc, updated_at)
+        VALUES (?, ?, 'mg4control', ?, ?, ?, ?)
+        """,
+        (session_id, vin, ts, ts, is_dc, now_ms),
+    )
+    return session_id
+
+
+def _trip_boundary_broken(conn: Any, vin: str, prev_ts: float, next_ts: float) -> bool:
+    if next_ts <= prev_ts:
+        return False
+    breaker = conn.execute(
+        """
+        SELECT 1 FROM telemetry_1hz
+        WHERE vin = ? AND ts > ? AND ts < ? AND (charging = 1 OR ready = 0)
+        LIMIT 1
+        """,
+        (vin, prev_ts, next_ts),
+    ).fetchone()
+    return breaker is not None
+
+
+def _find_or_create_trip_session(
+    conn: Any,
+    vin: str,
+    ts: float,
+    *,
+    gap_ms: float = TRIP_GAP_MS,
+    ready_session_id: str | None = None,
+) -> str:
+    if ready_session_id:
+        existing_sid = conn.execute(
             """
-            INSERT OR IGNORE INTO charges (id, vin, source, start_ts, end_ts, is_dc, updated_at)
-            VALUES (?, ?, 'mg4control', ?, ?, ?, ?)
+            SELECT trip_id FROM telemetry_1hz
+            WHERE vin = ? AND ready_session_id = ? AND trip_id IS NOT NULL
+            ORDER BY ts DESC LIMIT 1
             """,
-            (session_id, vin, ts, ts, int(extras.get("is_dc") or 0), now_ms),
-        )
-    else:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO trips (id, vin, source, start_ts, end_ts, updated_at)
-            VALUES (?, ?, 'mg4control', ?, ?, ?)
-            """,
-            (session_id, vin, ts, ts, now_ms),
-        )
+            (vin, ready_session_id),
+        ).fetchone()
+        if existing_sid and existing_sid["trip_id"]:
+            sid = str(existing_sid["trip_id"])
+            t_row = conn.execute("SELECT start_ts, end_ts FROM trips WHERE id = ?", (sid,)).fetchone()
+            if t_row:
+                cur_start = float(t_row["start_ts"])
+                cur_end = float(t_row["end_ts"] if t_row["end_ts"] is not None else cur_start)
+                new_start = min(cur_start, ts)
+                new_end = max(cur_end, ts)
+                if new_start != cur_start or new_end != cur_end:
+                    conn.execute(
+                        "UPDATE trips SET start_ts = ?, end_ts = ? WHERE id = ?",
+                        (new_start, new_end, sid),
+                    )
+                return sid
+
+    rows = conn.execute(
+        """
+        SELECT id, start_ts, end_ts
+        FROM trips
+        WHERE vin = ? AND start_ts <= ? AND COALESCE(end_ts, start_ts) >= ?
+        ORDER BY COALESCE(end_ts, start_ts) DESC
+        LIMIT 5
+        """,
+        (vin, ts + gap_ms, ts - gap_ms),
+    ).fetchall()
+
+    for row in rows:
+        cur_start = float(row["start_ts"])
+        cur_end = float(row["end_ts"] if row["end_ts"] is not None else cur_start)
+        if ts > cur_end and _trip_boundary_broken(conn, vin, cur_end, ts):
+            continue
+        if ts < cur_start and _trip_boundary_broken(conn, vin, ts, cur_start):
+            continue
+        sid = str(row["id"])
+        new_start = min(cur_start, ts)
+        new_end = max(cur_end, ts)
+        if new_start != cur_start or new_end != cur_end:
+            conn.execute(
+                "UPDATE trips SET start_ts = ?, end_ts = ? WHERE id = ?",
+                (new_start, new_end, sid),
+            )
+        return sid
+
+    session_id = f"trp_{vin[-6:]}_{int(ts)}"
+    now_ms = time.time() * 1000.0
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO trips (id, vin, source, start_ts, end_ts, updated_at)
+        VALUES (?, ?, 'mg4control', ?, ?, ?)
+        """,
+        (session_id, vin, ts, ts, now_ms),
+    )
     return session_id
 
 
@@ -394,25 +592,75 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
     latest_point: dict[str, Any] | None = None
 
     with db.transaction() as conn:
+        active_trip_id: str | None = None
+        last_trip_pt_ts: float | None = None
+        if points:
+            prev_row = conn.execute(
+                """
+                SELECT ts, trip_id, charging, ready
+                FROM telemetry_1hz
+                WHERE vin = ? AND ts < ?
+                ORDER BY ts DESC LIMIT 1
+                """,
+                (raw_vin, points[0]["ts"]),
+            ).fetchone()
+            if prev_row and prev_row["trip_id"] and int(prev_row["charging"] or 0) != 1 and prev_row["ready"] != 0:
+                active_trip_id = str(prev_row["trip_id"])
+                last_trip_pt_ts = float(prev_row["ts"])
+
         for pt in points:
             ts = pt["ts"]
             charging = pt["charging"] == 1
-            moving = (
-                not charging
-                and (
+            trip_id: str | None = None
+            charge_id: str | None = None
+            if charging:
+                charge_id = _find_or_create_charge_session(conn, raw_vin, pt)
+                touched_charges.add(charge_id)
+                active_trip_id = None
+                last_trip_pt_ts = None
+            elif pt["ready_session_id"]:
+                trip_id = _find_or_create_trip_session(
+                    conn,
+                    raw_vin,
+                    ts,
+                    gap_ms=READY_TRIP_GAP_MS,
+                    ready_session_id=pt["ready_session_id"],
+                )
+                touched_trips.add(trip_id)
+                active_trip_id = trip_id
+                last_trip_pt_ts = ts
+            elif pt["ready"] == 0:
+                trip_id = None
+                active_trip_id = None
+                last_trip_pt_ts = None
+            elif pt["ready"] == 1:
+                trip_id = _find_or_create_trip_session(conn, raw_vin, ts, gap_ms=READY_TRIP_GAP_MS)
+                touched_trips.add(trip_id)
+                active_trip_id = trip_id
+                last_trip_pt_ts = ts
+            else:
+                # Legacy APK without explicit ready flag: keep continuous 1 Hz stream under one trip
+                is_1hz_cont = (
+                    active_trip_id is not None
+                    and last_trip_pt_ts is not None
+                    and 0 < (ts - last_trip_pt_ts) <= READY_STREAM_GAP_MS
+                )
+                has_motion = (
                     (pt["speed_kmh"] is not None and pt["speed_kmh"] > 0.5)
                     or (pt["power_kw"] is not None and abs(pt["power_kw"]) > 0.5)
                     or bool(pt["drive_mode"])
                 )
-            )
-            trip_id: str | None = None
-            charge_id: str | None = None
-            if charging:
-                charge_id = _find_or_create_session(conn, "charges", raw_vin, ts, CHARGE_GAP_MS, "chg", is_dc=pt["is_dc"])
-                touched_charges.add(charge_id)
-            elif moving:
-                trip_id = _find_or_create_session(conn, "trips", raw_vin, ts, TRIP_GAP_MS, "trp")
-                touched_trips.add(trip_id)
+                has_gps_near_trip = (
+                    pt["lat"] is not None
+                    and active_trip_id is not None
+                    and last_trip_pt_ts is not None
+                    and 0 < (ts - last_trip_pt_ts) <= TRIP_GAP_MS
+                )
+                if is_1hz_cont or has_motion or has_gps_near_trip:
+                    trip_id = _find_or_create_trip_session(conn, raw_vin, ts, gap_ms=TRIP_GAP_MS)
+                    touched_trips.add(trip_id)
+                    active_trip_id = trip_id
+                    last_trip_pt_ts = ts
 
             conn.execute(
                 """
@@ -422,14 +670,16 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
                   batt_temp_c, outside_temp_c, inside_temp_c, consumed_kwh, regen_kwh, soh_pct,
                   tyre_fl_bar, tyre_fr_bar, tyre_rl_bar, tyre_rr_bar,
                   tyre_fl_temp_c, tyre_fr_temp_c, tyre_rl_temp_c, tyre_rr_temp_c,
-                  charging, is_dc, drive_mode, regen_level, hvac_setpoint_c
+                  charging, is_dc, drive_mode, regen_level, hvac_setpoint_c,
+                  ready, ready_session_id
                 ) VALUES (
                   ?, ?, ?, ?, ?, ?, ?, ?,
                   ?, ?, ?, ?, ?, ?, ?,
                   ?, ?, ?, ?, ?, ?,
                   ?, ?, ?, ?,
                   ?, ?, ?, ?,
-                  ?, ?, ?, ?, ?
+                  ?, ?, ?, ?, ?,
+                  ?, ?
                 )
                 """,
                 (
@@ -439,6 +689,7 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
                     pt["tyre_fl_bar"], pt["tyre_fr_bar"], pt["tyre_rl_bar"], pt["tyre_rr_bar"],
                     pt["tyre_fl_temp_c"], pt["tyre_fr_temp_c"], pt["tyre_rl_temp_c"], pt["tyre_rr_temp_c"],
                     pt["charging"], pt["is_dc"], pt["drive_mode"], pt["regen_level"], pt["hvac_setpoint_c"],
+                    pt["ready"], pt["ready_session_id"],
                 ),
             )
             inserted_points += 1
@@ -500,7 +751,7 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
             )
             imported_charges += 1
 
-        # Merge optional historical finalized trip summaries from MG4Control
+        # Merge optional historical finalized trip summaries from MG4Control without splitting existing 1 Hz trips
         imported_trips = 0
         for raw_t in (payload.get("trips") or []):
             if not isinstance(raw_t, dict):
@@ -510,9 +761,28 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
                 continue
             end_ts = _normalize_ts_ms(_pick(raw_t, "endTs", "end_ts")) or start_ts
             existing = conn.execute(
-                "SELECT id FROM trips WHERE vin = ? AND ABS(start_ts - ?) <= 60000 LIMIT 1",
-                (raw_vin, start_ts),
+                """
+                SELECT id, source, point_count
+                FROM trips
+                WHERE vin = ? AND start_ts <= ? AND COALESCE(end_ts, start_ts) >= ?
+                ORDER BY point_count DESC, start_ts ASC
+                LIMIT 1
+                """,
+                (raw_vin, end_ts + 120_000.0, start_ts - 120_000.0),
             ).fetchone()
+            if existing and str(existing["source"]) == "mg4control" and (
+                str(existing["id"]) in touched_trips or int(existing["point_count"] or 0) > 0
+            ):
+                # Existing 1 Hz trip already covers this time window; preserve its source and 1 Hz metrics
+                cost_val = _opt_float(_pick(raw_t, "cost", "costTry", "cost_try"))
+                if cost_val is not None and cost_val > 0:
+                    conn.execute(
+                        "UPDATE trips SET cost_try = ?, cost_source = 'mg4control', updated_at = ? WHERE id = ?",
+                        (cost_val, time.time() * 1000.0, str(existing["id"])),
+                    )
+                imported_trips += 1
+                continue
+
             tid = str(existing["id"]) if existing else f"trp_{raw_vin[-6:]}_{int(start_ts)}"
             consumed = _opt_float(_pick(raw_t, "consumedKwh", "consumed_kwh"))
             regen = _opt_float(_pick(raw_t, "regenKwh", "regen_kwh")) or 0.0
@@ -592,10 +862,16 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
                     "odometerKm": pt["odometer_km"],
                     "extTempC": pt["outside_temp_c"],
                     "intTempC": pt["inside_temp_c"],
+                    "battTempC": pt["batt_temp_c"],
+                    "sohPct": pt["soh_pct"],
                     "tyreFlBar": pt["tyre_fl_bar"],
                     "tyreFrBar": pt["tyre_fr_bar"],
                     "tyreRlBar": pt["tyre_rl_bar"],
                     "tyreRrBar": pt["tyre_rr_bar"],
+                    "tyreFlTempC": pt["tyre_fl_temp_c"],
+                    "tyreFrTempC": pt["tyre_fr_temp_c"],
+                    "tyreRlTempC": pt["tyre_rl_temp_c"],
+                    "tyreRrTempC": pt["tyre_rr_temp_c"],
                     "speedKmh": pt["speed_kmh"],
                     "heading": pt["heading"],
                     "charging": pt["charging"],
@@ -603,6 +879,10 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
                     "chargingPowerKw": abs(pt["power_kw"]) if pt["charging"] == 1 and pt["power_kw"] is not None else None,
                     "chargingVoltageV": pt["voltage_v"] if pt["charging"] == 1 else None,
                     "chargingCurrentA": pt["current_a"] if pt["charging"] == 1 else None,
+                    "driveMode": pt["drive_mode"],
+                    "regenLevel": pt["regen_level"],
+                    "hvacSetpointC": pt["hvac_setpoint_c"],
+                    "ready": pt["ready"],
                     "lat": pt["lat"],
                     "lon": pt["lon"],
                 }
@@ -615,6 +895,157 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
         "tripsUpdated": len(touched_trips) + imported_trips,
         "chargesUpdated": len(touched_charges) + imported_charges,
     }
+
+
+def reconcile_fragmented_sessions(db: Database, cfg: ServerConfig) -> dict[str, int]:
+    """Idempotently merges previously fragmented AC charge sessions and split adjacent trips."""
+    merged_charges = 0
+    merged_trips = 0
+    vins_with_merged_charges: set[str] = set()
+
+    with db.transaction() as conn:
+        vin_rows = conn.execute(
+            """
+            SELECT DISTINCT vin FROM charges
+            UNION
+            SELECT DISTINCT vin FROM trips
+            """
+        ).fetchall()
+        vins = [str(r["vin"]) for r in vin_rows if r["vin"]]
+
+        for vin in vins:
+            # Pass 1: Merge fragmented AC charges
+            chg_rows = conn.execute(
+                "SELECT * FROM charges WHERE vin = ? ORDER BY start_ts ASC",
+                (vin,),
+            ).fetchall()
+            prev_chg: dict[str, Any] | None = None
+            dirty_charges: set[str] = set()
+            for r in chg_rows:
+                cur = dict(r)
+                if (
+                    prev_chg is not None
+                    and int(prev_chg.get("is_dc") or 0) == 0
+                    and int(cur.get("is_dc") or 0) == 0
+                ):
+                    p_end = float(prev_chg["end_ts"] if prev_chg.get("end_ts") is not None else prev_chg["start_ts"])
+                    c_start = float(cur["start_ts"])
+                    if c_start - p_end <= AC_CHARGE_SLEEP_GAP_MS:
+                        p_soc = prev_chg.get("end_soc") if prev_chg.get("end_soc") is not None else prev_chg.get("start_soc")
+                        c_soc = cur.get("start_soc") if cur.get("start_soc") is not None else cur.get("end_soc")
+                        if _has_charge_continuity(
+                            conn,
+                            vin,
+                            p_end,
+                            c_start,
+                            float(prev_chg["lat"]) if prev_chg.get("lat") is not None else None,
+                            float(prev_chg["lon"]) if prev_chg.get("lon") is not None else None,
+                            float(cur["lat"]) if cur.get("lat") is not None else None,
+                            float(cur["lon"]) if cur.get("lon") is not None else None,
+                            float(p_soc) if p_soc is not None else None,
+                            float(c_soc) if c_soc is not None else None,
+                        ):
+                            keep_id = str(prev_chg["id"])
+                            drop_id = str(cur["id"])
+                            conn.execute(
+                                "UPDATE telemetry_1hz SET charge_id = ? WHERE charge_id = ?",
+                                (keep_id, drop_id),
+                            )
+                            new_end = max(p_end, float(cur["end_ts"] if cur.get("end_ts") is not None else c_start))
+                            conn.execute(
+                                "UPDATE charges SET end_ts = ?, lat = COALESCE(lat, ?), lon = COALESCE(lon, ?) WHERE id = ?",
+                                (new_end, cur.get("lat"), cur.get("lon"), keep_id),
+                            )
+                            conn.execute("DELETE FROM charges WHERE id = ?", (drop_id,))
+                            prev_chg["end_ts"] = new_end
+                            if cur.get("end_soc") is not None:
+                                prev_chg["end_soc"] = cur["end_soc"]
+                            if prev_chg.get("lat") is None and cur.get("lat") is not None:
+                                prev_chg["lat"] = cur["lat"]
+                                prev_chg["lon"] = cur["lon"]
+                            dirty_charges.add(keep_id)
+                            merged_charges += 1
+                            vins_with_merged_charges.add(vin)
+                            continue
+                prev_chg = cur
+
+            for cid in dirty_charges:
+                _recompute_charge_summary(conn, db, cfg, cid, vin)
+
+            # Pass 2: Merge split adjacent mg4control trips (< 5 min gap, no charging/ready=0 break, same spot)
+            trp_rows = conn.execute(
+                "SELECT * FROM trips WHERE vin = ? ORDER BY start_ts ASC",
+                (vin,),
+            ).fetchall()
+            prev_trp: dict[str, Any] | None = None
+            dirty_trips: set[str] = set()
+            for r in trp_rows:
+                cur = dict(r)
+                if prev_trp is not None:
+                    p_id = str(prev_trp["id"])
+                    c_id = str(cur["id"])
+                    p_end = float(prev_trp["end_ts"] if prev_trp.get("end_ts") is not None else prev_trp["start_ts"])
+                    c_start = float(cur["start_ts"])
+                    gap = c_start - p_end
+                    same_src_1hz = str(prev_trp.get("source")) == "mg4control" and str(cur.get("source")) == "mg4control"
+                    overlaps = gap <= 0
+                    if (same_src_1hz and gap <= 5 * 60_000.0) or (overlaps and same_src_1hz):
+                        broken = _trip_boundary_broken(conn, vin, p_end, c_start) if gap > 0 else False
+                        if not broken:
+                            p_sid_row = conn.execute(
+                                "SELECT ready_session_id FROM telemetry_1hz WHERE trip_id = ? AND ready_session_id IS NOT NULL ORDER BY ts DESC LIMIT 1",
+                                (p_id,),
+                            ).fetchone()
+                            c_sid_row = conn.execute(
+                                "SELECT ready_session_id FROM telemetry_1hz WHERE trip_id = ? AND ready_session_id IS NOT NULL ORDER BY ts ASC LIMIT 1",
+                                (c_id,),
+                            ).fetchone()
+                            p_sid = str(p_sid_row["ready_session_id"]) if p_sid_row else None
+                            c_sid = str(c_sid_row["ready_session_id"]) if c_sid_row else None
+                            sid_match = p_sid is not None and c_sid is not None and p_sid == c_sid
+                            sid_conflict = p_sid is not None and c_sid is not None and p_sid != c_sid
+
+                            same_spot = True
+                            if (
+                                prev_trp.get("end_lat") is not None
+                                and prev_trp.get("end_lon") is not None
+                                and cur.get("start_lat") is not None
+                                and cur.get("start_lon") is not None
+                            ):
+                                dist = _haversine_km(
+                                    float(prev_trp["end_lat"]),
+                                    float(prev_trp["end_lon"]),
+                                    float(cur["start_lat"]),
+                                    float(cur["start_lon"]),
+                                )
+                                same_spot = dist <= CHARGE_SAME_LOCATION_KM
+
+                            if sid_match or (not sid_conflict and same_spot):
+                                conn.execute(
+                                    "UPDATE telemetry_1hz SET trip_id = ? WHERE trip_id = ?",
+                                    (p_id, c_id),
+                                )
+                                new_end = max(p_end, float(cur["end_ts"] if cur.get("end_ts") is not None else c_start))
+                                conn.execute("UPDATE trips SET end_ts = ? WHERE id = ?", (new_end, p_id))
+                                conn.execute("DELETE FROM trips WHERE id = ?", (c_id,))
+                                prev_trp["end_ts"] = new_end
+                                if cur.get("end_lat") is not None:
+                                    prev_trp["end_lat"] = cur["end_lat"]
+                                    prev_trp["end_lon"] = cur["end_lon"]
+                                dirty_trips.add(p_id)
+                                merged_trips += 1
+                                continue
+                prev_trp = cur
+
+            for tid in dirty_trips:
+                _recompute_trip_summary(conn, db, cfg, tid, vin)
+
+    for vin in vins_with_merged_charges:
+        recalculate_weighted_trips(db, cfg, vin)
+
+    if merged_charges or merged_trips:
+        logger.info("Reconciled fragmented sessions: merged_charges=%d merged_trips=%d", merged_charges, merged_trips)
+    return {"mergedCharges": merged_charges, "mergedTrips": merged_trips}
 
 
 def downsample_lttb(points: list[dict[str, Any]], value_key: str, threshold: int = 300) -> list[dict[str, Any]]:

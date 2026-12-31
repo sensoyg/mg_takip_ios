@@ -78,6 +78,80 @@ public struct MgtServerUser: Codable, Sendable, Equatable {
     }
 }
 
+public struct MgtVehicleCapabilities: Codable, Sendable, Equatable {
+    public var sunroof: Bool?
+    public var remoteWindows: Bool?
+    public var frontHeatedSeats: Bool?
+    public var rearHeatedSeats: Bool?
+    public var targetSoc: Bool?
+    public var epb: Bool?
+    public var rawConfig: [String: String]?
+
+    public init(
+        sunroof: Bool? = nil,
+        remoteWindows: Bool? = nil,
+        frontHeatedSeats: Bool? = nil,
+        rearHeatedSeats: Bool? = nil,
+        targetSoc: Bool? = nil,
+        epb: Bool? = nil,
+        rawConfig: [String: String]? = nil
+    ) {
+        self.sunroof = sunroof
+        self.remoteWindows = remoteWindows
+        self.frontHeatedSeats = frontHeatedSeats
+        self.rearHeatedSeats = rearHeatedSeats
+        self.targetSoc = targetSoc
+        self.epb = epb
+        self.rawConfig = rawConfig
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sunroof = decodeLossyBool(c, forKey: .sunroof)
+        remoteWindows = decodeLossyBool(c, forKey: .remoteWindows)
+        frontHeatedSeats = decodeLossyBool(c, forKey: .frontHeatedSeats)
+        rearHeatedSeats = decodeLossyBool(c, forKey: .rearHeatedSeats)
+        targetSoc = decodeLossyBool(c, forKey: .targetSoc)
+        epb = decodeLossyBool(c, forKey: .epb)
+        rawConfig = try? c.decodeIfPresent([String: String].self, forKey: .rawConfig)
+    }
+}
+
+public struct MgtServerSavedPlace: Codable, Identifiable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var lat: Double
+    public var lon: Double
+    public var radiusM: Double
+    public var icon: String
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        lat: Double,
+        lon: Double,
+        radiusM: Double = 150,
+        icon: String = "mappin"
+    ) {
+        self.id = id
+        self.name = name
+        self.lat = lat
+        self.lon = lon
+        self.radiusM = radiusM
+        self.icon = icon
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        lat = decodeLossyDouble(c, forKey: .lat) ?? 0
+        lon = decodeLossyDouble(c, forKey: .lon) ?? 0
+        radiusM = decodeLossyDouble(c, forKey: .radiusM) ?? 150
+        icon = (try? c.decodeIfPresent(String.self, forKey: .icon)) ?? "mappin"
+    }
+}
+
 public struct MgtServerVehicle: Codable, Identifiable, Sendable, Equatable {
     public var vin: String
     public var name: String?
@@ -87,6 +161,7 @@ public struct MgtServerVehicle: Codable, Identifiable, Sendable, Equatable {
     public var colour: String?
     public var series: String?
     public var batteryCapacityKwh: Double?
+    public var capabilities: MgtVehicleCapabilities?
     public var active: Int?
 
     public var id: String { vin }
@@ -100,6 +175,7 @@ public struct MgtServerVehicle: Codable, Identifiable, Sendable, Equatable {
         colour: String? = nil,
         series: String? = nil,
         batteryCapacityKwh: Double? = nil,
+        capabilities: MgtVehicleCapabilities? = nil,
         active: Int? = 1
     ) {
         self.vin = vin
@@ -110,6 +186,7 @@ public struct MgtServerVehicle: Codable, Identifiable, Sendable, Equatable {
         self.colour = colour
         self.series = series
         self.batteryCapacityKwh = batteryCapacityKwh
+        self.capabilities = capabilities
         self.active = active
     }
 
@@ -123,7 +200,19 @@ public struct MgtServerVehicle: Codable, Identifiable, Sendable, Equatable {
         colour = try? c.decodeIfPresent(String.self, forKey: .colour)
         series = try? c.decodeIfPresent(String.self, forKey: .series)
         batteryCapacityKwh = decodeLossyDouble(c, forKey: .batteryCapacityKwh)
+        capabilities = try? c.decodeIfPresent(MgtVehicleCapabilities.self, forKey: .capabilities)
         active = decodeLossyInt(c, forKey: .active)
+    }
+}
+
+public struct MgtServerVehiclePatchResponse: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var vehicle: MgtServerVehicle
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = decodeLossyBool(c, forKey: .ok) ?? false
+        vehicle = try c.decode(MgtServerVehicle.self, forKey: .vehicle)
     }
 }
 
@@ -142,6 +231,15 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
     public var tyreFrBar: Double?
     public var tyreRlBar: Double?
     public var tyreRrBar: Double?
+    public var tyreFlTempC: Double?
+    public var tyreFrTempC: Double?
+    public var tyreRlTempC: Double?
+    public var tyreRrTempC: Double?
+    public var battTempC: Double?
+    public var sohPct: Double?
+    public var driveMode: String?
+    public var regenLevel: String?
+    public var hvacSetpointC: Double?
     public var locked: Int?
     public var doorsOpen: Int?
     public var windowsOpen: Int?
@@ -163,6 +261,7 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
     public var gunConnected: Int?
     public var chargingPowerKw: Double?
     public var chargeRemainingMin: Double?
+    public var chargeCurrentLimitA: Int?
     public var targetSoc: Double?
     public var batteryCapacityKwh: Double?
     public var lat: Double?
@@ -185,6 +284,15 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
         tyreFrBar = decodeLossyDouble(c, forKey: .tyreFrBar)
         tyreRlBar = decodeLossyDouble(c, forKey: .tyreRlBar)
         tyreRrBar = decodeLossyDouble(c, forKey: .tyreRrBar)
+        tyreFlTempC = decodeLossyDouble(c, forKey: .tyreFlTempC)
+        tyreFrTempC = decodeLossyDouble(c, forKey: .tyreFrTempC)
+        tyreRlTempC = decodeLossyDouble(c, forKey: .tyreRlTempC)
+        tyreRrTempC = decodeLossyDouble(c, forKey: .tyreRrTempC)
+        battTempC = decodeLossyDouble(c, forKey: .battTempC)
+        sohPct = decodeLossyDouble(c, forKey: .sohPct)
+        driveMode = try? c.decodeIfPresent(String.self, forKey: .driveMode)
+        regenLevel = try? c.decodeIfPresent(String.self, forKey: .regenLevel)
+        hvacSetpointC = decodeLossyDouble(c, forKey: .hvacSetpointC)
         locked = decodeLossyInt(c, forKey: .locked)
         doorsOpen = decodeLossyInt(c, forKey: .doorsOpen)
         windowsOpen = decodeLossyInt(c, forKey: .windowsOpen)
@@ -206,6 +314,7 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
         gunConnected = decodeLossyInt(c, forKey: .gunConnected)
         chargingPowerKw = decodeLossyDouble(c, forKey: .chargingPowerKw)
         chargeRemainingMin = decodeLossyDouble(c, forKey: .chargeRemainingMin)
+        chargeCurrentLimitA = decodeLossyInt(c, forKey: .chargeCurrentLimitA)
         targetSoc = decodeLossyDouble(c, forKey: .targetSoc)
         batteryCapacityKwh = decodeLossyDouble(c, forKey: .batteryCapacityKwh)
         lat = decodeLossyDouble(c, forKey: .lat)
@@ -359,17 +468,23 @@ public struct MgtServerIsmartSummary: Codable, Sendable, Equatable {
 public struct MgtServerPollerStatus: Codable, Sendable, Equatable {
     public var running: Bool
     public var lastCycleAt: Double?
+    public var nextPollAt: Double?
+    public var paused: Bool
     public var lastError: String?
     public var skippedLive: Bool
 
     public init(
         running: Bool = false,
         lastCycleAt: Double? = nil,
+        nextPollAt: Double? = nil,
+        paused: Bool = false,
         lastError: String? = nil,
         skippedLive: Bool = false
     ) {
         self.running = running
         self.lastCycleAt = lastCycleAt
+        self.nextPollAt = nextPollAt
+        self.paused = paused
         self.lastError = lastError
         self.skippedLive = skippedLive
     }
@@ -378,6 +493,8 @@ public struct MgtServerPollerStatus: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         running = decodeLossyBool(c, forKey: .running) ?? false
         lastCycleAt = decodeLossyDouble(c, forKey: .lastCycleAt)
+        nextPollAt = decodeLossyDouble(c, forKey: .nextPollAt)
+        paused = decodeLossyBool(c, forKey: .paused) ?? false
         lastError = try? c.decodeIfPresent(String.self, forKey: .lastError)
         skippedLive = decodeLossyBool(c, forKey: .skippedLive) ?? false
     }
@@ -900,6 +1017,8 @@ public struct MgtServerSettings: Codable, Sendable, Equatable {
     public var pollNightMin: Int
     public var mg4controlActiveWindowMin: Int
     public var minTripDistanceKm: Double
+    public var dataPaused: Bool
+    public var savedPlaces: [MgtServerSavedPlace]
     public var timezone: String
     public var domain: String
     public var backupRetainCount: Int
@@ -911,6 +1030,8 @@ public struct MgtServerSettings: Codable, Sendable, Equatable {
         pollNightMin: Int = 60,
         mg4controlActiveWindowMin: Int = 5,
         minTripDistanceKm: Double = 0.3,
+        dataPaused: Bool = false,
+        savedPlaces: [MgtServerSavedPlace] = [],
         timezone: String = "Europe/Istanbul",
         domain: String = "",
         backupRetainCount: Int = 7
@@ -921,6 +1042,8 @@ public struct MgtServerSettings: Codable, Sendable, Equatable {
         self.pollNightMin = pollNightMin
         self.mg4controlActiveWindowMin = mg4controlActiveWindowMin
         self.minTripDistanceKm = minTripDistanceKm
+        self.dataPaused = dataPaused
+        self.savedPlaces = savedPlaces
         self.timezone = timezone
         self.domain = domain
         self.backupRetainCount = backupRetainCount
@@ -935,6 +1058,8 @@ public struct MgtServerSettings: Codable, Sendable, Equatable {
         mg4controlActiveWindowMin = decodeLossyInt(c, forKey: .mg4controlActiveWindowMin) ?? 5
         let rawMin = decodeLossyDouble(c, forKey: .minTripDistanceKm) ?? 0.3
         minTripDistanceKm = min(50.0, max(0.0, rawMin))
+        dataPaused = decodeLossyBool(c, forKey: .dataPaused) ?? false
+        savedPlaces = (try? c.decodeIfPresent([MgtServerSavedPlace].self, forKey: .savedPlaces)) ?? []
         timezone = (try? c.decodeIfPresent(String.self, forKey: .timezone)) ?? "Europe/Istanbul"
         domain = (try? c.decodeIfPresent(String.self, forKey: .domain)) ?? ""
         backupRetainCount = decodeLossyInt(c, forKey: .backupRetainCount) ?? 7
@@ -962,6 +1087,8 @@ public struct MgtServerSettingsPatch: Codable, Sendable, Equatable {
     public var pollNightMin: Int?
     public var mg4controlActiveWindowMin: Int?
     public var minTripDistanceKm: Double?
+    public var dataPaused: Bool?
+    public var savedPlaces: [MgtServerSavedPlace]?
 
     public init(
         acPriceTry: Double? = nil,
@@ -969,7 +1096,9 @@ public struct MgtServerSettingsPatch: Codable, Sendable, Equatable {
         pollIdleMin: Int? = nil,
         pollNightMin: Int? = nil,
         mg4controlActiveWindowMin: Int? = nil,
-        minTripDistanceKm: Double? = nil
+        minTripDistanceKm: Double? = nil,
+        dataPaused: Bool? = nil,
+        savedPlaces: [MgtServerSavedPlace]? = nil
     ) {
         self.acPriceTry = acPriceTry
         self.dcPriceTry = dcPriceTry
@@ -977,6 +1106,8 @@ public struct MgtServerSettingsPatch: Codable, Sendable, Equatable {
         self.pollNightMin = pollNightMin
         self.mg4controlActiveWindowMin = mg4controlActiveWindowMin
         self.minTripDistanceKm = minTripDistanceKm
+        self.dataPaused = dataPaused
+        self.savedPlaces = savedPlaces
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -987,6 +1118,8 @@ public struct MgtServerSettingsPatch: Codable, Sendable, Equatable {
         if let pollNightMin { try c.encode(pollNightMin, forKey: .pollNightMin) }
         if let mg4controlActiveWindowMin { try c.encode(mg4controlActiveWindowMin, forKey: .mg4controlActiveWindowMin) }
         if let minTripDistanceKm { try c.encode(minTripDistanceKm, forKey: .minTripDistanceKm) }
+        if let dataPaused { try c.encode(dataPaused, forKey: .dataPaused) }
+        if let savedPlaces { try c.encode(savedPlaces, forKey: .savedPlaces) }
     }
 }
 

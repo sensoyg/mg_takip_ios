@@ -1252,11 +1252,23 @@ private struct DayTimelineView: View {
         return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
     }
 
-    private var totalDailyCostTry: Double? {
+    private var totalDailyTripCostTry: Double? {
         let tripCosts = trips.compactMap(\.costTry)
+        return tripCosts.isEmpty ? nil : tripCosts.reduce(0, +)
+    }
+
+    private var totalDailyChargeCostTry: Double? {
         let chargeCosts = charges.compactMap(\.costTry)
-        if tripCosts.isEmpty && chargeCosts.isEmpty { return nil }
-        return tripCosts.reduce(0, +) + chargeCosts.reduce(0, +)
+        return chargeCosts.isEmpty ? nil : chargeCosts.reduce(0, +)
+    }
+
+    private var chargeSummarySubtitle: String {
+        if charges.isEmpty { return "—" }
+        let base = "\(CarFormatters.durationMinutes(totalChargeMin)) · \(CarFormatters.decimal(totalChargedKwh, digits: 1)) kWh"
+        if let cost = totalDailyChargeCostTry, cost > 0 {
+            return "\(base) · \(HistoryFormatters.tryText(cost))"
+        }
+        return base
     }
 
     private var previewCoordinates: [CLLocationCoordinate2D] {
@@ -1363,9 +1375,7 @@ private struct DayTimelineView: View {
                 icon: "bolt.fill",
                 iconColor: CarTheme.charging,
                 value: "\(charges.count) şarj",
-                subtitle: charges.isEmpty
-                    ? "—"
-                    : "\(CarFormatters.durationMinutes(totalChargeMin)) · \(CarFormatters.decimal(totalChargedKwh, digits: 1)) kWh"
+                subtitle: chargeSummarySubtitle
             )
             summaryMetric(
                 icon: "speedometer",
@@ -1376,8 +1386,8 @@ private struct DayTimelineView: View {
             summaryMetric(
                 icon: "turkishlirasign.circle",
                 iconColor: CarTheme.textPrimary,
-                value: HistoryFormatters.tryText(totalDailyCostTry),
-                subtitle: "Günlük maliyet"
+                value: HistoryFormatters.tryText(totalDailyTripCostTry),
+                subtitle: "Günlük sürüş maliyeti"
             )
         }
     }

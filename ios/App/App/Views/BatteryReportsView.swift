@@ -36,8 +36,6 @@ struct BatteryReportsView: View {
     }
 
     private var health: MgtServerHealthReport? { store.serverHealth }
-    private var sample: MgtSample? { store.currentSample }
-    private var unit: String { store.settings.pressureUnit }
 
     private var filteredBalanceSamples: [MgtSample] {
         let cutoff = Date().timeIntervalSince1970 * 1000.0 - Double(balanceDays) * 86_400_000.0
@@ -58,7 +56,6 @@ struct BatteryReportsView: View {
                 case .overview:
                     sohCard
                     batteryTempCard
-                    tyresCard
                     monthlyReportsCard
                 case .telemetry:
                     ChartsView(embedded: true)
@@ -341,62 +338,6 @@ struct BatteryReportsView: View {
         .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    // MARK: - 4 Tyres Summary
-
-    private var tyresCard: some View {
-        let srvTyres = health?.tyres
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Lastikler")
-                    .font(.headline)
-                    .foregroundStyle(CarTheme.textPrimary)
-                Spacer()
-                Text(unit)
-                    .font(.caption)
-                    .foregroundStyle(CarTheme.textSecondary)
-            }
-
-            VStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    tyreTile("Sol Ön", bar: srvTyres?.fl.bar ?? sample?.tyreFlBar, tempC: srvTyres?.fl.tempC)
-                    tyreTile("Sağ Ön", bar: srvTyres?.fr.bar ?? sample?.tyreFrBar, tempC: srvTyres?.fr.tempC)
-                }
-                HStack(spacing: 10) {
-                    tyreTile("Sol Arka", bar: srvTyres?.rl.bar ?? sample?.tyreRlBar, tempC: srvTyres?.rl.tempC)
-                    tyreTile("Sağ Arka", bar: srvTyres?.rr.bar ?? sample?.tyreRrBar, tempC: srvTyres?.rr.tempC)
-                }
-            }
-        }
-        .padding(16)
-        .carSurface(cornerRadius: 16)
-    }
-
-    private func tyreTile(_ label: String, bar: Double?, tempC: Double?) -> some View {
-        let abnormal = MgtAnalytics.isPressureAbnormal(bar: bar)
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(CarTheme.textTertiary)
-            Text(MgtAnalytics.formatPressure(bar: bar, unit: unit))
-                .font(.headline.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(abnormal ? CarTheme.warning : CarTheme.textPrimary)
-            if let tempC {
-                Text("\(Int(tempC.rounded()))°C")
-                    .font(.caption2)
-                    .monospacedDigit()
-                    .foregroundStyle(CarTheme.textSecondary)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(abnormal ? CarTheme.warning.opacity(0.45) : .clear, lineWidth: 1)
-        )
-    }
-
     // MARK: - Monthly Reports Card
 
     private var monthlyReportsCard: some View {
@@ -433,7 +374,7 @@ struct BatteryReportsView: View {
                     let val: Double = {
                         switch selectedMonthlyMetric {
                         case .distance: return m.distanceKm
-                        case .cost: return m.chargeCostTry > 0 ? m.chargeCostTry : m.tripCostTry
+                        case .cost: return m.tripCostTry > 0 ? m.tripCostTry : m.chargeCostTry
                         case .energy: return m.netKwh
                         }
                     }()
@@ -449,15 +390,23 @@ struct BatteryReportsView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(months.reversed().enumerated()), id: \.element.id) { idx, m in
                         VStack(spacing: 6) {
-                            HStack {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(HistoryFormatters.monthDisplayName(from: m.month))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(CarTheme.textPrimary)
                                 Spacer()
-                                Text(HistoryFormatters.tryText(m.chargeCostTry > 0 ? m.chargeCostTry : m.tripCostTry))
-                                    .font(.subheadline.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(CarTheme.charging)
+                                if m.tripCostTry > 0 || m.chargeCostTry <= 0 {
+                                    Text("Sürüş \(HistoryFormatters.tryText(m.tripCostTry))")
+                                        .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(CarTheme.textPrimary)
+                                }
+                                if m.chargeCostTry > 0 {
+                                    Text("Şarj \(HistoryFormatters.tryText(m.chargeCostTry))")
+                                        .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(CarTheme.charging)
+                                }
                             }
                             HStack(spacing: 10) {
                                 Text("\(CarFormatters.decimal(m.distanceKm, digits: 0)) km")

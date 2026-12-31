@@ -8,6 +8,7 @@ public struct MgtSaicVehicleInfo: Codable, Sendable {
     public var colorName: String?
     public var series: String?
     public var name: String?
+    public var capabilities: MgtVehicleCapabilities?
 
     public init(
         vin: String,
@@ -16,7 +17,8 @@ public struct MgtSaicVehicleInfo: Codable, Sendable {
         modelYear: String? = nil,
         colorName: String? = nil,
         series: String? = nil,
-        name: String? = nil
+        name: String? = nil,
+        capabilities: MgtVehicleCapabilities? = nil
     ) {
         self.vin = vin
         self.brandName = brandName
@@ -25,6 +27,7 @@ public struct MgtSaicVehicleInfo: Codable, Sendable {
         self.colorName = colorName
         self.series = series
         self.name = name
+        self.capabilities = capabilities
     }
 }
 
@@ -226,6 +229,84 @@ public final class MgtSaicClient: @unchecked Sendable {
         onTokenUpdated?(accessToken, Date().timeIntervalSince1970 * 1000.0 + max(60, expiresIn) * 1000.0)
     }
 
+    public static func parseVehicleCapabilities(from item: [String: Any]) -> MgtVehicleCapabilities {
+        func normalizeKey(_ raw: Any?) -> String {
+            String(describing: raw ?? "").uppercased().filter { $0.isLetter || $0.isNumber }
+        }
+        var props: [String: String] = [:]
+        if let list = item["vehicleModelConfiguration"] as? [[String: Any]] {
+            for entry in list {
+                let code = normalizeKey(entry["itemCode"] ?? entry["code"])
+                let name = normalizeKey(entry["itemName"] ?? entry["name"])
+                let valRaw = entry["itemValue"] ?? entry["value"]
+                let valStr = valRaw.map { String(describing: $0).trimmingCharacters(in: .whitespacesAndNewlines).uppercased() } ?? ""
+                if !code.isEmpty { props[code] = valStr }
+                if !name.isEmpty && props[name] == nil { props[name] = valStr }
+            }
+        }
+        if let rawJsonStr = item["modelConfigurationJsonStr"] as? String, !rawJsonStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            for part in rawJsonStr.split(separator: ";") {
+                var fields: [String: String] = [:]
+                for pair in part.split(separator: ",") {
+                    guard let colon = pair.firstIndex(of: ":") else { continue }
+                    let k = pair[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let v = pair[pair.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                    fields[k] = v
+                }
+                let valStr = (fields["value"] ?? "").uppercased()
+                let code = normalizeKey(fields["code"])
+                let name = normalizeKey(fields["name"])
+                if !code.isEmpty && props[code] == nil { props[code] = valStr }
+                if !name.isEmpty && props[name] == nil { props[name] = valStr }
+            }
+        }
+        let series = (item["series"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let model = (item["modelName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let isMg4 = series.hasPrefix("EH32") || model.contains("MG4")
+        let s35 = props["S35"] ?? props["SUNROOF"]
+        let window = props["WINDOW"]
+        let heatedSeat = props["HEATEDSEAT"]
+        let btype = props["BTYPE"]
+
+        let sunroof: Bool?
+        if s35 == "0" || (isMg4 && s35 != "1") { sunroof = false }
+        else if s35 == "1" { sunroof = true }
+        else { sunroof = nil }
+
+        let remoteWindows: Bool?
+        if isMg4 || window == "0000" { remoteWindows = false }
+        else if let window, !window.isEmpty { remoteWindows = true }
+        else { remoteWindows = nil }
+
+        let frontHeatedSeats: Bool?
+        if heatedSeat == "1" || heatedSeat == "2" { frontHeatedSeats = true }
+        else if heatedSeat == "0" { frontHeatedSeats = false }
+        else { frontHeatedSeats = nil }
+
+        let targetSoc: Bool?
+        if btype == "1" { targetSoc = true }
+        else if btype == "0" { targetSoc = false }
+        else { targetSoc = nil }
+
+        let epbPrefixes = ["AH4EM", "MZS3E", "EC32", "EP2", "ZS EV"]
+        let epb: Bool? = (isMg4 || epbPrefixes.contains(where: { series.hasPrefix($0) })) ? true : nil
+
+        let keep = ["S35", "HEATEDSEAT", "BTYPE", "WINDOW", "S61", "T11", "BATTERY"]
+        var rawConfig: [String: String] = [:]
+        for k in keep {
+            if let v = props[k] { rawConfig[k] = v }
+        }
+        return MgtVehicleCapabilities(
+            sunroof: sunroof,
+            remoteWindows: remoteWindows,
+            frontHeatedSeats: frontHeatedSeats,
+            rearHeatedSeats: isMg4 ? false : nil,
+            targetSoc: targetSoc,
+            epb: epb,
+            rawConfig: rawConfig.isEmpty ? nil : rawConfig
+        )
+    }
+
     public func listVehicles() async throws -> [MgtSaicVehicleInfo] {
         try await withAuthRetry {
             let res = try await self.request(method: "GET", path: "/vehicle/list")
@@ -246,9 +327,23 @@ public final class MgtSaicClient: @unchecked Sendable {
                     modelYear: item["modelYear"] as? String,
                     colorName: item["colorName"] as? String,
                     series: item["series"] as? String,
-                    name: item["name"] as? String
+                    name: item["name"] as? String,
+                    capabilities: Self.parseVehicleCapabilities(from: item)
                 )
             }
+        }
+    }
+
+    public func getChargingSettings(vin: String) async throws -> [String: Any] {
+        try await withAuthRetry {
+            let vinHash = MgtSaicCrypto.sha256Hex(vin)
+            let payload: [String: Any] = [
+                "onBdChrgTrgtSOCReq": 0,
+                "altngChrgCrntReq": 0,
+                "tboxV2XSpSOCReq": 0,
+                "vin": vinHash,
+            ]
+            return try await self.postJsonWithEventId(path: "/vehicle/charging/setting", payload: payload)
         }
     }
 
@@ -308,7 +403,9 @@ public final class MgtSaicClient: @unchecked Sendable {
         seatRight: Int = 0,
         steeringHeat: Int? = nil,
         targetSoc: Int = 80,
-        currentLimitA: Int = 0
+        currentLimitA: Int = 0,
+        knownTargetSoc: Int? = nil,
+        knownCurrentLimitA: Int? = nil
     ) async throws -> String {
         try await withAuthRetry {
             let vinHash = MgtSaicCrypto.sha256Hex(vin)
@@ -386,9 +483,11 @@ public final class MgtSaicClient: @unchecked Sendable {
                 guard let code = map[targetSoc] else {
                     throw MgtSaicError.rejected("Hedef SOC 40–100 arasında 10'un katı olmalı.")
                 }
+                let ampMap: [Int: Int] = [6: 1, 8: 2, 16: 3, 0: 4]
+                let currentCode = knownCurrentLimitA.flatMap { ampMap[$0] } ?? 0
                 let payload: [String: Any] = [
                     "onBdChrgTrgtSOCReq": code,
-                    "altngChrgCrntReq": 0,
+                    "altngChrgCrntReq": currentCode,
                     "tboxV2XSpSOCReq": 0,
                     "vin": vinHash,
                 ]
@@ -403,8 +502,26 @@ public final class MgtSaicClient: @unchecked Sendable {
                 case 0: code = 4
                 default: throw MgtSaicError.rejected("Şarj akımı 6, 8, 16 A veya maksimum olmalı.")
                 }
+                let socMap: [Int: Int] = [40: 1, 50: 2, 60: 3, 70: 4, 80: 5, 90: 6, 100: 7]
+                var targetCode = 0
+                if let knownTargetSoc {
+                    let rounded = Int((Double(knownTargetSoc) / 10.0).rounded()) * 10
+                    targetCode = socMap[rounded] ?? 0
+                }
+                if targetCode == 0 {
+                    if let cur = try? await self.getChargingSettings(vin: vin) {
+                        let chrg = cur["chrgMgmtData"] as? [String: Any]
+                        let rawCmd = Self.num(cur["bmsOnBdChrgTrgtSOCDspCmd"]) ?? Self.num(chrg?["bmsOnBdChrgTrgtSOCDspCmd"])
+                        if let rawCmd {
+                            let parsed = Int(rawCmd.rounded())
+                            if parsed >= 1 && parsed <= 7 {
+                                targetCode = parsed
+                            }
+                        }
+                    }
+                }
                 let payload: [String: Any] = [
-                    "onBdChrgTrgtSOCReq": 0,
+                    "onBdChrgTrgtSOCReq": targetCode,
                     "altngChrgCrntReq": code,
                     "tboxV2XSpSOCReq": 0,
                     "vin": vinHash,
