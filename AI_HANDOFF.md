@@ -1,6 +1,6 @@
 # MG Takip — Yapay Zeka Devir Teslim ve Proje El Kitabı (`AI_HANDOFF.md`)
 
-> **Son Güncelleme:** 2026-12-31 (`sensoyg/mg_takip_ios` `11aeb98` / iOS `v1.1.3` build 17 · `sensoyg/MG4Control_modified` `eb3169c4` / `v2.7.2.2` versionCode 25)
+> **Son Güncelleme:** 2026-12-31 (`sensoyg/mg_takip_ios` `15a5da4` / iOS `v1.1.3` build 17 · `sensoyg/MG4Control_modified` `eb3169c4` / `v2.7.2.2` versionCode 25)
 > **Durum:** Tek doğruluk kaynağı (Single Source of Truth). Eski [ARCHITECTURE.md](ARCHITECTURE.md) hibrit/Capacitor döneminden kalmadır; güncel mimari ve operasyon detayları için **bu dosyayı** esas alın.
 
 ---
@@ -28,7 +28,7 @@ Bu projede çalışan **her** yapay zeka (Antigravity/Gemini, Claude, ChatGPT/Co
 
 | Bileşen | Depo / Dizin | Güncel Sürüm | Referans Commit | Teknoloji | Dağıtım |
 | --- | --- | --- | --- | --- | --- |
-| **Öz-Sunucu (Self-Hosted)** | `sensoyg/mg_takip_ios` → `server/` | `main` (v1.1.3 ile uyumlu) | `511eac9` (sunucu kodu `d24f340`) | FastAPI + SQLite (WAL) + Caddy 2 + Docker Compose | Oracle Cloud Always Free `VM.Standard.E2.1.Micro` (Oracle Linux 9, `eu-amsterdam-1`, 1 GB RAM + 2 GB `/swapfile`) |
+| **Öz-Sunucu (Self-Hosted)** | `sensoyg/mg_takip_ios` → `server/` | `main` (v1.1.3 ile uyumlu) | `15a5da4` | FastAPI + SQLite (WAL) + Caddy 2 + Docker Compose | Oracle Cloud Always Free `VM.Standard.E2.1.Micro` (Oracle Linux 9, `eu-amsterdam-1`, 1 GB RAM + 2 GB `/swapfile`) |
 | **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.1.3 (build 17)** | `511eac9` (`docs/source.json`: `11aeb98`) | Native SwiftUI + iOS 26 Liquid Glass + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
 | **Araç İçi Android (AAOS 9)** | `sensoyg/MG4Control_modified` | **v2.7.2.2 (`versionCode = 25`)** | `eb3169c4` (tag `v2.7.2.2`) | Kotlin/Android (`minSdk 28`, `targetSdk 34`, `online` + `offline` flavor) — `SliDeeN/MG4Control` fork'u | GitHub Actions (`release.yml`, AOSP platform imzası v1+v2+v3) → fork-only OTA |
 
@@ -322,6 +322,7 @@ PY
 10. **Gradle flavor belirsizliği:** `MG4Control_modified` içinde `testDebugUnitTest` değil `:app:testOnlineDebugUnitTest` çalıştırın.
 11. **Docs commit'lerinde `[skip ci]`:** Unutulursa gereksiz 7 dk macOS derlemesi tetiklenir.
 12. **Eski `ARCHITECTURE.md`:** Capacitor/hibrit mimarisini anlatır; güncel SwiftUI + FastAPI + MG4Control mimarisi için daima `AI_HANDOFF.md` kullanın.
+13. **SQLite `SCHEMA_SQL` içinde sonradan eklenen sütunlara indeks:** `Database.__init__()` önce `SCHEMA_SQL`, sonra `_migrate_schema()` çalıştırır. Mevcut üretim veritabanında henüz bulunmayan sütunlara (ör. `telemetry_1hz.ready_session_id`) `SCHEMA_SQL` içinde `CREATE INDEX` yazılırsa açılışta `OperationalError: no such column` hatası oluşur ve konteyner `unhealthy` kalır. Bu indeksler daima `_migrate_schema()` içinde `ALTER TABLE` sonrasında oluşturulmalıdır (`15a5da4` düzeltmesi).
 
 ---
 
@@ -348,7 +349,8 @@ PY
   - (C) EPB el freni `"Çekili"` / `"Bırakılı"` mantığı (`resolvedHandbrakeEngaged(for:)`)
   - (D) Batarya/Raporlar'dan Lastikler kartı kaldırıldı, Kontrol ekranında lastik basınçlarının yanına `°C` sıcaklık eklendi
   - CI doğrulama: `Server Checks` (`53040712367`), `Build MG Takip iOS IPA` (`53041954948`), `MG4Control` `Security` (`53041280777`), `Release v2.7.2.2` (`53041283302`), `Tests` (`53041280793`) tümü başarılı.
-- **2026-12-31 (Doküman, `[skip ci]`):** Çoklu yapay zeka devir teslim el kitabı `AI_HANDOFF.md` ve otomatik giriş dosyaları (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` §5) eklendi.
+- **2026-12-31 (Doküman, `59448b3`, `[skip ci]`):** Çoklu yapay zeka devir teslim el kitabı `AI_HANDOFF.md` ve otomatik giriş dosyaları (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` §5) eklendi.
+- **2026-12-31 (Sunucu Düzeltme, `15a5da4`):** Eski üretim SQLite veritabanlarında `idx_t1hz_ready_session` indeksinin `ALTER TABLE` öncesinde oluşturulmaya çalışılması kaynaklı `unhealthy` açılış hatası giderildi; regresyon testi `test_startup_migrates_legacy_db_without_new_columns` eklendi (`pytest server/tests -v`: 59 passed, CI `Server Checks` `53044561138` başarılı).
 
 ---
 
