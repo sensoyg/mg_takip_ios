@@ -1,5 +1,13 @@
 # MG Takip
 
+## 1.2.0 · Sunucu ve iOS / MG4Control 2.7.3.0 (29)
+
+- İsteğe bağlı (izleyici odaklı) 1 Hz canlı akış eklendi: araç `WS /api/ingest/mg4control/ws` (`X-Device-Key`, yalnızca `online` flavor'da `okhttp:4.12.0`), iOS/web ise `WS /api/v1/live/ws` (Bearer token) üzerinden bağlanır. En az 1 izleyici varken araç saniyede bir bellek içi `live_hub`'a canlı `live_frame` gönderir (SQLite saniyede bir yazılmaz); izleyici yokken mevcut SQLite kuyruğu ve 15–30 sn HTTP toplu yükleme sürer.
+- `MG4Control` canlı bağlıyken sunucu iSmart poller'ını atlar ve 61 alanlık tam VHAL durumunu (klima, ısıtma, şarj hedefi/AC akımı, kilit, kapı, vites, park, tek pedal, sürüş modu, rejen, lastik) `sensorTs` önceliğiyle öne çıkarır. `acCurrentCode == 4` / `"MAX"` ve `charging == 0` temizleme kuralları gecikmeli/kısmi karelere karşı hem sunucuda hem iOS'ta korunur.
+- Komutlar yine yalnızca sunucuya (`POST /api/mobile/action`) gider: desteklenen konfor ve şarj ayar komutları WebSocket ile araca yönlendirilir (`5 sn` zaman aşımı; `heated_seats` `10 sn`), bağlantı yok/zaman aşımında otomatik iSmart'a düşer, araç açık nedenle reddederse (hareket hâlinde şarj veya `allowRemoteCommands` kapalıysa) iSmart'a düşülmez. Geçersiz/boşluklu/sayısal olmayan parametreler HTTP `400 invalid_param` döner.
+- iOS'ta yeni ekstra kontrol butonu eklenmedi; `LocationView` ve tam ekran `MgtMapSheetView` otomatik kamera takipli 1 Hz canlı harita, yön oku ve `"MG4Control 1 Hz"` OLED göstergesi aldı.
+- Yükseltme sırası: önce SQLite yedeği alıp Oracle Cloud sunucusunu güncelleyin, sonra SideStore'dan `v1.2.0 (build 20)`, ardından araçta OTA ile `MG4Control v2.7.3.0` (`versionCode = 29`) kurun.
+
 ## 1.1.5 · Sunucu ve iOS / MG4Control 2.7.2.5 (28)
 
 - Sıralı telemetride session_rollups son noktadan devam eder. Geç gelen ve düzeltilen kayıtlarda oturum baştan hesaplanır. Mevcut veritabanının ilk açılışında ek indeks oluşturulur.
