@@ -676,7 +676,7 @@ struct SettingsView: View {
     private func serverStatusRows(_ ov: MgtServerOverview) -> some View {
         let paused = (ov.poller?.paused == true) || store.settings.dataPaused
         infoRow("iSmart durumu", ismartStatusLabel(ov.ismart?.status ?? "unconfigured"))
-        infoRow("Sunucu poller", serverPollerLabel(ov.poller, mg4Live: ov.mg4controlLive))
+        infoRow("Sunucu poller", serverPollerLabel(ov.poller, mg4Live: store.isMg4ControlLive))
         infoRow(
             "Sonraki sunucu çekimi",
             paused

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import time
 import urllib.parse
 from typing import Any, Awaitable, Callable
@@ -269,7 +270,18 @@ class SaicClient:
                 await self._send_control(vin_hash, "2", [(4, [0]), (5, [0]), (6, [0]), (7, [2]), (0xFF, [0, 0, 0, 0])])
                 return "Bagaj kilidi açma komutu gönderildi."
             if command == "climate_on":
-                temp = int(round(float(params_in.get("temperature") or 22)))
+                raw_temp = params_in.get("temperature")
+                try:
+                    parsed_temp = (
+                        22.0
+                        if raw_temp is None or isinstance(raw_temp, bool) or str(raw_temp).strip() == ""
+                        else float(raw_temp)
+                    )
+                    if not math.isfinite(parsed_temp):
+                        parsed_temp = 22.0
+                except (TypeError, ValueError, OverflowError):
+                    parsed_temp = 22.0
+                temp = int(round(parsed_temp))
                 clamped = min(33, max(17, temp))
                 await self._send_control(vin_hash, "6", [(19, [2]), (20, [clamped - 14]), (22, [1]), (0xFF, [0, 0, 0, 0])])
                 return f"Klima açma komutu gönderildi ({clamped} °C)."
@@ -279,19 +291,35 @@ class SaicClient:
             if command == "defrost":
                 await self._send_control(vin_hash, "6", [(19, [5]), (20, [8]), (22, [1]), (0xFF, [0, 0, 0, 0])])
                 return "Ön cam çözme komutu gönderildi."
+            def _safe_int(raw_val: Any, default: int = 0) -> int:
+                if raw_val is None or isinstance(raw_val, str) and raw_val.strip() == "":
+                    return default
+                if isinstance(raw_val, bool):
+                    return 1 if raw_val else 0
+                try:
+                    f_val = float(raw_val)
+                    if not math.isfinite(f_val):
+                        return default
+                    return int(round(f_val))
+                except (TypeError, ValueError, OverflowError):
+                    return default
+
             if command == "heated_seats":
-                left = min(3, max(0, int(params_in.get("seatLeft") or 0)))
-                right = min(3, max(0, int(params_in.get("seatRight") or 0)))
+                left = min(3, max(0, _safe_int(params_in.get("seatLeft"), 0)))
+                right = min(3, max(0, _safe_int(params_in.get("seatRight"), 0)))
                 await self._send_control(vin_hash, "5", [(17, [left]), (18, [right]), (0xFF, [0, 0, 0, 0])])
                 return f"Koltuk ısıtma gönderildi (sol {left}, sağ {right})."
             if command == "heated_seats_rear":
-                left = 3 if int(params_in.get("seatLeft") or 0) > 0 else 0
-                right = 3 if int(params_in.get("seatRight") or 0) > 0 else 0
+                left = 3 if _safe_int(params_in.get("seatLeft"), 0) > 0 else 0
+                right = 3 if _safe_int(params_in.get("seatRight"), 0) > 0 else 0
                 await self._send_control(vin_hash, "5", [(25, [left])])
                 await self._send_control(vin_hash, "5", [(26, [right])])
                 return "Arka koltuk ısıtma komutu gönderildi."
             if command == "steering_wheel_heat":
-                on = 1 if int(params_in.get("seatLeft") or params_in.get("steeringHeat") or 0) > 0 else 0
+                raw_sw = params_in.get("steeringHeat")
+                if raw_sw is None or str(raw_sw).strip() == "":
+                    raw_sw = params_in.get("seatLeft")
+                on = 1 if _safe_int(raw_sw, 0) > 0 else 0
                 await self._send_control(vin_hash, "8", [(24, [on])])
                 return "Direksiyon ısıtma açma komutu gönderildi." if on else "Direksiyon ısıtma kapatma komutu gönderildi."
             if command in ("windows_close", "windows_ventilate", "windows_open"):
@@ -317,7 +345,7 @@ class SaicClient:
                 )
                 return "Şarj başlatma komutu gönderildi." if command == "charge_start" else "Şarj durdurma komutu gönderildi."
             if command == "target_soc":
-                target = int(params_in.get("targetSoc") or 80)
+                target = _safe_int(params_in.get("targetSoc"), 80)
                 soc_map = {40: 1, 50: 2, 60: 3, 70: 4, 80: 5, 90: 6, 100: 7}
                 code = soc_map.get(target)
                 if not code:
@@ -326,11 +354,8 @@ class SaicClient:
                 current_code = 0
                 raw_amps = params_in.get("currentLimitA")
                 if raw_amps is not None and str(raw_amps).strip() != "":
-                    try:
-                        parsed_amps = int(round(float(raw_amps)))
-                        current_code = amp_map.get(parsed_amps, 0)
-                    except (TypeError, ValueError):
-                        current_code = 0
+                    parsed_amps = _safe_int(raw_amps, -1)
+                    current_code = amp_map.get(parsed_amps, 0)
                 await self._post_json_with_event_id(
                     "/vehicle/charging/setting",
                     {
@@ -342,7 +367,7 @@ class SaicClient:
                 )
                 return f"Hedef şarj sınırı %{target} olarak gönderildi."
             if command == "charge_current":
-                amps = int(params_in.get("currentLimitA") or 0)
+                amps = _safe_int(params_in.get("currentLimitA"), 0)
                 amp_map = {6: 1, 8: 2, 16: 3, 0: 4}
                 code = amp_map.get(amps)
                 if not code:
@@ -352,9 +377,11 @@ class SaicClient:
                 raw_soc = params_in.get("targetSoc")
                 if raw_soc is not None and str(raw_soc).strip() != "":
                     try:
-                        rounded_soc = int(round(float(raw_soc) / 10.0) * 10)
-                        target_code = soc_map.get(rounded_soc, 0)
-                    except (TypeError, ValueError):
+                        f_soc = float(raw_soc)
+                        if math.isfinite(f_soc):
+                            rounded_soc = int(round(f_soc / 10.0) * 10)
+                            target_code = soc_map.get(rounded_soc, 0)
+                    except (TypeError, ValueError, OverflowError):
                         target_code = 0
                 if target_code == 0:
                     try:

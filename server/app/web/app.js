@@ -20,6 +20,15 @@
     routeMode: "speed",
     health: null,
     settings: null,
+    liveWs: null,
+    liveReconnectTimer: null,
+    livePingTimer: null,
+    liveBackoffMs: 1000,
+    liveConnected: false,
+    liveAuthSent: false,
+    mg4controlConnected: false,
+    liveData: null,
+    lastLiveTs: 0,
   };
 
   // --- DOM Helpers ---
@@ -137,6 +146,7 @@
   }
 
   function clearSession() {
+    closeLiveWs(true);
     state.token = "";
     localStorage.removeItem(TOKEN_KEY);
     $("app-view").hidden = true;
@@ -189,6 +199,219 @@
     return state.activeVin ? `vin=${encodeURIComponent(state.activeVin)}` : "";
   }
 
+  // --- Live 1 Hz WebSocket (first-frame auth, zero token in URL) ---
+  function closeLiveWs(resetData = false) {
+    if (state.liveReconnectTimer) {
+      clearTimeout(state.liveReconnectTimer);
+      state.liveReconnectTimer = null;
+    }
+    if (state.livePingTimer) {
+      clearInterval(state.livePingTimer);
+      state.livePingTimer = null;
+    }
+    if (state.liveWs) {
+      const ws = state.liveWs;
+      state.liveWs = null;
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close(1000, "client_close");
+      } catch (_) {}
+    }
+    state.liveConnected = false;
+    state.liveAuthSent = false;
+    if (resetData) {
+      state.mg4controlConnected = false;
+      state.liveData = null;
+      state.lastLiveTs = 0;
+      state.liveBackoffMs = 1000;
+    }
+  }
+
+  function scheduleLiveReconnect() {
+    if (!state.token || document.visibilityState === "hidden" || state.liveReconnectTimer) return;
+    const delay = state.liveBackoffMs;
+    state.liveBackoffMs = Math.min(30000, state.liveBackoffMs * 2);
+    state.liveReconnectTimer = setTimeout(() => {
+      state.liveReconnectTimer = null;
+      connectLiveWs();
+    }, delay);
+  }
+
+  function sendLiveSubscribe() {
+    if (state.liveWs && state.liveWs.readyState === WebSocket.OPEN && state.liveAuthSent) {
+      try {
+        state.liveWs.send(JSON.stringify({ type: "subscribe", vin: state.activeVin || null }));
+      } catch (_) {}
+    }
+  }
+
+  function connectLiveWs() {
+    if (!state.token || document.visibilityState === "hidden") return;
+    if (state.liveWs && (state.liveWs.readyState === WebSocket.OPEN || state.liveWs.readyState === WebSocket.CONNECTING)) return;
+    if (typeof WebSocket === "undefined") return;
+
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const url = `${proto}//${location.host}/api/v1/live/ws`;
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (_) {
+      scheduleLiveReconnect();
+      return;
+    }
+    state.liveWs = ws;
+    state.liveAuthSent = false;
+
+    ws.onopen = () => {
+      if (state.liveWs !== ws) return;
+      state.liveBackoffMs = 1000;
+      try {
+        ws.send(JSON.stringify({ type: "auth", token: state.token, vin: state.activeVin || null }));
+        state.liveAuthSent = true;
+      } catch (_) {}
+      if (state.livePingTimer) clearInterval(state.livePingTimer);
+      state.livePingTimer = setInterval(() => {
+        if (state.liveWs === ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+          } catch (_) {}
+        }
+      }, 25000);
+    };
+
+    ws.onmessage = (event) => {
+      if (state.liveWs !== ws) return;
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch (_) {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "status" || msg.type === "live_frame") {
+        applyLivePayload(msg);
+      }
+    };
+
+    ws.onerror = () => {};
+
+    ws.onclose = (ev) => {
+      if (state.livePingTimer) {
+        clearInterval(state.livePingTimer);
+        state.livePingTimer = null;
+      }
+      if (state.liveWs === ws) {
+        state.liveWs = null;
+        state.liveConnected = false;
+        state.liveAuthSent = false;
+      }
+      if (ev && ev.code === 4401) {
+        clearSession();
+        return;
+      }
+      if (state.token && document.visibilityState !== "hidden") {
+        scheduleLiveReconnect();
+      }
+    };
+  }
+
+  function applyLivePayload(msg) {
+    if (msg.vin && state.activeVin && msg.vin !== state.activeVin) return;
+    if (!state.activeVin && msg.vin) state.activeVin = msg.vin;
+
+    const frameTs = Number(msg.ts ?? msg.data?.ts ?? msg.lastSeenAt ?? 0);
+    if (msg.type === "live_frame" && frameTs > 0 && state.lastLiveTs > 0 && frameTs < state.lastLiveTs) {
+      return;
+    }
+
+    state.liveConnected = true;
+    if (typeof msg.mg4controlConnected === "boolean") {
+      state.mg4controlConnected = msg.mg4controlConnected;
+    }
+
+    if (msg.data && typeof msg.data === "object") {
+      if (frameTs === 0 || frameTs >= state.lastLiveTs) {
+        if (msg.type === "status") {
+          state.liveData = { ...msg.data };
+        } else {
+          state.liveData = { ...(state.liveData || {}), ...msg.data };
+          if (state.liveData.charging === 0) {
+            delete state.liveData.chargingPowerKw;
+            delete state.liveData.chargingVoltageV;
+            delete state.liveData.chargingCurrentA;
+          }
+          if (msg.data.acCurrentCode === 4 && !(msg.data.chargeCurrentLimitA > 0)) {
+            delete state.liveData.chargeCurrentLimitA;
+          }
+        }
+        if (frameTs > state.lastLiveTs) state.lastLiveTs = frameTs;
+      }
+    }
+
+    renderHeroState(state.overview, state.liveData, msg.lastSeenAt);
+  }
+
+  function renderHeroState(ov, liveOverride, lastSeenOverride) {
+    const vin = ov?.activeVin || state.activeVin || "";
+    const isConnected = Boolean(state.mg4controlConnected || (!state.liveConnected && ov?.mg4controlConnected));
+    const isMg4Live = Boolean(isConnected || ov?.mg4controlLive);
+    const s = ov?.latestSample || {};
+    const t = ov?.latest1hz || {};
+    const d = liveOverride && typeof liveOverride === "object" ? liveOverride : {};
+
+    const soc = d.soc ?? t.soc ?? s.soc;
+    const range = d.rangeKm ?? t.range_km ?? s.rangeKm;
+    const odo = d.odometerKm ?? t.odometer_km ?? s.odometerKm;
+    const extT = d.extTempC ?? t.outside_temp_c ?? s.extTempC;
+    const batT = d.battTempC ?? t.batt_temp_c ?? s.battTempC;
+    const locked = d.locked ?? s.locked;
+    const rawCharging = d.charging ?? (t.charging === 1 || s.charging === 1 ? 1 : t.charging === 0 || s.charging === 0 ? 0 : null);
+    const isCharging = rawCharging === 1;
+    const pwr = isCharging ? Math.abs(d.chargingPowerKw ?? d.powerKw ?? t.power_kw ?? s.chargingPowerKw ?? 0) : (d.powerKw ?? t.power_kw);
+    const speedKmh = d.speedKmh ?? t.speed_kmh ?? s.speedKmh;
+    const hasLiveSpeed = speedKmh !== null && speedKmh !== undefined && Number.isFinite(Number(speedKmh)) && Number(speedKmh) >= 0.5;
+
+    $("vehicle-subtitle").textContent = vin
+      ? `${vin} · ${isConnected ? "MG4Control canlı 1 Hz" : isMg4Live ? "MG4Control canlı" : "iSmart takip"}`
+      : "Araç bekleniyor";
+
+    const dot = $("live-dot");
+    dot.classList.toggle("is-live", isMg4Live || isCharging);
+    dot.classList.toggle("is-warn", ov?.ismart?.status === "auth_failed");
+
+    const statusText = isCharging
+      ? "Şarj Oluyor"
+      : isConnected && hasLiveSpeed
+        ? `Canlı Sürüş · ${fmtNum(speedKmh, 0, "km/sa")}`
+        : isMg4Live
+          ? "Canlı Sürüş / Aktif"
+          : locked === 1
+            ? "Kilitli · Park"
+            : "Son Durum";
+    $("hero-status-label").textContent = statusText;
+    $("hero-soc").textContent = soc !== null && soc !== undefined ? Math.round(soc) : "—";
+    $("hero-range").textContent = range !== null && range !== undefined ? Math.round(range) : "—";
+    $("hero-odo").textContent = odo !== null && odo !== undefined ? fmtNum(odo, 0, "km") : "—";
+    $("hero-temp").textContent = `${extT !== null && extT !== undefined ? fmtNum(extT, 0, "°C") : "—"} / ${batT !== null && batT !== undefined ? fmtNum(batT, 0, "°C") : "—"}`;
+    $("hero-power").textContent = pwr !== null && pwr !== undefined ? fmtNum(pwr, 1, "kW") : "—";
+    $("hero-source").textContent = isConnected
+      ? (hasLiveSpeed ? `MG4Control canlı 1 Hz · ${fmtNum(speedKmh, 0, "km/sa")}` : "MG4Control canlı 1 Hz")
+      : isMg4Live
+        ? "MG4Control 1 Hz"
+        : d.source || s.source || "—";
+
+    const fill = $("hero-soc-fill");
+    fill.style.width = `${Math.max(0, Math.min(100, Number(soc || 0)))}%`;
+    fill.classList.toggle("is-charging", isCharging);
+    fill.classList.toggle("is-low", soc !== null && soc !== undefined && soc < 20 && !isCharging);
+
+    const lastSeen = lastSeenOverride ?? (state.lastLiveTs > 0 ? state.lastLiveTs : ov?.mg4controlLastSeenAt);
+    $("kpi-mg4-seen").textContent = `MG4Control: ${isConnected ? "Canlı 1 Hz" : fmtRelative(lastSeen)}`;
+  }
+
   // --- Overview ---
   async function loadOverview() {
     const q = vinQuery() ? `?${vinQuery()}` : "";
@@ -198,7 +421,10 @@
       api(`/api/v1/trips?limit=5${vinQuery() ? "&" + vinQuery() : ""}`),
     ]);
     state.overview = ov;
-    if (!state.activeVin && ov.activeVin) state.activeVin = ov.activeVin;
+    if (!state.activeVin && ov.activeVin) {
+      state.activeVin = ov.activeVin;
+      sendLiveSubscribe();
+    }
 
     const sel = $("vehicle-select");
     sel.replaceChildren();
@@ -215,34 +441,13 @@
 
     const activeVeh = ov.vehicles.find((v) => v.vin === ov.activeVin);
     $("vehicle-title").textContent = activeVeh ? activeVeh.name || activeVeh.model || "MG4" : "MG4";
-    $("vehicle-subtitle").textContent = ov.activeVin ? `${ov.activeVin} · ${ov.mg4controlLive ? "MG4Control canlı" : "iSmart takip"}` : "Araç bekleniyor";
 
-    const dot = $("live-dot");
-    dot.classList.toggle("is-live", ov.mg4controlLive || ov.latestSample?.charging === 1);
-    dot.classList.toggle("is-warn", ov.ismart?.status === "auth_failed");
-
-    const s = ov.latestSample || {};
-    const t = ov.latest1hz || {};
-    const soc = t.soc ?? s.soc;
-    const range = t.range_km ?? s.rangeKm;
-    const odo = t.odometer_km ?? s.odometerKm;
-    const extT = t.outside_temp_c ?? s.extTempC;
-    const batT = t.batt_temp_c;
-    const isCharging = t.charging === 1 || s.charging === 1;
-    const pwr = isCharging ? Math.abs(t.power_kw ?? s.chargingPowerKw ?? 0) : t.power_kw;
-
-    $("hero-status-label").textContent = isCharging ? "Şarj Oluyor" : ov.mg4controlLive ? "Canlı Sürüş / Aktif" : s.locked === 1 ? "Kilitli · Park" : "Son Durum";
-    $("hero-soc").textContent = soc !== null && soc !== undefined ? Math.round(soc) : "—";
-    $("hero-range").textContent = range !== null && range !== undefined ? Math.round(range) : "—";
-    $("hero-odo").textContent = odo !== null && odo !== undefined ? fmtNum(odo, 0, "km") : "—";
-    $("hero-temp").textContent = `${extT !== null && extT !== undefined ? fmtNum(extT, 0, "°C") : "—"} / ${batT !== null && batT !== undefined ? fmtNum(batT, 0, "°C") : "—"}`;
-    $("hero-power").textContent = pwr !== null && pwr !== undefined ? fmtNum(pwr, 1, "kW") : "—";
-    $("hero-source").textContent = ov.mg4controlLive ? "MG4Control 1 Hz" : s.source || "—";
-
-    const fill = $("hero-soc-fill");
-    fill.style.width = `${Math.max(0, Math.min(100, Number(soc || 0)))}%`;
-    fill.classList.toggle("is-charging", isCharging);
-    fill.classList.toggle("is-low", soc !== null && soc !== undefined && soc < 20 && !isCharging);
+    const restTs = Math.max(Number(ov.latest1hz?.ts || 0), Number(ov.latestSample?.ts || 0));
+    if (!state.liveConnected || restTs >= state.lastLiveTs) {
+      state.mg4controlConnected = Boolean(ov.mg4controlConnected);
+    }
+    const useLiveOverride = state.lastLiveTs > restTs && state.liveData ? state.liveData : null;
+    renderHeroState(ov, useLiveOverride, ov.mg4controlLastSeenAt);
 
     const tot = ov.totals;
     $("kpi-distance").textContent = fmtNum(tot.distanceKm, 1, "km");
@@ -256,7 +461,6 @@
     $("kpi-raw-points").textContent = tot.raw1hzPoints.toLocaleString("tr-TR");
     $("kpi-storage").textContent = `DB: ${fmtBytes(ov.storage.dbSizeBytes)} · ${ov.storage.backupCount} yedek`;
     $("kpi-ismart").textContent = ov.ismart.linked ? (ov.ismart.status === "ok" ? "Bağlı" : "Hata") : "Bağlı değil";
-    $("kpi-mg4-seen").textContent = `MG4Control: ${fmtRelative(ov.mg4controlLastSeenAt)}`;
 
     renderCompactList($("overview-charges"), chg.charges, (c) =>
       el("div", { class: "list-row" }, [
@@ -948,6 +1152,10 @@
       state.activeVin = e.target.value;
       state.selectedChargeId = null;
       state.selectedTripId = null;
+      state.liveData = null;
+      state.lastLiveTs = 0;
+      state.mg4controlConnected = false;
+      sendLiveSubscribe();
       loadTabData(state.activeTab);
     });
 
@@ -1117,7 +1325,16 @@
     $("login-view").hidden = true;
     $("app-view").hidden = false;
     switchTab("overview");
+    connectLiveWs();
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      closeLiveWs(false);
+    } else if (state.token) {
+      connectLiveWs();
+    }
+  });
 
   initDialogs();
   bindEvents();

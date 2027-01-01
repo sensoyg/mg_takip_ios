@@ -12,12 +12,22 @@ struct LocationView: View {
     @State private var addressText: String?
     @State private var tracker = MgtSheetLocationTracker()
     @State private var autoFetchedVin: String?
+    @State private var previewCamera: MapCameraPosition = .automatic
+    @State private var mapLiveFeed: MgtMapLiveFeed?
+    @State private var geocodeThrottle = MgtGeocodeThrottle()
+    @State private var displayedHeading: Double?
+    @State private var lastGeocodedVin: String?
 
     private var location: MgtVehicleLocation? { store.currentLocation }
     private var coordinate: CLLocationCoordinate2D? {
         location.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
     }
     private var isMoving: Bool { (location?.speedKmh ?? 0) > 1.0 }
+    private var isLive1Hz: Bool { store.isMg4ControlLive && store.liveWsConnected }
+    private var liveUpdateKey: String {
+        guard let location else { return "" }
+        return "\(store.currentVehicle?.vin ?? "")|\(location.ts)|\(location.lat)|\(location.lon)"
+    }
     private var speedLabel: String {
         guard let loc = location else { return "Park halinde" }
         return (loc.speedKmh ?? 0) > 1.0 ? "\(Int((loc.speedKmh ?? 0).rounded())) km/s" : "Park halinde"
@@ -29,26 +39,17 @@ struct LocationView: View {
                 if let location, let coordinate {
                     // Clean Apple Maps preview card
                     ZStack {
-                        Map(
-                            initialPosition: .region(
-                                MKCoordinateRegion(
-                                    center: coordinate,
-                                    latitudinalMeters: 650,
-                                    longitudinalMeters: 650
-                                )
-                            ),
-                            interactionModes: []
-                        ) {
+                        Map(position: $previewCamera, interactionModes: []) {
                             Annotation(store.currentVehicle?.displayTitle ?? "MG", coordinate: coordinate) {
                                 ZStack {
                                     Circle()
                                         .fill(CarTheme.textPrimary)
                                         .frame(width: 28, height: 28)
-                                    if let heading = store.currentHeading {
+                                    if let arrowHeading = displayedHeading {
                                         Image(systemName: "location.north.fill")
                                             .font(.system(size: 13, weight: .bold))
                                             .foregroundStyle(.black)
-                                            .rotationEffect(.degrees(heading))
+                                            .rotationEffect(.degrees(arrowHeading))
                                     } else {
                                         Image(systemName: "car.fill")
                                             .font(.system(size: 13, weight: .bold))
@@ -66,6 +67,7 @@ struct LocationView: View {
                         )
                         .contentShape(Rectangle())
                         .onTapGesture {
+                            syncMapLiveFeed()
                             showFullMap = true
                         }
 
@@ -83,6 +85,9 @@ struct LocationView: View {
                                 .background(CarTheme.background.opacity(0.84), in: Capsule())
                                 .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
                                 Spacer()
+                                if isLive1Hz {
+                                    MgtLive1HzBadge()
+                                }
                             }
                             Spacer()
                             HStack {
@@ -108,6 +113,7 @@ struct LocationView: View {
                                     .frame(width: 7, height: 7)
                                 Text(speedLabel)
                                     .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
                                     .foregroundStyle(CarTheme.textPrimary)
                             }
                             Spacer()
@@ -151,6 +157,7 @@ struct LocationView: View {
 
                     // Primary CTA
                     Button {
+                        syncMapLiveFeed()
                         showFullMap = true
                     } label: {
                         Label("Tam Ekran Haritada İncele", systemImage: "map")
@@ -234,7 +241,42 @@ struct LocationView: View {
                 .accessibilityLabel("Konumu yenile")
             }
         }
-        .task(id: location.map { "\($0.lat)-\($0.lon)" }) {
+        .onAppear {
+            if let coordinate {
+                previewCamera = .camera(MapCamera(centerCoordinate: coordinate, distance: 650, heading: 0, pitch: 0))
+            }
+            displayedHeading = store.currentHeading
+            syncMapLiveFeed()
+        }
+        .onChange(of: liveUpdateKey) { _, _ in
+            guard let coordinate else { return }
+            withAnimation(.linear(duration: 0.85)) {
+                previewCamera = .camera(MapCamera(centerCoordinate: coordinate, distance: 650, heading: 0, pitch: 0))
+            }
+            syncMapLiveFeed()
+        }
+        .onChange(of: store.currentHeading) { _, newHeading in
+            guard let newHeading else {
+                displayedHeading = nil
+                syncMapLiveFeed()
+                return
+            }
+            withAnimation(.linear(duration: 0.6)) {
+                if let current = displayedHeading {
+                    displayedHeading = mgtAccumulatedHeading(current: current, target: newHeading)
+                } else {
+                    displayedHeading = newHeading
+                }
+            }
+            syncMapLiveFeed()
+        }
+        .onChange(of: store.isMg4ControlLive) { _, _ in
+            syncMapLiveFeed()
+        }
+        .onChange(of: store.liveWsConnected) { _, _ in
+            syncMapLiveFeed()
+        }
+        .task(id: liveUpdateKey) {
             guard let location else {
                 if let vin = store.currentVehicle?.vin, autoFetchedVin != vin, store.profile.mode == "local" {
                     autoFetchedVin = vin
@@ -242,10 +284,16 @@ struct LocationView: View {
                 }
                 return
             }
+            let currentVin = store.currentVehicle?.vin
             tracker.updateTarget(CLLocationCoordinate2D(latitude: location.lat, longitude: location.lon))
             tracker.startIfAuthorized()
-            if let resolved = await MgtMapApps.reverseGeocode(lat: location.lat, lon: location.lon) {
-                addressText = resolved.full
+            let vinChanged = currentVin != lastGeocodedVin
+            if vinChanged || addressText == nil || geocodeThrottle.shouldGeocode(lat: location.lat, lon: location.lon) {
+                lastGeocodedVin = currentVin
+                geocodeThrottle.record(lat: location.lat, lon: location.lon)
+                if let resolved = await MgtMapApps.reverseGeocode(lat: location.lat, lon: location.lon) {
+                    addressText = resolved.full
+                }
             }
         }
         .onDisappear {
@@ -262,6 +310,7 @@ struct LocationView: View {
                     speedLabel: speedLabel,
                     canHorn: store.settings.allowWrite && store.settings.allowSensitive,
                     heading: store.currentHeading,
+                    liveFeed: mapLiveFeed,
                     onHorn: {
                         Task { await store.sendCommand("find_car", slot: "find_car") }
                     },
@@ -367,5 +416,30 @@ struct LocationView: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+    }
+
+    private func syncMapLiveFeed() {
+        guard let location, let coordinate else { return }
+        let updated = CarFormatters.timeString(ms: location.ts)
+        let live1Hz = isLive1Hz
+        if let feed = mapLiveFeed {
+            feed.coordinate = coordinate
+            feed.heading = store.currentHeading
+            feed.speedKmh = location.speedKmh
+            feed.ts = location.ts
+            feed.updatedLabel = updated
+            feed.speedLabel = speedLabel
+            feed.isMg4Control1Hz = live1Hz
+        } else {
+            mapLiveFeed = MgtMapLiveFeed(
+                coordinate: coordinate,
+                heading: store.currentHeading,
+                speedKmh: location.speedKmh,
+                ts: location.ts,
+                updatedLabel: updated,
+                speedLabel: speedLabel,
+                isMg4Control1Hz: live1Hz
+            )
+        }
     }
 }

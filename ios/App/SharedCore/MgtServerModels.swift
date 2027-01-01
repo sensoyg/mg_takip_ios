@@ -49,7 +49,101 @@ private func decodeLossyBool<K: CodingKey>(
     if let val = try? container.decode(Int.self, forKey: key) {
         return val != 0
     }
+    if let str = try? container.decode(String.self, forKey: key) {
+        let lower = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "true" || lower == "1" { return true }
+        if lower == "false" || lower == "0" { return false }
+    }
     return nil
+}
+
+private func decodeLossyBinaryFlag<K: CodingKey>(
+    _ container: KeyedDecodingContainer<K>,
+    forKey key: K
+) -> Int? {
+    if let val = try? container.decode(Bool.self, forKey: key) {
+        return val ? 1 : 0
+    }
+    if let val = try? container.decode(Int.self, forKey: key) {
+        return (val == 0 || val == 1) ? val : nil
+    }
+    if let val = try? container.decode(Double.self, forKey: key), val.isFinite {
+        if val == 0 { return 0 }
+        if val == 1 { return 1 }
+        return nil
+    }
+    if let str = try? container.decode(String.self, forKey: key) {
+        let lower = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "1" || lower == "true" { return 1 }
+        if lower == "0" || lower == "false" { return 0 }
+    }
+    return nil
+}
+
+private func decodeLossyCount0To4<K: CodingKey>(
+    _ container: KeyedDecodingContainer<K>,
+    forKey key: K
+) -> Int? {
+    if (try? container.decode(Bool.self, forKey: key)) != nil {
+        return nil
+    }
+    guard let val = decodeLossyInt(container, forKey: key), (0...4).contains(val) else {
+        return nil
+    }
+    return val
+}
+
+private func decodeLossyString<K: CodingKey>(
+    _ container: KeyedDecodingContainer<K>,
+    forKey key: K
+) -> String? {
+    if let val = try? container.decode(String.self, forKey: key) {
+        return val
+    }
+    if let val = try? container.decode(Int.self, forKey: key) {
+        return String(val)
+    }
+    if let val = try? container.decode(Double.self, forKey: key), val.isFinite {
+        return String(Int(val.rounded()))
+    }
+    return nil
+}
+
+private func decodeLossyTimestampMap<K: CodingKey>(
+    _ container: KeyedDecodingContainer<K>,
+    forKey key: K
+) -> [String: Double]? {
+    guard let map = try? container.nestedContainer(keyedBy: DynamicCodingKey.self, forKey: key) else {
+        return nil
+    }
+    var out: [String: Double] = [:]
+    out.reserveCapacity(map.allKeys.count)
+    for k in map.allKeys {
+        if let v = decodeLossyDouble(map, forKey: k), v.isFinite, v > 0 {
+            out[k.stringValue] = v
+        }
+    }
+    return out.isEmpty ? nil : out
+}
+
+private struct DynamicCodingKey: CodingKey {
+    var stringValue: String
+    var intValue: Int?
+
+    init(_ stringValue: String) {
+        self.stringValue = stringValue
+        self.intValue = nil
+    }
+
+    init?(stringValue: String) {
+        self.stringValue = stringValue
+        self.intValue = nil
+    }
+
+    init?(intValue: Int) {
+        self.stringValue = String(intValue)
+        self.intValue = intValue
+    }
 }
 
 // MARK: - Common / Overview DTOs
@@ -268,6 +362,32 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
     public var lat: Double?
     public var lon: Double?
     public var heading: Double?
+    public var altitudeM: Double?
+    public var powerKw: Double?
+    public var voltageV: Double?
+    public var currentA: Double?
+    public var consumedKwh: Double?
+    public var regenKwh: Double?
+    public var ready: Int?
+    public var readySessionId: String?
+    public var gear: String?
+    public var inPark: Int?
+    public var onePedal: Int?
+    public var hvacFanLevel: Int?
+    public var hvacAcOn: Int?
+    public var hvacAutoOn: Int?
+    public var hvacEcoOn: Int?
+    public var hvacLoopMode: Int?
+    public var hvacDefrostFront: Int?
+    public var hvacDefrostRear: Int?
+    public var hvacAirFlow: Int?
+    public var batteryHeat: Int?
+    public var isDc: Int?
+    public var acCurrentCode: Int?
+    public var chargeCurrentLimitLabel: String?
+    public var chargePortLocked: Int?
+    public var chargingVoltageV: Double?
+    public var chargingCurrentA: Double?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -275,7 +395,7 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
         ts = decodeLossyDouble(c, forKey: .ts)
         source = try? c.decodeIfPresent(String.self, forKey: .source)
         statusTs = decodeLossyDouble(c, forKey: .statusTs)
-        sensorTs = try? c.decodeIfPresent([String: Double].self, forKey: .sensorTs)
+        sensorTs = decodeLossyTimestampMap(c, forKey: .sensorTs)
         soc = decodeLossyDouble(c, forKey: .soc)
         rangeKm = decodeLossyDouble(c, forKey: .rangeKm)
         odometerKm = decodeLossyDouble(c, forKey: .odometerKm)
@@ -292,28 +412,28 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
         tyreRrTempC = decodeLossyDouble(c, forKey: .tyreRrTempC)
         battTempC = decodeLossyDouble(c, forKey: .battTempC)
         sohPct = decodeLossyDouble(c, forKey: .sohPct)
-        driveMode = try? c.decodeIfPresent(String.self, forKey: .driveMode)
-        regenLevel = try? c.decodeIfPresent(String.self, forKey: .regenLevel)
+        driveMode = decodeLossyString(c, forKey: .driveMode)
+        regenLevel = decodeLossyString(c, forKey: .regenLevel)
         hvacSetpointC = decodeLossyDouble(c, forKey: .hvacSetpointC)
-        locked = decodeLossyInt(c, forKey: .locked)
-        doorsOpen = decodeLossyInt(c, forKey: .doorsOpen)
-        windowsOpen = decodeLossyInt(c, forKey: .windowsOpen)
+        locked = decodeLossyBinaryFlag(c, forKey: .locked)
+        doorsOpen = decodeLossyCount0To4(c, forKey: .doorsOpen)
+        windowsOpen = decodeLossyCount0To4(c, forKey: .windowsOpen)
         doorsOpenMask = decodeLossyInt(c, forKey: .doorsOpenMask)
         windowsOpenMask = decodeLossyInt(c, forKey: .windowsOpenMask)
-        bonnetOpen = decodeLossyInt(c, forKey: .bonnetOpen)
-        bootOpen = decodeLossyInt(c, forKey: .bootOpen)
-        sunroofOpen = decodeLossyInt(c, forKey: .sunroofOpen)
-        handbrake = decodeLossyInt(c, forKey: .handbrake)
-        engineOn = decodeLossyInt(c, forKey: .engineOn)
+        bonnetOpen = decodeLossyBinaryFlag(c, forKey: .bonnetOpen)
+        bootOpen = decodeLossyBinaryFlag(c, forKey: .bootOpen)
+        sunroofOpen = decodeLossyBinaryFlag(c, forKey: .sunroofOpen)
+        handbrake = decodeLossyBinaryFlag(c, forKey: .handbrake)
+        engineOn = decodeLossyBinaryFlag(c, forKey: .engineOn)
         powerMode = decodeLossyInt(c, forKey: .powerMode)
         speedKmh = decodeLossyDouble(c, forKey: .speedKmh)
-        climateOn = decodeLossyInt(c, forKey: .climateOn)
+        climateOn = decodeLossyBinaryFlag(c, forKey: .climateOn)
         seatHeatLeft = decodeLossyInt(c, forKey: .seatHeatLeft)
         seatHeatRight = decodeLossyInt(c, forKey: .seatHeatRight)
-        steeringHeat = decodeLossyInt(c, forKey: .steeringHeat)
-        charging = decodeLossyInt(c, forKey: .charging)
+        steeringHeat = decodeLossyBinaryFlag(c, forKey: .steeringHeat)
+        charging = decodeLossyBinaryFlag(c, forKey: .charging)
         chargeCode = decodeLossyInt(c, forKey: .chargeCode)
-        gunConnected = decodeLossyInt(c, forKey: .gunConnected)
+        gunConnected = decodeLossyBinaryFlag(c, forKey: .gunConnected)
         chargingPowerKw = decodeLossyDouble(c, forKey: .chargingPowerKw)
         chargeRemainingMin = decodeLossyDouble(c, forKey: .chargeRemainingMin)
         chargeCurrentLimitA = decodeLossyInt(c, forKey: .chargeCurrentLimitA)
@@ -322,10 +442,37 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
         lat = decodeLossyDouble(c, forKey: .lat)
         lon = decodeLossyDouble(c, forKey: .lon)
         heading = decodeLossyDouble(c, forKey: .heading)
+        altitudeM = decodeLossyDouble(c, forKey: .altitudeM)
+        powerKw = decodeLossyDouble(c, forKey: .powerKw)
+        voltageV = decodeLossyDouble(c, forKey: .voltageV)
+        currentA = decodeLossyDouble(c, forKey: .currentA)
+        consumedKwh = decodeLossyDouble(c, forKey: .consumedKwh)
+        regenKwh = decodeLossyDouble(c, forKey: .regenKwh)
+        ready = decodeLossyBinaryFlag(c, forKey: .ready)
+        readySessionId = decodeLossyString(c, forKey: .readySessionId)
+        gear = decodeLossyString(c, forKey: .gear)
+        inPark = decodeLossyBinaryFlag(c, forKey: .inPark)
+        onePedal = decodeLossyBinaryFlag(c, forKey: .onePedal)
+        hvacFanLevel = decodeLossyInt(c, forKey: .hvacFanLevel)
+        hvacAcOn = decodeLossyBinaryFlag(c, forKey: .hvacAcOn)
+        hvacAutoOn = decodeLossyBinaryFlag(c, forKey: .hvacAutoOn)
+        hvacEcoOn = decodeLossyBinaryFlag(c, forKey: .hvacEcoOn)
+        hvacLoopMode = decodeLossyInt(c, forKey: .hvacLoopMode)
+        hvacDefrostFront = decodeLossyBinaryFlag(c, forKey: .hvacDefrostFront)
+        hvacDefrostRear = decodeLossyBinaryFlag(c, forKey: .hvacDefrostRear)
+        hvacAirFlow = decodeLossyInt(c, forKey: .hvacAirFlow)
+        batteryHeat = decodeLossyBinaryFlag(c, forKey: .batteryHeat)
+        isDc = decodeLossyBinaryFlag(c, forKey: .isDc)
+        acCurrentCode = decodeLossyInt(c, forKey: .acCurrentCode)
+        chargeCurrentLimitLabel = decodeLossyString(c, forKey: .chargeCurrentLimitLabel)
+        chargePortLocked = decodeLossyBinaryFlag(c, forKey: .chargePortLocked)
+        chargingVoltageV = decodeLossyDouble(c, forKey: .chargingVoltageV)
+        chargingCurrentA = decodeLossyDouble(c, forKey: .chargingCurrentA)
     }
 }
 
-/// Raw `telemetry_1hz` row returned by `/api/v1/overview` using snake_case DB column names.
+/// Raw `telemetry_1hz` row returned by `/api/v1/overview` using snake_case DB column names,
+/// with optional VHAL live fields accepting either snake_case or camelCase on decode.
 public struct MgtServerLatest1Hz: Codable, Sendable, Equatable {
     public var vin: String?
     public var ts: Double?
@@ -361,9 +508,48 @@ public struct MgtServerLatest1Hz: Codable, Sendable, Equatable {
     public var driveMode: String?
     public var regenLevel: String?
     public var hvacSetpointC: Double?
+    public var ready: Int?
+    public var readySessionId: String?
+    public var gear: String?
+    public var inPark: Int?
+    public var onePedal: Int?
+    public var climateOn: Int?
+    public var hvacFanLevel: Int?
+    public var hvacAcOn: Int?
+    public var hvacAutoOn: Int?
+    public var hvacEcoOn: Int?
+    public var hvacLoopMode: Int?
+    public var hvacDefrostFront: Int?
+    public var hvacDefrostRear: Int?
+    public var hvacAirFlow: Int?
+    public var seatHeatLeft: Int?
+    public var seatHeatRight: Int?
+    public var steeringHeat: Int?
+    public var batteryHeat: Int?
+    public var chargeCode: Int?
+    public var gunConnected: Int?
+    public var targetSoc: Double?
+    public var chargeCurrentLimitA: Int?
+    public var acCurrentCode: Int?
+    public var chargeCurrentLimitLabel: String?
+    public var chargePortLocked: Int?
+    public var chargingPowerKw: Double?
+    public var chargingVoltageV: Double?
+    public var chargingCurrentA: Double?
+    public var locked: Int?
+    public var doorsOpen: Int?
+    public var doorsOpenMask: Int?
+    public var windowsOpen: Int?
+    public var windowsOpenMask: Int?
+    public var bonnetOpen: Int?
+    public var bootOpen: Int?
+    public var sunroofOpen: Int?
+    public var handbrake: Int?
+    public var auxV: Double?
+    public var sensorTs: [String: Double]?
 
     enum CodingKeys: String, CodingKey {
-        case vin, ts, lat, lon, heading, soc, charging
+        case vin, ts, lat, lon, heading, soc, charging, ready, gear, locked
         case tripId = "trip_id"
         case chargeId = "charge_id"
         case altitudeM = "altitude_m"
@@ -391,14 +577,240 @@ public struct MgtServerLatest1Hz: Codable, Sendable, Equatable {
         case driveMode = "drive_mode"
         case regenLevel = "regen_level"
         case hvacSetpointC = "hvac_setpoint_c"
+        case readySessionId = "ready_session_id"
+        case inPark = "in_park"
+        case onePedal = "one_pedal"
+        case climateOn = "climate_on"
+        case hvacFanLevel = "hvac_fan_level"
+        case hvacAcOn = "hvac_ac_on"
+        case hvacAutoOn = "hvac_auto_on"
+        case hvacEcoOn = "hvac_eco_on"
+        case hvacLoopMode = "hvac_loop_mode"
+        case hvacDefrostFront = "hvac_defrost_front"
+        case hvacDefrostRear = "hvac_defrost_rear"
+        case hvacAirFlow = "hvac_air_flow"
+        case seatHeatLeft = "seat_heat_left"
+        case seatHeatRight = "seat_heat_right"
+        case steeringHeat = "steering_heat"
+        case batteryHeat = "battery_heat"
+        case chargeCode = "charge_code"
+        case gunConnected = "gun_connected"
+        case targetSoc = "target_soc"
+        case chargeCurrentLimitA = "charge_current_limit_a"
+        case acCurrentCode = "ac_current_code"
+        case chargeCurrentLimitLabel = "charge_current_limit_label"
+        case chargePortLocked = "charge_port_locked"
+        case chargingPowerKw = "charging_power_kw"
+        case chargingVoltageV = "charging_voltage_v"
+        case chargingCurrentA = "charging_current_a"
+        case doorsOpen = "doors_open"
+        case doorsOpenMask = "doors_open_mask"
+        case windowsOpen = "windows_open"
+        case windowsOpenMask = "windows_open_mask"
+        case bonnetOpen = "bonnet_open"
+        case bootOpen = "boot_open"
+        case sunroofOpen = "sunroof_open"
+        case handbrake
+        case auxV = "aux_v"
+        case sensorTs = "sensor_ts"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let alt = try decoder.container(keyedBy: DynamicCodingKey.self)
+
+        func dbl(_ key: CodingKeys, _ fallbacks: String...) -> Double? {
+            if let v = decodeLossyDouble(c, forKey: key) { return v }
+            for name in fallbacks {
+                if let v = decodeLossyDouble(alt, forKey: DynamicCodingKey(name)) { return v }
+            }
+            return nil
+        }
+        func integer(_ key: CodingKeys, _ fallbacks: String...) -> Int? {
+            if let v = decodeLossyInt(c, forKey: key) { return v }
+            for name in fallbacks {
+                if let v = decodeLossyInt(alt, forKey: DynamicCodingKey(name)) { return v }
+            }
+            return nil
+        }
+        func flag(_ key: CodingKeys, _ fallbacks: String...) -> Int? {
+            if let v = decodeLossyBinaryFlag(c, forKey: key) { return v }
+            for name in fallbacks {
+                if let v = decodeLossyBinaryFlag(alt, forKey: DynamicCodingKey(name)) { return v }
+            }
+            return nil
+        }
+        func doorCount(_ key: CodingKeys, _ fallbacks: String...) -> Int? {
+            if let v = decodeLossyCount0To4(c, forKey: key) { return v }
+            for name in fallbacks {
+                if let v = decodeLossyCount0To4(alt, forKey: DynamicCodingKey(name)) { return v }
+            }
+            return nil
+        }
+        func str(_ key: CodingKeys, _ fallbacks: String...) -> String? {
+            if let v = decodeLossyString(c, forKey: key) { return v }
+            for name in fallbacks {
+                if let v = decodeLossyString(alt, forKey: DynamicCodingKey(name)) { return v }
+            }
+            return nil
+        }
+
         vin = try? c.decodeIfPresent(String.self, forKey: .vin)
         ts = decodeLossyDouble(c, forKey: .ts)
-        tripId = try? c.decodeIfPresent(String.self, forKey: .tripId)
-        chargeId = try? c.decodeIfPresent(String.self, forKey: .chargeId)
+        tripId = str(.tripId, "tripId")
+        chargeId = str(.chargeId, "chargeId")
+        lat = decodeLossyDouble(c, forKey: .lat)
+        lon = decodeLossyDouble(c, forKey: .lon)
+        heading = decodeLossyDouble(c, forKey: .heading)
+        altitudeM = dbl(.altitudeM, "altitudeM")
+        speedKmh = dbl(.speedKmh, "speedKmh")
+        powerKw = dbl(.powerKw, "powerKw")
+        soc = decodeLossyDouble(c, forKey: .soc)
+        rangeKm = dbl(.rangeKm, "rangeKm")
+        odometerKm = dbl(.odometerKm, "odometerKm")
+        voltageV = dbl(.voltageV, "voltageV")
+        currentA = dbl(.currentA, "currentA")
+        battTempC = dbl(.battTempC, "battTempC")
+        outsideTempC = dbl(.outsideTempC, "outsideTempC", "extTempC")
+        insideTempC = dbl(.insideTempC, "insideTempC", "intTempC")
+        consumedKwh = dbl(.consumedKwh, "consumedKwh")
+        regenKwh = dbl(.regenKwh, "regenKwh")
+        sohPct = dbl(.sohPct, "sohPct")
+        tyreFlBar = dbl(.tyreFlBar, "tyreFlBar")
+        tyreFrBar = dbl(.tyreFrBar, "tyreFrBar")
+        tyreRlBar = dbl(.tyreRlBar, "tyreRlBar")
+        tyreRrBar = dbl(.tyreRrBar, "tyreRrBar")
+        tyreFlTempC = dbl(.tyreFlTempC, "tyreFlTempC")
+        tyreFrTempC = dbl(.tyreFrTempC, "tyreFrTempC")
+        tyreRlTempC = dbl(.tyreRlTempC, "tyreRlTempC")
+        tyreRrTempC = dbl(.tyreRrTempC, "tyreRrTempC")
+        charging = flag(.charging)
+        isDc = flag(.isDc, "isDc")
+        driveMode = str(.driveMode, "driveMode")
+        regenLevel = str(.regenLevel, "regenLevel")
+        hvacSetpointC = dbl(.hvacSetpointC, "hvacSetpointC")
+        ready = flag(.ready)
+        readySessionId = str(.readySessionId, "readySessionId")
+        gear = str(.gear)
+        inPark = flag(.inPark, "inPark")
+        onePedal = flag(.onePedal, "onePedal")
+        climateOn = flag(.climateOn, "climateOn")
+        hvacFanLevel = integer(.hvacFanLevel, "hvacFanLevel")
+        hvacAcOn = flag(.hvacAcOn, "hvacAcOn")
+        hvacAutoOn = flag(.hvacAutoOn, "hvacAutoOn")
+        hvacEcoOn = flag(.hvacEcoOn, "hvacEcoOn")
+        hvacLoopMode = integer(.hvacLoopMode, "hvacLoopMode")
+        hvacDefrostFront = flag(.hvacDefrostFront, "hvacDefrostFront")
+        hvacDefrostRear = flag(.hvacDefrostRear, "hvacDefrostRear")
+        hvacAirFlow = integer(.hvacAirFlow, "hvacAirFlow")
+        seatHeatLeft = integer(.seatHeatLeft, "seatHeatLeft")
+        seatHeatRight = integer(.seatHeatRight, "seatHeatRight")
+        steeringHeat = flag(.steeringHeat, "steeringHeat")
+        batteryHeat = flag(.batteryHeat, "batteryHeat")
+        chargeCode = integer(.chargeCode, "chargeCode")
+        gunConnected = flag(.gunConnected, "gunConnected")
+        targetSoc = dbl(.targetSoc, "targetSoc")
+        chargeCurrentLimitA = integer(.chargeCurrentLimitA, "chargeCurrentLimitA")
+        acCurrentCode = integer(.acCurrentCode, "acCurrentCode")
+        chargeCurrentLimitLabel = str(.chargeCurrentLimitLabel, "chargeCurrentLimitLabel")
+        chargePortLocked = flag(.chargePortLocked, "chargePortLocked")
+        chargingPowerKw = dbl(.chargingPowerKw, "chargingPowerKw")
+        chargingVoltageV = dbl(.chargingVoltageV, "chargingVoltageV")
+        chargingCurrentA = dbl(.chargingCurrentA, "chargingCurrentA")
+        locked = flag(.locked)
+        doorsOpen = doorCount(.doorsOpen, "doorsOpen")
+        doorsOpenMask = integer(.doorsOpenMask, "doorsOpenMask")
+        windowsOpen = doorCount(.windowsOpen, "windowsOpen")
+        windowsOpenMask = integer(.windowsOpenMask, "windowsOpenMask")
+        bonnetOpen = flag(.bonnetOpen, "bonnetOpen")
+        bootOpen = flag(.bootOpen, "bootOpen")
+        sunroofOpen = flag(.sunroofOpen, "sunroofOpen")
+        handbrake = flag(.handbrake)
+        auxV = dbl(.auxV, "auxV")
+        sensorTs = decodeLossyTimestampMap(c, forKey: .sensorTs)
+            ?? decodeLossyTimestampMap(alt, forKey: DynamicCodingKey("sensorTs"))
+    }
+}
+
+/// Canonical 1 Hz live frame carried by `/api/v1/live/ws` (`live_frame`, `status.data`)
+/// and `/api/mobile/action` (`liveState`). All fields are optional camelCase with lossy decoding.
+public struct MgtServerLiveFrame: Codable, Sendable, Equatable {
+    public var ts: Double?
+    public var lat: Double?
+    public var lon: Double?
+    public var heading: Double?
+    public var altitudeM: Double?
+    public var speedKmh: Double?
+    public var powerKw: Double?
+    public var soc: Double?
+    public var rangeKm: Double?
+    public var odometerKm: Double?
+    public var voltageV: Double?
+    public var currentA: Double?
+    public var battTempC: Double?
+    public var extTempC: Double?
+    public var intTempC: Double?
+    public var sohPct: Double?
+    public var consumedKwh: Double?
+    public var regenKwh: Double?
+    public var ready: Int?
+    public var readySessionId: String?
+    public var driveMode: String?
+    public var regenLevel: String?
+    public var gear: String?
+    public var inPark: Int?
+    public var onePedal: Int?
+    public var climateOn: Int?
+    public var hvacSetpointC: Double?
+    public var hvacFanLevel: Int?
+    public var hvacAcOn: Int?
+    public var hvacAutoOn: Int?
+    public var hvacEcoOn: Int?
+    public var hvacLoopMode: Int?
+    public var hvacDefrostFront: Int?
+    public var hvacDefrostRear: Int?
+    public var hvacAirFlow: Int?
+    public var seatHeatLeft: Int?
+    public var seatHeatRight: Int?
+    public var steeringHeat: Int?
+    public var batteryHeat: Int?
+    public var charging: Int?
+    public var isDc: Int?
+    public var chargeCode: Int?
+    public var gunConnected: Int?
+    public var targetSoc: Double?
+    public var chargeCurrentLimitA: Int?
+    public var acCurrentCode: Int?
+    public var chargeCurrentLimitLabel: String?
+    public var chargePortLocked: Int?
+    public var chargingPowerKw: Double?
+    public var chargingVoltageV: Double?
+    public var chargingCurrentA: Double?
+    public var locked: Int?
+    public var doorsOpen: Int?
+    public var doorsOpenMask: Int?
+    public var windowsOpen: Int?
+    public var windowsOpenMask: Int?
+    public var bonnetOpen: Int?
+    public var bootOpen: Int?
+    public var sunroofOpen: Int?
+    public var handbrake: Int?
+    public var auxV: Double?
+    public var tyreFlBar: Double?
+    public var tyreFrBar: Double?
+    public var tyreRlBar: Double?
+    public var tyreRrBar: Double?
+    public var tyreFlTempC: Double?
+    public var tyreFrTempC: Double?
+    public var tyreRlTempC: Double?
+    public var tyreRrTempC: Double?
+    public var sensorTs: [String: Double]?
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ts = decodeLossyDouble(c, forKey: .ts)
         lat = decodeLossyDouble(c, forKey: .lat)
         lon = decodeLossyDouble(c, forKey: .lon)
         heading = decodeLossyDouble(c, forKey: .heading)
@@ -411,11 +823,54 @@ public struct MgtServerLatest1Hz: Codable, Sendable, Equatable {
         voltageV = decodeLossyDouble(c, forKey: .voltageV)
         currentA = decodeLossyDouble(c, forKey: .currentA)
         battTempC = decodeLossyDouble(c, forKey: .battTempC)
-        outsideTempC = decodeLossyDouble(c, forKey: .outsideTempC)
-        insideTempC = decodeLossyDouble(c, forKey: .insideTempC)
+        extTempC = decodeLossyDouble(c, forKey: .extTempC)
+        intTempC = decodeLossyDouble(c, forKey: .intTempC)
+        sohPct = decodeLossyDouble(c, forKey: .sohPct)
         consumedKwh = decodeLossyDouble(c, forKey: .consumedKwh)
         regenKwh = decodeLossyDouble(c, forKey: .regenKwh)
-        sohPct = decodeLossyDouble(c, forKey: .sohPct)
+        ready = decodeLossyBinaryFlag(c, forKey: .ready)
+        readySessionId = decodeLossyString(c, forKey: .readySessionId)
+        driveMode = decodeLossyString(c, forKey: .driveMode)
+        regenLevel = decodeLossyString(c, forKey: .regenLevel)
+        gear = decodeLossyString(c, forKey: .gear)
+        inPark = decodeLossyBinaryFlag(c, forKey: .inPark)
+        onePedal = decodeLossyBinaryFlag(c, forKey: .onePedal)
+        climateOn = decodeLossyBinaryFlag(c, forKey: .climateOn)
+        hvacSetpointC = decodeLossyDouble(c, forKey: .hvacSetpointC)
+        hvacFanLevel = decodeLossyInt(c, forKey: .hvacFanLevel)
+        hvacAcOn = decodeLossyBinaryFlag(c, forKey: .hvacAcOn)
+        hvacAutoOn = decodeLossyBinaryFlag(c, forKey: .hvacAutoOn)
+        hvacEcoOn = decodeLossyBinaryFlag(c, forKey: .hvacEcoOn)
+        hvacLoopMode = decodeLossyInt(c, forKey: .hvacLoopMode)
+        hvacDefrostFront = decodeLossyBinaryFlag(c, forKey: .hvacDefrostFront)
+        hvacDefrostRear = decodeLossyBinaryFlag(c, forKey: .hvacDefrostRear)
+        hvacAirFlow = decodeLossyInt(c, forKey: .hvacAirFlow)
+        seatHeatLeft = decodeLossyInt(c, forKey: .seatHeatLeft)
+        seatHeatRight = decodeLossyInt(c, forKey: .seatHeatRight)
+        steeringHeat = decodeLossyBinaryFlag(c, forKey: .steeringHeat)
+        batteryHeat = decodeLossyBinaryFlag(c, forKey: .batteryHeat)
+        charging = decodeLossyBinaryFlag(c, forKey: .charging)
+        isDc = decodeLossyBinaryFlag(c, forKey: .isDc)
+        chargeCode = decodeLossyInt(c, forKey: .chargeCode)
+        gunConnected = decodeLossyBinaryFlag(c, forKey: .gunConnected)
+        targetSoc = decodeLossyDouble(c, forKey: .targetSoc)
+        chargeCurrentLimitA = decodeLossyInt(c, forKey: .chargeCurrentLimitA)
+        acCurrentCode = decodeLossyInt(c, forKey: .acCurrentCode)
+        chargeCurrentLimitLabel = decodeLossyString(c, forKey: .chargeCurrentLimitLabel)
+        chargePortLocked = decodeLossyBinaryFlag(c, forKey: .chargePortLocked)
+        chargingPowerKw = decodeLossyDouble(c, forKey: .chargingPowerKw)
+        chargingVoltageV = decodeLossyDouble(c, forKey: .chargingVoltageV)
+        chargingCurrentA = decodeLossyDouble(c, forKey: .chargingCurrentA)
+        locked = decodeLossyBinaryFlag(c, forKey: .locked)
+        doorsOpen = decodeLossyCount0To4(c, forKey: .doorsOpen)
+        doorsOpenMask = decodeLossyInt(c, forKey: .doorsOpenMask)
+        windowsOpen = decodeLossyCount0To4(c, forKey: .windowsOpen)
+        windowsOpenMask = decodeLossyInt(c, forKey: .windowsOpenMask)
+        bonnetOpen = decodeLossyBinaryFlag(c, forKey: .bonnetOpen)
+        bootOpen = decodeLossyBinaryFlag(c, forKey: .bootOpen)
+        sunroofOpen = decodeLossyBinaryFlag(c, forKey: .sunroofOpen)
+        handbrake = decodeLossyBinaryFlag(c, forKey: .handbrake)
+        auxV = decodeLossyDouble(c, forKey: .auxV)
         tyreFlBar = decodeLossyDouble(c, forKey: .tyreFlBar)
         tyreFrBar = decodeLossyDouble(c, forKey: .tyreFrBar)
         tyreRlBar = decodeLossyDouble(c, forKey: .tyreRlBar)
@@ -424,11 +879,271 @@ public struct MgtServerLatest1Hz: Codable, Sendable, Equatable {
         tyreFrTempC = decodeLossyDouble(c, forKey: .tyreFrTempC)
         tyreRlTempC = decodeLossyDouble(c, forKey: .tyreRlTempC)
         tyreRrTempC = decodeLossyDouble(c, forKey: .tyreRrTempC)
-        charging = decodeLossyInt(c, forKey: .charging)
-        isDc = decodeLossyInt(c, forKey: .isDc)
-        driveMode = try? c.decodeIfPresent(String.self, forKey: .driveMode)
-        regenLevel = try? c.decodeIfPresent(String.self, forKey: .regenLevel)
-        hvacSetpointC = decodeLossyDouble(c, forKey: .hvacSetpointC)
+        sensorTs = decodeLossyTimestampMap(c, forKey: .sensorTs)
+    }
+
+    public func fieldTimestamp(_ field: String) -> Double {
+        let raw = sensorTs?[field] ?? ts ?? 0
+        guard raw.isFinite, raw > 0 else { return 0 }
+        return raw < 1e12 ? raw * 1000.0 : raw
+    }
+
+    /// Merges non-nil fields from `incoming` into `self` per field timestamp, keeping
+    /// previously received values when a partial frame omits them or carries older data.
+    public func merging(incoming: MgtServerLiveFrame) -> MgtServerLiveFrame {
+        var out = self
+        var mergedTs = out.sensorTs ?? [:]
+        let outBase = out.fieldTimestamp("ts")
+        let inBase = incoming.fieldTimestamp("ts")
+
+        func mergeField<T>(_ field: String, _ kp: WritableKeyPath<MgtServerLiveFrame, T?>) {
+            if out[keyPath: kp] != nil, mergedTs[field] == nil, outBase > 0 {
+                mergedTs[field] = outBase
+            }
+            guard let newVal = incoming[keyPath: kp] else { return }
+            let oldTime = out.fieldTimestamp(field)
+            let newTime = incoming.fieldTimestamp(field)
+            if out[keyPath: kp] == nil || (newTime > 0 && newTime >= oldTime) {
+                out[keyPath: kp] = newVal
+                if newTime > 0 { mergedTs[field] = newTime }
+            }
+        }
+
+        mergeField("lat", \.lat)
+        mergeField("lon", \.lon)
+        mergeField("heading", \.heading)
+        mergeField("altitudeM", \.altitudeM)
+        mergeField("speedKmh", \.speedKmh)
+        mergeField("powerKw", \.powerKw)
+        mergeField("soc", \.soc)
+        mergeField("rangeKm", \.rangeKm)
+        mergeField("odometerKm", \.odometerKm)
+        mergeField("voltageV", \.voltageV)
+        mergeField("currentA", \.currentA)
+        mergeField("battTempC", \.battTempC)
+        mergeField("extTempC", \.extTempC)
+        mergeField("intTempC", \.intTempC)
+        mergeField("sohPct", \.sohPct)
+        mergeField("consumedKwh", \.consumedKwh)
+        mergeField("regenKwh", \.regenKwh)
+        mergeField("ready", \.ready)
+        mergeField("readySessionId", \.readySessionId)
+        mergeField("driveMode", \.driveMode)
+        mergeField("regenLevel", \.regenLevel)
+        mergeField("gear", \.gear)
+        mergeField("inPark", \.inPark)
+        mergeField("onePedal", \.onePedal)
+        mergeField("climateOn", \.climateOn)
+        mergeField("hvacSetpointC", \.hvacSetpointC)
+        mergeField("hvacFanLevel", \.hvacFanLevel)
+        mergeField("hvacAcOn", \.hvacAcOn)
+        mergeField("hvacAutoOn", \.hvacAutoOn)
+        mergeField("hvacEcoOn", \.hvacEcoOn)
+        mergeField("hvacLoopMode", \.hvacLoopMode)
+        mergeField("hvacDefrostFront", \.hvacDefrostFront)
+        mergeField("hvacDefrostRear", \.hvacDefrostRear)
+        mergeField("hvacAirFlow", \.hvacAirFlow)
+        mergeField("seatHeatLeft", \.seatHeatLeft)
+        mergeField("seatHeatRight", \.seatHeatRight)
+        mergeField("steeringHeat", \.steeringHeat)
+        mergeField("batteryHeat", \.batteryHeat)
+        mergeField("charging", \.charging)
+        mergeField("isDc", \.isDc)
+        mergeField("chargeCode", \.chargeCode)
+        mergeField("gunConnected", \.gunConnected)
+        mergeField("targetSoc", \.targetSoc)
+        mergeField("chargeCurrentLimitA", \.chargeCurrentLimitA)
+        mergeField("acCurrentCode", \.acCurrentCode)
+        mergeField("chargeCurrentLimitLabel", \.chargeCurrentLimitLabel)
+        mergeField("chargePortLocked", \.chargePortLocked)
+        mergeField("chargingPowerKw", \.chargingPowerKw)
+        mergeField("chargingVoltageV", \.chargingVoltageV)
+        mergeField("chargingCurrentA", \.chargingCurrentA)
+        mergeField("locked", \.locked)
+
+        if let newDoors = incoming.doorsOpen {
+            let oldTime = self.fieldTimestamp("doorsOpen")
+            let newTime = incoming.fieldTimestamp("doorsOpen")
+            if out.doorsOpen == nil || (newTime > 0 && newTime >= oldTime) {
+                let prevDoors = out.doorsOpen
+                let prevMask = out.doorsOpenMask
+                out.doorsOpen = newDoors
+                if newTime > 0 { mergedTs["doorsOpen"] = newTime }
+                if newDoors == 0 {
+                    out.doorsOpenMask = 0
+                    if newTime > 0 { mergedTs["doorsOpenMask"] = newTime }
+                } else if let mask = incoming.doorsOpenMask {
+                    out.doorsOpenMask = mask
+                    let maskTime = incoming.fieldTimestamp("doorsOpenMask")
+                    if maskTime > 0 { mergedTs["doorsOpenMask"] = maskTime }
+                } else if prevMask == 0 || (prevDoors != nil && prevDoors != newDoors) {
+                    out.doorsOpenMask = nil
+                    mergedTs.removeValue(forKey: "doorsOpenMask")
+                }
+            }
+        }
+        if let newWindows = incoming.windowsOpen {
+            let oldTime = self.fieldTimestamp("windowsOpen")
+            let newTime = incoming.fieldTimestamp("windowsOpen")
+            if out.windowsOpen == nil || (newTime > 0 && newTime >= oldTime) {
+                let prevWindows = out.windowsOpen
+                let prevMask = out.windowsOpenMask
+                out.windowsOpen = newWindows
+                if newTime > 0 { mergedTs["windowsOpen"] = newTime }
+                if newWindows == 0 {
+                    out.windowsOpenMask = 0
+                    if newTime > 0 { mergedTs["windowsOpenMask"] = newTime }
+                } else if let mask = incoming.windowsOpenMask {
+                    out.windowsOpenMask = mask
+                    let maskTime = incoming.fieldTimestamp("windowsOpenMask")
+                    if maskTime > 0 { mergedTs["windowsOpenMask"] = maskTime }
+                } else if prevMask == 0 || (prevWindows != nil && prevWindows != newWindows) {
+                    out.windowsOpenMask = nil
+                    mergedTs.removeValue(forKey: "windowsOpenMask")
+                }
+            }
+        }
+
+        mergeField("bonnetOpen", \.bonnetOpen)
+        mergeField("bootOpen", \.bootOpen)
+        mergeField("sunroofOpen", \.sunroofOpen)
+        mergeField("handbrake", \.handbrake)
+        mergeField("auxV", \.auxV)
+        mergeField("tyreFlBar", \.tyreFlBar)
+        mergeField("tyreFrBar", \.tyreFrBar)
+        mergeField("tyreRlBar", \.tyreRlBar)
+        mergeField("tyreRrBar", \.tyreRrBar)
+        mergeField("tyreFlTempC", \.tyreFlTempC)
+        mergeField("tyreFrTempC", \.tyreFrTempC)
+        mergeField("tyreRlTempC", \.tyreRlTempC)
+        mergeField("tyreRrTempC", \.tyreRrTempC)
+
+        // Clearing rule: MAX (acCurrentCode == 4 or label "MAX") supersedes stale chargeCurrentLimitA.
+        let acIsMax = incoming.acCurrentCode == 4
+        let labelIsMax = incoming.chargeCurrentLimitLabel?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() == "MAX"
+        if acIsMax || labelIsMax {
+            let maxTime = max(
+                acIsMax ? incoming.fieldTimestamp("acCurrentCode") : 0,
+                labelIsMax ? incoming.fieldTimestamp("chargeCurrentLimitLabel") : 0
+            )
+            let prevLimitTime = self.chargeCurrentLimitA != nil ? self.fieldTimestamp("chargeCurrentLimitA") : 0
+            let incomingLimitIsNilOrZero = incoming.chargeCurrentLimitA == nil || incoming.chargeCurrentLimitA == 0
+            let incomingLimitNotNewer = incoming.chargeCurrentLimitA != nil && maxTime >= incoming.fieldTimestamp("chargeCurrentLimitA")
+            if (incomingLimitIsNilOrZero || incomingLimitNotNewer),
+               maxTime > 0, maxTime >= prevLimitTime {
+                out.chargeCurrentLimitA = nil
+                mergedTs.removeValue(forKey: "chargeCurrentLimitA")
+            }
+        } else if out.acCurrentCode == 4 || out.chargeCurrentLimitLabel?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() == "MAX", out.chargeCurrentLimitA != nil {
+            let outAcTime = out.acCurrentCode == 4 ? (mergedTs["acCurrentCode"] ?? outBase) : 0
+            let outLabelTime = out.chargeCurrentLimitLabel?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased() == "MAX" ? (mergedTs["chargeCurrentLimitLabel"] ?? outBase) : 0
+            let maxTime = max(outAcTime, outLabelTime)
+            if maxTime > 0 && (mergedTs["chargeCurrentLimitA"] ?? 0) <= maxTime {
+                out.chargeCurrentLimitA = nil
+                mergedTs.removeValue(forKey: "chargeCurrentLimitA")
+            }
+        }
+
+        // Clearing rule: charging == 0 clears stale charging power/voltage/current readings.
+        if incoming.charging == 0 {
+            let chgTime = incoming.fieldTimestamp("charging")
+            func clearChargingMetric(_ field: String, _ kp: WritableKeyPath<MgtServerLiveFrame, Double?>) {
+                let incomingMetricTime = incoming[keyPath: kp] != nil ? incoming.fieldTimestamp(field) : 0
+                if incomingMetricTime > chgTime { return }
+                let prevMetricTime = self[keyPath: kp] != nil ? self.fieldTimestamp(field) : 0
+                if chgTime > 0 && chgTime >= prevMetricTime {
+                    out[keyPath: kp] = nil
+                    mergedTs.removeValue(forKey: field)
+                }
+            }
+            clearChargingMetric("chargingPowerKw", \.chargingPowerKw)
+            clearChargingMetric("chargingVoltageV", \.chargingVoltageV)
+            clearChargingMetric("chargingCurrentA", \.chargingCurrentA)
+        } else if out.charging == 0 {
+            let chgTime = mergedTs["charging"] ?? outBase
+            if chgTime > 0 {
+                func clearStaleMetric(_ field: String, _ kp: WritableKeyPath<MgtServerLiveFrame, Double?>) {
+                    if out[keyPath: kp] != nil && (mergedTs[field] ?? 0) <= chgTime {
+                        out[keyPath: kp] = nil
+                        mergedTs.removeValue(forKey: field)
+                    }
+                }
+                clearStaleMetric("chargingPowerKw", \.chargingPowerKw)
+                clearStaleMetric("chargingVoltageV", \.chargingVoltageV)
+                clearStaleMetric("chargingCurrentA", \.chargingCurrentA)
+            }
+        }
+
+        if inBase >= outBase && inBase > 0 {
+            out.ts = inBase
+        }
+        out.sensorTs = mergedTs.isEmpty ? nil : mergedTs
+        return out
+    }
+}
+
+public struct MgtServerActionResponse: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var via: String?
+    public var verified: Bool?
+    public var rejected: Bool?
+    public var reason: String?
+    public var error: String?
+    public var message: String?
+    public var fallbackReason: String?
+    public var verifyDelaysSec: [Double]?
+    public var requestId: String?
+    public var liveState: MgtServerLiveFrame?
+
+    public init(
+        ok: Bool,
+        via: String? = nil,
+        verified: Bool? = nil,
+        rejected: Bool? = nil,
+        reason: String? = nil,
+        error: String? = nil,
+        message: String? = nil,
+        fallbackReason: String? = nil,
+        verifyDelaysSec: [Double]? = nil,
+        requestId: String? = nil,
+        liveState: MgtServerLiveFrame? = nil
+    ) {
+        self.ok = ok
+        self.via = via
+        self.verified = verified
+        self.rejected = rejected
+        self.reason = reason
+        self.error = error
+        self.message = message
+        self.fallbackReason = fallbackReason
+        self.verifyDelaysSec = verifyDelaysSec
+        self.requestId = requestId
+        self.liveState = liveState
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = decodeLossyBool(c, forKey: .ok) ?? false
+        via = try? c.decodeIfPresent(String.self, forKey: .via)
+        verified = decodeLossyBool(c, forKey: .verified)
+        rejected = decodeLossyBool(c, forKey: .rejected)
+        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+        message = try? c.decodeIfPresent(String.self, forKey: .message)
+        fallbackReason = try? c.decodeIfPresent(String.self, forKey: .fallbackReason)
+        if let rawDelays = try? c.decodeIfPresent([Double].self, forKey: .verifyDelaysSec) {
+            verifyDelaysSec = rawDelays.filter(\.isFinite)
+        } else {
+            verifyDelaysSec = nil
+        }
+        requestId = try? c.decodeIfPresent(String.self, forKey: .requestId)
+        liveState = try? c.decodeIfPresent(MgtServerLiveFrame.self, forKey: .liveState)
     }
 }
 
@@ -581,6 +1296,8 @@ public struct MgtServerOverview: Codable, Sendable, Equatable {
     public var latest1hz: MgtServerLatest1Hz?
     public var mg4controlLastSeenAt: Double?
     public var mg4controlLive: Bool
+    public var mg4controlConnected: Bool?
+    public var liveViewers: Int?
     public var poller: MgtServerPollerStatus?
     public var ismart: MgtServerIsmartSummary?
     public var totals: MgtServerTotals
@@ -597,6 +1314,8 @@ public struct MgtServerOverview: Codable, Sendable, Equatable {
         latest1hz = try? c.decodeIfPresent(MgtServerLatest1Hz.self, forKey: .latest1hz)
         mg4controlLastSeenAt = decodeLossyDouble(c, forKey: .mg4controlLastSeenAt)
         mg4controlLive = decodeLossyBool(c, forKey: .mg4controlLive) ?? false
+        mg4controlConnected = decodeLossyBool(c, forKey: .mg4controlConnected)
+        liveViewers = decodeLossyInt(c, forKey: .liveViewers)
         poller = try? c.decodeIfPresent(MgtServerPollerStatus.self, forKey: .poller)
         ismart = try? c.decodeIfPresent(MgtServerIsmartSummary.self, forKey: .ismart)
         totals = (try? c.decodeIfPresent(MgtServerTotals.self, forKey: .totals)) ?? MgtServerTotals()

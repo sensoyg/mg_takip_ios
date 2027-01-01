@@ -115,4 +115,95 @@ describe('vehicle location parsing and persistence', () => {
     expect(repo.latestVehicleLocation('UNRELATED')).toBeNull();
     expect(isValidGpsCoordinate(latest?.lat, latest?.lon)).toBe(true);
   });
+
+  it('returns whichever valid location has the newest timestamp between saved location and mg4control sample', async () => {
+    const store = await import('../src/local/store');
+    const repo = await import('../src/local/repo');
+
+    const vin = 'TESTVIN000000002';
+    repo.saveVehicleLocation(vin, {
+      lat: 40.99,
+      lon: 29.02,
+      ts: 1_700_000_001_000,
+      heading: 90,
+      speedKmh: 0,
+      source: 'live',
+    });
+
+    store.insertLocalSample({
+      vin,
+      ts: 1_700_000_005_000,
+      source: 'mg4control',
+      statusTs: 1_700_000_005_000,
+      soc: 80,
+      rangeKm: 320,
+      fuelPct: null,
+      fuelRangeKm: null,
+      odometerKm: 12000,
+      auxV: 12.6,
+      extTempC: 18,
+      intTempC: 21,
+      tyreFlBar: 2.5,
+      tyreFrBar: 2.5,
+      tyreRlBar: 2.5,
+      tyreRrBar: 2.5,
+      locked: 0,
+      doorsOpen: 0,
+      windowsOpen: 0,
+      doorsOpenMask: 0,
+      windowsOpenMask: 0,
+      bonnetOpen: 0,
+      bootOpen: 0,
+      sunroofOpen: 0,
+      handbrake: 0,
+      engineOn: 1,
+      powerMode: 2,
+      speedKmh: 62,
+      journeyId: 1,
+      journeyDistanceKm: 1.2,
+      climateOn: 1,
+      seatHeatLeft: 0,
+      seatHeatRight: 0,
+      steeringHeat: 0,
+      charging: 0,
+      chargeCode: 0,
+      gunConnected: 0,
+      chargingPowerKw: 0,
+      chargingVoltageV: null,
+      chargingCurrentA: null,
+      chargeAcVoltageV: null,
+      chargeAcCurrentA: null,
+      chargeRequestedCurrentA: null,
+      chargeCurrentLimitA: null,
+      batteryHeat: 0,
+      chargeRemainingMin: null,
+      targetSoc: 80,
+      chargingDurationMin: null,
+      mileageSinceChargeKm: null,
+      energySinceChargeKwh: null,
+      batteryCapacityKwh: 64,
+      lat: 41.01,
+      lon: 29.05,
+      bytes: 0,
+    });
+
+    const newerFromSample = repo.latestVehicleLocation(vin);
+    expect(newerFromSample?.ts).toBe(1_700_000_005_000);
+    expect(newerFromSample?.lat).toBeCloseTo(41.01, 4);
+    expect(newerFromSample?.speedKmh).toBe(62);
+
+    repo.saveVehicleLocation(vin, {
+      lat: 41.03,
+      lon: 29.08,
+      ts: 1_700_000_010_000,
+      heading: 180,
+      speedKmh: 75,
+      source: 'server',
+    });
+
+    const newerFromSaved = repo.latestVehicleLocation(vin);
+    expect(newerFromSaved?.ts).toBe(1_700_000_010_000);
+    expect(newerFromSaved?.lat).toBeCloseTo(41.03, 4);
+    expect(newerFromSaved?.heading).toBe(180);
+  });
 });

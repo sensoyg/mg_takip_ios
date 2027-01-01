@@ -211,6 +211,113 @@ final class MgtSheetLocationTracker: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
 }
 
+@Observable
+@MainActor
+final class MgtMapLiveFeed {
+    var coordinate: CLLocationCoordinate2D
+    var heading: Double?
+    var speedKmh: Double?
+    var ts: Double
+    var updatedLabel: String
+    var speedLabel: String
+    var isMg4Control1Hz: Bool
+
+    init(
+        coordinate: CLLocationCoordinate2D,
+        heading: Double? = nil,
+        speedKmh: Double? = nil,
+        ts: Double = 0,
+        updatedLabel: String = "",
+        speedLabel: String = "Park halinde",
+        isMg4Control1Hz: Bool = false
+    ) {
+        self.coordinate = coordinate
+        self.heading = heading
+        self.speedKmh = speedKmh
+        self.ts = ts
+        self.updatedLabel = updatedLabel
+        self.speedLabel = speedLabel
+        self.isMg4Control1Hz = isMg4Control1Hz
+    }
+}
+
+struct MgtGeocodeThrottle {
+    var lastLocation: CLLocation?
+    var lastAt: Date = .distantPast
+
+    func shouldGeocode(
+        lat: Double,
+        lon: Double,
+        now: Date = Date(),
+        minDistanceMeters: CLLocationDistance = 100,
+        minIntervalSeconds: TimeInterval = 15
+    ) -> Bool {
+        guard let lastLocation else { return true }
+        let dist = CLLocation(latitude: lat, longitude: lon).distance(from: lastLocation)
+        return dist >= minDistanceMeters && now.timeIntervalSince(lastAt) >= minIntervalSeconds
+    }
+
+    mutating func record(lat: Double, lon: Double, now: Date = Date()) {
+        lastLocation = CLLocation(latitude: lat, longitude: lon)
+        lastAt = now
+    }
+}
+
+func mgtAccumulatedHeading(current: Double, target: Double) -> Double {
+    let normCurrent = ((current.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
+    let normTarget = ((target.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
+    var delta = normTarget - normCurrent
+    if delta > 180.0 { delta -= 360.0 }
+    if delta < -180.0 { delta += 360.0 }
+    return current + delta
+}
+
+struct MgtMapCircleSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+                .glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            content
+                .background(CarTheme.surface.opacity(0.94), in: Circle())
+                .overlay(Circle().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+        }
+    }
+}
+
+struct MgtMapCapsuleSurface: ViewModifier {
+    var interactive: Bool = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+                .glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
+        } else {
+            content
+                .background(CarTheme.surface.opacity(0.94), in: Capsule())
+                .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+        }
+    }
+}
+
+struct MgtLive1HzBadge: View {
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(CarTheme.textPrimary)
+                .frame(width: 5, height: 5)
+            Text("MG4Control 1 Hz")
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(CarTheme.textPrimary)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .modifier(MgtMapCapsuleSurface())
+        .accessibilityLabel("MG4Control saniyede bir canlı akış aktif")
+    }
+}
+
 struct MgtMapSheetView: View {
     let coordinate: CLLocationCoordinate2D
     let title: String
@@ -220,6 +327,7 @@ struct MgtMapSheetView: View {
     let speedLabel: String
     let canHorn: Bool
     let heading: Double?
+    let liveFeed: MgtMapLiveFeed?
     let onHorn: (() -> Void)?
     let onClose: () -> Void
 
@@ -230,6 +338,32 @@ struct MgtMapSheetView: View {
     @State private var showDirectionsDialog = false
     @State private var showHornConfirm = false
     @State private var toastMessage: String?
+    @State private var autoFollow = true
+    @State private var cameraDistance: Double = 650
+    @State private var displayedHeading: Double?
+    @State private var geocodeThrottle = MgtGeocodeThrottle()
+
+    private var effectiveCoordinate: CLLocationCoordinate2D {
+        liveFeed?.coordinate ?? coordinate
+    }
+    private var effectiveHeading: Double? {
+        liveFeed?.heading ?? heading
+    }
+    private var effectiveSpeedLabel: String {
+        liveFeed?.speedLabel ?? speedLabel
+    }
+    private var effectiveUpdatedLabel: String {
+        liveFeed?.updatedLabel ?? updatedLabel
+    }
+    private var isLive1Hz: Bool {
+        liveFeed?.isMg4Control1Hz == true
+    }
+    private var liveCoordinateKey: String {
+        guard let liveFeed else {
+            return "static|\(coordinate.latitude)|\(coordinate.longitude)"
+        }
+        return "\(liveFeed.ts)|\(liveFeed.coordinate.latitude)|\(liveFeed.coordinate.longitude)"
+    }
 
     init(
         coordinate: CLLocationCoordinate2D,
@@ -240,6 +374,7 @@ struct MgtMapSheetView: View {
         speedLabel: String,
         canHorn: Bool,
         heading: Double? = nil,
+        liveFeed: MgtMapLiveFeed? = nil,
         onHorn: (() -> Void)?,
         onClose: @escaping () -> Void
     ) {
@@ -251,35 +386,40 @@ struct MgtMapSheetView: View {
         self.speedLabel = speedLabel
         self.canHorn = canHorn
         self.heading = heading
+        self.liveFeed = liveFeed
         self.onHorn = onHorn
         self.onClose = onClose
-        _tracker = State(initialValue: MgtSheetLocationTracker(carCoordinate: coordinate))
+        let initialCoord = liveFeed?.coordinate ?? coordinate
+        _tracker = State(initialValue: MgtSheetLocationTracker(carCoordinate: initialCoord))
         _cameraPosition = State(
-            initialValue: .region(
-                MKCoordinateRegion(
-                    center: coordinate,
-                    latitudinalMeters: 650,
-                    longitudinalMeters: 650
+            initialValue: .camera(
+                MapCamera(
+                    centerCoordinate: initialCoord,
+                    distance: 650,
+                    heading: 0,
+                    pitch: 0
                 )
             )
         )
         _addressText = State(initialValue: initialAddress)
+        _displayedHeading = State(initialValue: liveFeed?.heading ?? heading)
     }
 
     var body: some View {
+        let activeCoord = effectiveCoordinate
         ZStack {
             Map(position: $cameraPosition) {
-                Annotation(title, coordinate: coordinate) {
+                Annotation(title, coordinate: activeCoord) {
                     VStack(spacing: 4) {
                         ZStack {
                             Circle()
                                 .fill(CarTheme.textPrimary)
                                 .frame(width: 34, height: 34)
-                            if let heading {
+                            if let arrowHeading = displayedHeading {
                                 Image(systemName: "location.north.fill")
                                     .font(.system(size: 16, weight: .bold))
                                     .foregroundStyle(.black)
-                                    .rotationEffect(.degrees(heading))
+                                    .rotationEffect(.degrees(arrowHeading))
                             } else {
                                 Image(systemName: "car.fill")
                                     .font(.system(size: 16, weight: .bold))
@@ -301,6 +441,14 @@ struct MgtMapSheetView: View {
             .mapControls {
                 MapCompass()
                 MapScaleView()
+            }
+            .onMapCameraChange(frequency: .onEnd) { context in
+                if context.camera.distance.isFinite && context.camera.distance > 0 {
+                    cameraDistance = context.camera.distance
+                }
+                if cameraPosition.positionedByUser {
+                    autoFollow = false
+                }
             }
             .ignoresSafeArea()
 
@@ -329,10 +477,54 @@ struct MgtMapSheetView: View {
         }
         .preferredColorScheme(.dark)
         .task {
+            let startCoord = effectiveCoordinate
             tracker.startIfAuthorized()
-            if (addressText ?? "").isEmpty,
-               let resolved = await MgtMapApps.reverseGeocode(lat: coordinate.latitude, lon: coordinate.longitude) {
-                addressText = resolved.full
+            if (addressText ?? "").isEmpty {
+                geocodeThrottle.record(lat: startCoord.latitude, lon: startCoord.longitude)
+                if let resolved = await MgtMapApps.reverseGeocode(lat: startCoord.latitude, lon: startCoord.longitude) {
+                    addressText = resolved.full
+                }
+            } else {
+                geocodeThrottle.record(lat: startCoord.latitude, lon: startCoord.longitude)
+            }
+        }
+        .onChange(of: liveCoordinateKey) { _, _ in
+            let nextCoord = effectiveCoordinate
+            tracker.updateTarget(nextCoord)
+            if cameraPosition.positionedByUser {
+                autoFollow = false
+            } else if autoFollow {
+                withAnimation(.linear(duration: 0.85)) {
+                    cameraPosition = .camera(
+                        MapCamera(
+                            centerCoordinate: nextCoord,
+                            distance: max(120, cameraDistance),
+                            heading: 0,
+                            pitch: 0
+                        )
+                    )
+                }
+            }
+            if geocodeThrottle.shouldGeocode(lat: nextCoord.latitude, lon: nextCoord.longitude) {
+                geocodeThrottle.record(lat: nextCoord.latitude, lon: nextCoord.longitude)
+                Task {
+                    if let resolved = await MgtMapApps.reverseGeocode(lat: nextCoord.latitude, lon: nextCoord.longitude) {
+                        addressText = resolved.full
+                    }
+                }
+            }
+        }
+        .onChange(of: effectiveHeading) { _, newHeading in
+            guard let newHeading else {
+                displayedHeading = nil
+                return
+            }
+            withAnimation(.linear(duration: 0.6)) {
+                if let current = displayedHeading {
+                    displayedHeading = mgtAccumulatedHeading(current: current, target: newHeading)
+                } else {
+                    displayedHeading = newHeading
+                }
             }
         }
         .onDisappear {
@@ -340,13 +532,16 @@ struct MgtMapSheetView: View {
         }
         .confirmationDialog("Yol Tarifi Uygulaması Seç", isPresented: $showDirectionsDialog, titleVisibility: .visible) {
             Button("Apple Harita") {
-                MgtMapApps.openDirections(lat: coordinate.latitude, lon: coordinate.longitude, label: title, app: "apple")
+                let c = effectiveCoordinate
+                MgtMapApps.openDirections(lat: c.latitude, lon: c.longitude, label: title, app: "apple")
             }
             Button("Google Maps") {
-                MgtMapApps.openDirections(lat: coordinate.latitude, lon: coordinate.longitude, label: title, app: "google")
+                let c = effectiveCoordinate
+                MgtMapApps.openDirections(lat: c.latitude, lon: c.longitude, label: title, app: "google")
             }
             Button("Yandex Navigasyon") {
-                MgtMapApps.openDirections(lat: coordinate.latitude, lon: coordinate.longitude, label: title, app: "yandex")
+                let c = effectiveCoordinate
+                MgtMapApps.openDirections(lat: c.latitude, lon: c.longitude, label: title, app: "yandex")
             }
             Button("Vazgeç", role: .cancel) {}
         }
@@ -367,75 +562,89 @@ struct MgtMapSheetView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(CarTheme.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .background(CarTheme.surface.opacity(0.94), in: Circle())
-                    .overlay(Circle().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
-            }
-            .accessibilityLabel("Haritayı kapat")
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(CarTheme.textPrimary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .modifier(MgtMapCircleSurface())
+                .accessibilityLabel("Haritayı kapat")
 
-            VStack(spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(CarTheme.textPrimary)
-                    .lineLimit(1)
-                Text([speedLabel, updatedLabel].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption2)
-                    .monospacedDigit()
-                    .foregroundStyle(CarTheme.textSecondary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity)
-            .background(CarTheme.surface.opacity(0.94), in: Capsule())
-            .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+                VStack(spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CarTheme.textPrimary)
+                        .lineLimit(1)
+                    Text([effectiveSpeedLabel, effectiveUpdatedLabel].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(CarTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+                .modifier(MgtMapCapsuleSurface())
 
-            Button {
-                isSatellite.toggle()
-            } label: {
-                Image(systemName: isSatellite ? "map.fill" : "globe.americas.fill")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(CarTheme.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .background(CarTheme.surface.opacity(0.94), in: Circle())
-                    .overlay(Circle().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+                Button {
+                    isSatellite.toggle()
+                } label: {
+                    Image(systemName: isSatellite ? "map.fill" : "globe.americas.fill")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(CarTheme.textPrimary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .modifier(MgtMapCircleSurface())
+                .accessibilityLabel(isSatellite ? "Standart görünüm" : "Uydu görünümü")
             }
-            .accessibilityLabel(isSatellite ? "Standart görünüm" : "Uydu görünümü")
+
+            if isLive1Hz {
+                MgtLive1HzBadge()
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
     }
 
     private var floatingButtons: some View {
-        VStack(spacing: 10) {
+        MapControlsStack(spacing: 10) {
             Button {
+                CarHaptics.selection()
+                autoFollow = true
+                let target = effectiveCoordinate
                 withAnimation(CarTheme.spring) {
-                    cameraPosition = .region(
-                        MKCoordinateRegion(
-                            center: coordinate,
-                            latitudinalMeters: 500,
-                            longitudinalMeters: 500
+                    cameraPosition = .camera(
+                        MapCamera(
+                            centerCoordinate: target,
+                            distance: max(150, cameraDistance),
+                            heading: 0,
+                            pitch: 0
                         )
                     )
                 }
             } label: {
                 Image(systemName: "car.fill")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(CarTheme.textPrimary)
+                    .foregroundStyle(autoFollow ? .black : CarTheme.textPrimary)
                     .frame(width: 44, height: 44)
-                    .background(CarTheme.surface.opacity(0.94), in: Circle())
-                    .overlay(Circle().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+                    .background(autoFollow ? CarTheme.textPrimary : Color.clear, in: Circle())
+                    .contentShape(Circle())
             }
-            .accessibilityLabel("Araca odaklan")
+            .buttonStyle(.plain)
+            .modifier(MgtMapCircleSurface())
+            .accessibilityLabel(autoFollow ? "Araç takip ediliyor" : "Araca odaklan ve takip et")
 
             Button {
                 if let user = tracker.userLocation {
-                    fitBoth(car: coordinate, user: user.coordinate)
+                    autoFollow = false
+                    fitBoth(car: effectiveCoordinate, user: user.coordinate)
                 } else {
                     tracker.requestAndLocate()
                 }
@@ -444,22 +653,24 @@ struct MgtMapSheetView: View {
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(CarTheme.textPrimary)
                     .frame(width: 44, height: 44)
-                    .background(CarTheme.surface.opacity(0.94), in: Circle())
-                    .overlay(Circle().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .modifier(MgtMapCircleSurface())
             .accessibilityLabel("Benim konumum ve araç")
         }
     }
 
     private var bottomCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let activeCoord = effectiveCoordinate
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(addressText?.isEmpty == false ? addressText! : "Adres çözümleniyor…")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CarTheme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(String(format: "%.5f, %.5f", coordinate.latitude, coordinate.longitude))
+                    Text(String(format: "%.5f, %.5f", activeCoord.latitude, activeCoord.longitude))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(CarTheme.textSecondary)
@@ -495,8 +706,8 @@ struct MgtMapSheetView: View {
                     if let presenter = MgtMapApps.topViewController(from: root) {
                         MgtMapApps.share(
                             from: presenter,
-                            lat: coordinate.latitude,
-                            lon: coordinate.longitude,
+                            lat: activeCoord.latitude,
+                            lon: activeCoord.longitude,
                             title: title,
                             address: addressText
                         )

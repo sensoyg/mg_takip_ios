@@ -5,6 +5,8 @@ struct HomeView: View {
     @State private var showUnlockConfirm = false
     @State private var showTrunkConfirm = false
     @State private var homeAddress: String?
+    @State private var geocodeThrottle = MgtGeocodeThrottle()
+    @State private var lastGeocodedVin: String?
 
     private var vehicle: MgtVehicle? { store.currentVehicle }
     private var sample: MgtSample? { store.currentSample }
@@ -59,8 +61,16 @@ struct HomeView: View {
         .task(id: locationGeocodeKey) {
             guard let loc = store.currentLocation else {
                 homeAddress = nil
+                lastGeocodedVin = nil
                 return
             }
+            let currentVin = vehicle?.vin
+            let vinChanged = currentVin != lastGeocodedVin
+            guard vinChanged || homeAddress == nil || geocodeThrottle.shouldGeocode(lat: loc.lat, lon: loc.lon) else {
+                return
+            }
+            lastGeocodedVin = currentVin
+            geocodeThrottle.record(lat: loc.lat, lon: loc.lon)
             if let resolved = await MgtMapApps.reverseGeocode(lat: loc.lat, lon: loc.lon) {
                 let firstStreet = resolved.full.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
                 homeAddress = (firstStreet?.isEmpty == false) ? firstStreet : resolved.short
@@ -187,7 +197,7 @@ struct HomeView: View {
         } else if sample.locked == 0 {
             state = "Park halinde · Kilit açık"
         }
-        let liveSuffix = store.serverOverview?.mg4controlLive == true ? " · MG4Control canlı" : ""
+        let liveSuffix = store.isMg4ControlLive ? " · MG4Control canlı" : ""
         let field = sample.isCharging ? "charging" : sample.isMoving ? "speedKmh" :
             sample.climateOn == 1 ? "climateOn" : sample.locked != nil ? "locked" : "soc"
         guard let measured = sample.observedAt(field) else { return state + " · Zaman bilinmiyor" }

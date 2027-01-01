@@ -94,7 +94,7 @@ export const DEFAULT_SETTINGS: PollSettings = {
   ],
 };
 
-export type SampleSource = 'live' | 'cached' | 'demo';
+export type SampleSource = 'live' | 'cached' | 'demo' | 'mg4control';
 
 export type PressureUnit = 'bar' | 'psi' | 'kPa';
 export type ThemeName = 'classic' | 'tesla';

@@ -162,4 +162,8 @@ export interface MobileActionResult {
   message?: string;
   token?: string;
   email?: string;
+  via?: string;
+  verified?: boolean;
+  rejected?: boolean;
+  reason?: string;
 }

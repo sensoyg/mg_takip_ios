@@ -30,6 +30,7 @@ struct MgtTakipApp: App {
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
+                        store.onAppEnteredBackground()
                         if store.isSignedIn && !store.settings.dataPaused {
                             AppDelegate.scheduleNextRefresh()
                         }

@@ -18,10 +18,11 @@ logger = logging.getLogger("mgtakip.poller")
 class AdaptivePoller:
     """12V-friendly background poller that yields whenever MG4Control is streaming live data."""
 
-    def __init__(self, db: Database, box: SecretBox, cfg: ServerConfig) -> None:
+    def __init__(self, db: Database, box: SecretBox, cfg: ServerConfig, live_hub: Any | None = None) -> None:
         self.db = db
         self.box = box
         self.cfg = cfg
+        self.live_hub = live_hub
         self._wake = asyncio.Event()
         self._pending_vins: set[str] = set()
         self._task: asyncio.Task[None] | None = None
@@ -192,6 +193,9 @@ class AdaptivePoller:
         for vehicle in vehicles:
             vin = vehicle["vin"]
             if not force:
+                if self.live_hub is not None and self.live_hub.is_vehicle_connected(vin):
+                    skipped += 1
+                    continue
                 latest_1hz = self.db.latest_1hz_ts(vin)
                 if latest_1hz and (now_ms - latest_1hz) <= active_window_ms:
                     skipped += 1

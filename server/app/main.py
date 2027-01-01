@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -23,10 +23,19 @@ from pydantic import BaseModel, Field
 from .config import ServerConfig, load_config
 from .cost import apply_charge_cost, compute_weighted_energy_price, get_tariffs, recalculate_weighted_trips
 from .db import Database
+from .live_hub import (
+    DEFAULT_COMMAND_TIMEOUT_S,
+    HEATED_SEATS_COMMAND_TIMEOUT_S,
+    MAX_VEHICLE_FRAME_BYTES,
+    MAX_VIEWER_FRAME_BYTES,
+    LiveHub,
+    frame_to_latest1hz,
+    merge_vhal_over_sample,
+)
 from .poller import AdaptivePoller
 from .saic.client import SaicClient, SaicError
 from .saic.regions import REGIONS
-from .security import SecretBox, load_or_create_secret_key
+from .security import SecretBox, load_or_create_secret_key, sha256_token
 from .telemetry import (
     _charge_dict,
     _trip_dict,
@@ -50,6 +59,24 @@ BACKUP_FILENAME_RE = re.compile(r"^mgtakip-\d{8}-\d{6}\.sqlite\.gz$")
 SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 LOGIN_WINDOW_SEC = 600.0
 LOGIN_MAX_FAILS = 15
+
+MG4CONTROL_COMMANDS: frozenset[str] = frozenset(
+    {
+        "climate_on",
+        "climate_off",
+        "defrost",
+        "heated_seats",
+        "steering_wheel_heat",
+        "battery_heat_on",
+        "battery_heat_off",
+        "target_soc",
+        "charge_current",
+        "charge_start",
+        "charge_stop",
+    }
+)
+_AC_CODE_TO_AMPS: dict[int, int] = {1: 6, 2: 8, 3: 16, 4: 0}
+_AC_AMPS_TO_CODE: dict[int, int] = {6: 1, 8: 2, 16: 3, 0: 4}
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
@@ -267,6 +294,311 @@ def _resolve_locked_cached_doors(sample: dict[str, Any] | None) -> dict[str, Any
     return sample
 
 
+def _parse_bool_flag(val: Any, *, default: bool = False) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return float(val) != 0.0
+    text = str(val).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _parse_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _is_blank_param(val: Any) -> bool:
+    return val is None or (isinstance(val, str) and val.strip() == "")
+
+
+def _parse_clamped_temp(payload: dict[str, Any]) -> int | None:
+    raw = payload.get("temperatureC")
+    if _is_blank_param(raw):
+        raw = payload.get("temperature")
+    if _is_blank_param(raw):
+        return None
+    f = _parse_finite_float(raw)
+    if f is None:
+        return None
+    return min(33, max(17, int(round(f))))
+
+
+def _parse_ac_current_amps(raw: Any) -> int | None:
+    if isinstance(raw, bool) or _is_blank_param(raw):
+        return None
+    if isinstance(raw, str):
+        norm = re.sub(r"\s+", "", raw.strip().upper())
+        if norm == "MAX":
+            return 0
+        if norm in ("0A", "6A", "8A", "16A"):
+            return int(norm[:-1])
+        f = _parse_finite_float(norm)
+    else:
+        f = _parse_finite_float(raw)
+    if f is None:
+        return None
+    rounded = int(round(f))
+    if abs(f - rounded) > 1e-6:
+        return None
+    return rounded if rounded in _AC_AMPS_TO_CODE else None
+
+
+def _parse_ac_current_code(raw: Any) -> int | None:
+    if isinstance(raw, bool) or _is_blank_param(raw):
+        return None
+    f = _parse_finite_float(raw)
+    if f is None:
+        return None
+    rounded = int(round(f))
+    if abs(f - rounded) > 1e-6:
+        return None
+    return rounded if rounded in _AC_CODE_TO_AMPS else None
+
+
+def _validate_and_normalize_command_payload(
+    command: str,
+    raw_payload: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+    """Return (ws_params, ismart_payload, error_msg), stripping invalid params and catching conflicts."""
+    ismart_payload = dict(raw_payload)
+    ws_params: dict[str, Any] = {}
+    error_msg: str | None = None
+
+    if command in ("climate_on", "defrost"):
+        raw_tc = raw_payload.get("temperatureC")
+        raw_t = raw_payload.get("temperature")
+        if raw_tc is not None and _is_blank_param(raw_tc):
+            ismart_payload.pop("temperatureC", None)
+        if raw_t is not None and _is_blank_param(raw_t):
+            ismart_payload.pop("temperature", None)
+        raw_temp = raw_tc if not _is_blank_param(raw_tc) else raw_t
+        if not _is_blank_param(raw_temp):
+            temp = _parse_clamped_temp(raw_payload)
+            if temp is None:
+                ismart_payload.pop("temperature", None)
+                ismart_payload.pop("temperatureC", None)
+                error_msg = "Geçersiz sıcaklık değeri."
+            else:
+                ws_params["temperatureC"] = temp
+                ismart_payload["temperature"] = temp
+                if command == "climate_on":
+                    ismart_payload["temperatureC"] = temp
+        if command == "defrost":
+            ws_params["on"] = _parse_bool_flag(raw_payload.get("on"), default=True)
+            ws_params["rear"] = _parse_bool_flag(raw_payload.get("rear"), default=False)
+    elif command in ("heated_seats", "heated_seats_rear"):
+        raw_left = raw_payload.get("seatLeft")
+        raw_right = raw_payload.get("seatRight")
+        if not _is_blank_param(raw_left):
+            if isinstance(raw_left, bool):
+                left = 3 if raw_left else 0
+            else:
+                f_left = _parse_finite_float(raw_left)
+                if f_left is None or abs(f_left - round(f_left)) > 1e-6:
+                    ismart_payload.pop("seatLeft", None)
+                    error_msg = "Geçersiz koltuk ısıtma değeri."
+                    left = 0
+                else:
+                    left = min(3, max(0, int(round(f_left))))
+        else:
+            if isinstance(raw_left, str):
+                ismart_payload.pop("seatLeft", None)
+            left = 0
+        if not _is_blank_param(raw_right):
+            if isinstance(raw_right, bool):
+                right = 3 if raw_right else 0
+            else:
+                f_right = _parse_finite_float(raw_right)
+                if f_right is None or abs(f_right - round(f_right)) > 1e-6:
+                    ismart_payload.pop("seatRight", None)
+                    error_msg = "Geçersiz koltuk ısıtma değeri."
+                    right = 0
+                else:
+                    right = min(3, max(0, int(round(f_right))))
+        else:
+            if isinstance(raw_right, str):
+                ismart_payload.pop("seatRight", None)
+            right = 0
+        if error_msg is None:
+            ws_params["seatLeft"] = left
+            ws_params["seatRight"] = right
+            ismart_payload["seatLeft"] = left
+            ismart_payload["seatRight"] = right
+    elif command == "steering_wheel_heat":
+        raw_sw = raw_payload.get("steeringHeat")
+        if _is_blank_param(raw_sw):
+            if isinstance(raw_sw, str):
+                ismart_payload.pop("steeringHeat", None)
+            raw_sw = raw_payload.get("seatLeft")
+        sw_on: int | None = None
+        if isinstance(raw_sw, bool):
+            sw_on = 1 if raw_sw else 0
+        elif _is_blank_param(raw_sw):
+            if isinstance(raw_sw, str):
+                ismart_payload.pop("seatLeft", None)
+            sw_on = 0
+        elif isinstance(raw_sw, str) and raw_sw.strip().lower() in ("true", "yes", "on"):
+            sw_on = 1
+        elif isinstance(raw_sw, str) and raw_sw.strip().lower() in ("false", "no", "off"):
+            sw_on = 0
+        else:
+            f_sw = _parse_finite_float(raw_sw)
+            if f_sw is not None:
+                sw_on = 1 if f_sw > 0 else 0
+            else:
+                ismart_payload.pop("steeringHeat", None)
+                ismart_payload.pop("seatLeft", None)
+                error_msg = "Geçersiz direksiyon ısıtma değeri."
+        if error_msg is None and sw_on is not None:
+            ws_params["steeringHeat"] = sw_on
+            ismart_payload["steeringHeat"] = sw_on
+    elif command == "target_soc":
+        raw_soc = raw_payload.get("targetSoc")
+        if raw_soc is not None and _is_blank_param(raw_soc):
+            ismart_payload.pop("targetSoc", None)
+            error_msg = "Geçersiz hedef şarj yüzdesi."
+        elif not _is_blank_param(raw_soc):
+            f_soc = _parse_finite_float(raw_soc)
+            if f_soc is None:
+                ismart_payload.pop("targetSoc", None)
+                error_msg = "Geçersiz hedef şarj yüzdesi."
+            else:
+                soc_val = int(round(f_soc))
+                ws_params["targetSoc"] = soc_val
+                ismart_payload["targetSoc"] = soc_val
+    elif command == "charge_current":
+        raw_amps = raw_payload.get("currentLimitA")
+        raw_code = raw_payload.get("acCurrentCode")
+        amps_val: int | None = None
+        code_val: int | None = None
+        if raw_amps is not None and _is_blank_param(raw_amps):
+            ismart_payload.pop("currentLimitA", None)
+        elif not _is_blank_param(raw_amps):
+            amps_val = _parse_ac_current_amps(raw_amps)
+            if amps_val is None:
+                ismart_payload.pop("currentLimitA", None)
+                ismart_payload.pop("acCurrentCode", None)
+                error_msg = "Geçersiz şarj akımı değeri (6A, 8A, 16A veya MAX)."
+        if raw_code is not None and _is_blank_param(raw_code):
+            ismart_payload.pop("acCurrentCode", None)
+        elif not _is_blank_param(raw_code):
+            code_val = _parse_ac_current_code(raw_code)
+            if code_val is None:
+                ismart_payload.pop("currentLimitA", None)
+                ismart_payload.pop("acCurrentCode", None)
+                error_msg = "Geçersiz AC şarj akım kodu (1–4)."
+        if (
+            error_msg is None
+            and amps_val is None
+            and code_val is None
+            and (isinstance(raw_amps, str) or isinstance(raw_code, str))
+        ):
+            error_msg = "Geçersiz şarj akımı değeri (6A, 8A, 16A veya MAX)."
+        if error_msg is None and amps_val is not None and code_val is not None:
+            if _AC_AMPS_TO_CODE[amps_val] != code_val:
+                ismart_payload.pop("currentLimitA", None)
+                ismart_payload.pop("acCurrentCode", None)
+                error_msg = "Çelişkili şarj akımı ve AC akım kodu."
+                amps_val = None
+                code_val = None
+        if error_msg is None:
+            if amps_val is not None and code_val is None:
+                code_val = _AC_AMPS_TO_CODE[amps_val]
+            if code_val is not None and amps_val is None:
+                amps_val = _AC_CODE_TO_AMPS[code_val]
+            if amps_val is not None:
+                ws_params["currentLimitA"] = amps_val
+                ismart_payload["currentLimitA"] = amps_val
+            if code_val is not None:
+                ws_params["acCurrentCode"] = code_val
+                ismart_payload["acCurrentCode"] = code_val
+
+    return ws_params, ismart_payload, error_msg
+
+
+def _normalize_command_payload(command: str, raw_payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return (ws_params, ismart_payload) handling temperature/temperatureC, steeringHeat precedence, and AC codes."""
+    ws_params, ismart_payload, _err = _validate_and_normalize_command_payload(command, raw_payload)
+    return ws_params, ismart_payload
+
+
+def _build_pong_payload(raw_ts: Any) -> dict[str, Any]:
+    if raw_ts is None:
+        return {"type": "pong", "ts": time.time() * 1000.0}
+    if not isinstance(raw_ts, bool):
+        f = _parse_finite_float(raw_ts)
+        if f is not None:
+            return {"type": "pong", "ts": int(raw_ts) if isinstance(raw_ts, int) else f}
+    return {"type": "pong"}
+
+
+def _build_viewer_status(db: Database, cfg: ServerConfig, live_hub: LiveHub, vin: str | None) -> dict[str, Any]:
+    if not vin:
+        return {
+            "type": "status",
+            "vin": None,
+            "mg4controlConnected": False,
+            "mg4controlLive": False,
+            "lastSeenAt": None,
+            "data": None,
+        }
+    vin_up = vin.strip().upper()
+    connected = live_hub.is_vehicle_connected(vin_up)
+    live_frame = live_hub.get_latest_frame(vin_up)
+    base_sample = _resolve_locked_cached_doors(db.latest_sample(vin_up))
+    merged = merge_vhal_over_sample(base_sample, live_frame, mg4_connected=connected)
+    last_seen = live_hub.get_vehicle_last_seen(vin_up)
+    db_1hz_ts = db.latest_1hz_ts(vin_up)
+    if db_1hz_ts is not None and (last_seen is None or db_1hz_ts > last_seen):
+        last_seen = db_1hz_ts
+    if last_seen is None and isinstance(live_frame, dict) and live_frame.get("ts"):
+        last_seen = float(live_frame["ts"])
+    settings = _get_settings_dict(db, cfg)
+    active_window_ms = settings["mg4controlActiveWindowMin"] * 60_000.0
+    now_ms = time.time() * 1000.0
+    mg4_live = bool(connected or (last_seen is not None and (now_ms - last_seen) <= active_window_ms))
+    return {
+        "type": "status",
+        "vin": vin_up,
+        "mg4controlConnected": connected,
+        "mg4controlLive": mg4_live,
+        "lastSeenAt": last_seen,
+        "data": merged,
+    }
+
+
+async def _ws_receive_json_limited(ws: WebSocket, max_bytes: int) -> tuple[bool, dict[str, Any] | None]:
+    """Receive one WS message with UTF-8 byte-size limit. Returns (too_big, parsed_dict_or_none)."""
+    event = await ws.receive()
+    if event.get("type") == "websocket.disconnect":
+        raise WebSocketDisconnect(code=int(event.get("code") or 1000))
+    if "text" in event and event["text"] is not None:
+        raw = event["text"].encode("utf-8")
+    elif "bytes" in event and event["bytes"] is not None:
+        raw = event["bytes"]
+    else:
+        return False, None
+    if len(raw) > max_bytes:
+        return True, None
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False, None
+    return False, parsed if isinstance(parsed, dict) else None
+
+
 def _seconds_until_next_backup(tz_name: str, target_hour: int = 4) -> float:
     try:
         tz = ZoneInfo(tz_name)
@@ -299,12 +631,14 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             logger.exception("Tyre placeholder sanitization failed on startup: %s", exc)
         box = SecretBox(load_or_create_secret_key(cfg.secret_key, cfg.secret_key_path))
         db.ensure_admin_user(cfg.admin_email, cfg.admin_password)
-        poller = AdaptivePoller(db, box, cfg)
+        live_hub = LiveHub()
+        poller = AdaptivePoller(db, box, cfg, live_hub=live_hub)
         poller.last_status["paused"] = bool((db.get_json_kv("server.settings") or {}).get("dataPaused", False))
 
         app.state.cfg = cfg
         app.state.db = db
         app.state.box = box
+        app.state.live_hub = live_hub
         app.state.poller = poller
         app.state.login_failures = defaultdict(deque)
 
@@ -335,10 +669,11 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                     await backup_task
                 except asyncio.CancelledError:
                     pass
+            await live_hub.close_all()
             await poller.stop()
             db.close()
 
-    app = FastAPI(title="MG Takip Self-Hosted", version="1.1.5", lifespan=lifespan)
+    app = FastAPI(title="MG Takip Self-Hosted", version="1.2.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -360,6 +695,9 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
 
     def _get_poller(request: Request) -> AdaptivePoller:
         return request.app.state.poller
+
+    def _get_live_hub(request: Request) -> LiveHub:
+        return request.app.state.live_hub
 
     def require_user(request: Request, authorization: str | None = Header(default=None)) -> dict[str, Any]:
         if not authorization or not authorization.lower().startswith("bearer "):
@@ -386,7 +724,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "status": "healthy", "version": "1.1.5", "serverTime": time.time() * 1000.0}
+        return {"ok": True, "status": "healthy", "version": "1.2.0", "serverTime": time.time() * 1000.0}
 
     # --- Mobile / Web Auth ---
 
@@ -437,7 +775,9 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
 
     @app.post("/api/v1/logout")
     async def logout(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
-        _get_db(request).revoke_session(user["_token"])
+        token = user["_token"]
+        _get_db(request).revoke_session(token)
+        await _get_live_hub(request).disconnect_session(sha256_token(token))
         return {"ok": True}
 
     # --- Mobile Sync & Command Bridge (compatible with MgtServerClient.swift) ---
@@ -454,6 +794,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         db = _get_db(request)
         cfg = _get_cfg(request)
         poller = _get_poller(request)
+        live_hub = _get_live_hub(request)
         if order == "revision":
             try:
                 raw_samples, cursor, has_more = db.sync_page(since, limit)
@@ -476,13 +817,23 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             if active_vin
             else None
         )
+        db_1hz = dict(latest_1hz_row) if latest_1hz_row else None
+        mg4_connected = live_hub.is_vehicle_connected(active_vin) if active_vin else False
+        live_frame = live_hub.get_latest_frame(active_vin) if active_vin else None
+        if live_frame and (
+            mg4_connected or float(live_frame.get("ts") or 0.0) >= float((db_1hz or {}).get("ts") or 0.0)
+        ):
+            latest_1hz = frame_to_latest1hz(live_frame, db_1hz)
+        else:
+            latest_1hz = db_1hz
         return {
             "ok": True,
             "cursor": cursor,
             "hasMore": has_more,
             "vehicles": vehicles,
             "samples": samples,
-            "latest1hz": dict(latest_1hz_row) if latest_1hz_row else None,
+            "latest1hz": latest_1hz,
+            "mg4controlConnected": mg4_connected,
             "settings": _get_settings_dict(db, cfg),
             "poller": poller.last_status,
             "serverTime": time.time() * 1000.0,
@@ -497,6 +848,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         db = _get_db(request)
         cfg = _get_cfg(request)
         poller = _get_poller(request)
+        live_hub = _get_live_hub(request)
         action = body.action.strip().lower()
         payload = dict(body.payload or {})
 
@@ -509,11 +861,20 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                     status_code=502,
                     content={"ok": False, "error": res.get("reason") or "poll_failed", "message": res.get("error") or "Durum yenilenemedi."},
                 )
+            sample = (
+                merge_vhal_over_sample(
+                    _resolve_locked_cached_doors(db.latest_sample(vin)),
+                    live_hub.get_latest_frame(vin),
+                    mg4_connected=live_hub.is_vehicle_connected(vin),
+                )
+                if vin
+                else None
+            )
             return JSONResponse(
                 content={
                     "ok": True,
                     "message": "Araç durumu yenilendi.",
-                    "sample": db.latest_sample(vin) if vin else None,
+                    "sample": sample,
                     "poller": poller.last_status,
                     "result": res,
                 }
@@ -533,33 +894,119 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 content={"ok": False, "error": "missing_params", "message": "VIN veya komut eksik."},
             )
 
-        if command == "charge_current" and payload.get("targetSoc") is None:
-            known_soc = db.latest_sample_field(vin, "targetSoc")
+        ws_params, ismart_payload, param_error = _validate_and_normalize_command_payload(command, payload)
+        if param_error is not None:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "invalid_param", "message": param_error},
+            )
+        fallback_reason: str | None = None
+
+        if command in MG4CONTROL_COMMANDS and live_hub.is_vehicle_connected(vin):
+            cmd_timeout = (
+                HEATED_SEATS_COMMAND_TIMEOUT_S
+                if command == "heated_seats" and live_hub.cmd_timeout_s == DEFAULT_COMMAND_TIMEOUT_S
+                else None
+            )
+            res = await live_hub.send_vehicle_command(vin, command, ws_params, timeout_s=cmd_timeout)
+            status = str(res.get("status") or "error")
+            req_id = res.get("requestId")
+            if status == "ok":
+                merged_live = merge_vhal_over_sample(
+                    _resolve_locked_cached_doors(db.latest_sample(vin)),
+                    live_hub.get_latest_frame(vin),
+                    mg4_connected=live_hub.is_vehicle_connected(vin),
+                )
+                return JSONResponse(
+                    content={
+                        "ok": True,
+                        "via": "mg4control",
+                        "verified": bool(res.get("verified", True)),
+                        "message": res.get("message") or "Komut MG4Control üzerinden uygulandı.",
+                        "liveState": merged_live,
+                        "requestId": req_id,
+                    }
+                )
+            if status == "rejected":
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "ok": False,
+                        "error": "rejected_by_vehicle",
+                        "rejected": True,
+                        "via": "mg4control",
+                        "reason": res.get("reason"),
+                        "message": res.get("message") or "Komut araç tarafından reddedildi.",
+                        "requestId": req_id,
+                    },
+                )
+            fallback_reason = status
+            logger.warning(
+                "MG4Control WS command %s for %s failed (%s); falling back to SAIC iSmart.",
+                command,
+                vin,
+                fallback_reason,
+            )
+
+        if command == "charge_current" and ismart_payload.get("targetSoc") is None:
+            known_soc = live_hub.get_field(vin, "targetSoc")
+            if known_soc is None:
+                known_soc = db.latest_sample_field(vin, "targetSoc")
             if known_soc is not None:
-                payload["targetSoc"] = known_soc
-        elif command == "target_soc" and payload.get("currentLimitA") is None:
-            known_amps = db.latest_sample_field(vin, "chargeCurrentLimitA")
+                ismart_payload["targetSoc"] = known_soc
+        elif command == "target_soc" and ismart_payload.get("currentLimitA") is None:
+            known_amps = live_hub.get_field(vin, "chargeCurrentLimitA")
+            if known_amps is None:
+                live_code = live_hub.get_field(vin, "acCurrentCode")
+                if live_code in _AC_CODE_TO_AMPS:
+                    known_amps = _AC_CODE_TO_AMPS[int(live_code)]
+            if known_amps is None:
+                latest_s = db.latest_sample(vin)
+                if (
+                    isinstance(latest_s, dict)
+                    and latest_s.get("acCurrentCode") == 4
+                    and latest_s.get("chargeCurrentLimitA") is None
+                ):
+                    known_amps = 0
+            if known_amps is None:
+                known_amps = db.latest_sample_field(vin, "chargeCurrentLimitA")
+            if known_amps is None:
+                db_code = db.latest_sample_field(vin, "acCurrentCode")
+                if isinstance(db_code, int) and not isinstance(db_code, bool) and db_code in _AC_CODE_TO_AMPS:
+                    known_amps = _AC_CODE_TO_AMPS[db_code]
             if known_amps is not None:
-                payload["currentLimitA"] = known_amps
+                ismart_payload["currentLimitA"] = known_amps
 
         client = poller.build_client()
         if client is None:
-            return JSONResponse(
-                status_code=400,
-                content={"ok": False, "error": "ismart_not_configured", "message": "Sunucuda SAIC iSmart hesabı bağlı değil."},
-            )
+            body_err: dict[str, Any] = {
+                "ok": False,
+                "error": "ismart_not_configured",
+                "message": "Sunucuda SAIC iSmart hesabı bağlı değil.",
+            }
+            if fallback_reason is not None:
+                body_err["fallbackReason"] = fallback_reason
+            return JSONResponse(status_code=400, content=body_err)
 
         try:
-            msg = await client.execute_command(vin, command, payload)
+            msg = await client.execute_command(vin, command, ismart_payload)
         except SaicError as err:
-            return JSONResponse(
-                status_code=401 if err.auth_failed else 502,
-                content={"ok": False, "error": "saic_error", "message": str(err)},
-            )
+            err_body: dict[str, Any] = {"ok": False, "error": "saic_error", "message": str(err)}
+            if fallback_reason is not None:
+                err_body["fallbackReason"] = fallback_reason
+            return JSONResponse(status_code=401 if err.auth_failed else 502, content=err_body)
 
         if not cfg.disable_background:
             poller.schedule_post_command_polls(vin)
-        return JSONResponse(content={"ok": True, "message": msg, "verifyDelaysSec": [6, 15, 26]})
+        return JSONResponse(
+            content={
+                "ok": True,
+                "via": "ismart",
+                "fallbackReason": fallback_reason,
+                "message": msg,
+                "verifyDelaysSec": [6, 15, 26],
+            }
+        )
 
     # --- Write-Only MG4Control Ingest Endpoints (X-Device-Key ONLY) ---
 
@@ -598,6 +1045,194 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             return JSONResponse(status_code=status, content={"ok": False, "error": str(exc)})
         return JSONResponse(content=result)
 
+    # --- WebSocket Live 1 Hz & Command Endpoints ---
+
+    @app.websocket("/api/ingest/mg4control/ws")
+    async def ingest_mg4control_ws(ws: WebSocket) -> None:
+        db: Database = ws.app.state.db
+        live_hub: LiveHub = ws.app.state.live_hub
+        raw_key = ws.headers.get("x-device-key")
+        dk = db.verify_device_key(raw_key.strip()) if raw_key else None
+        if not dk:
+            await ws.accept()
+            await ws.close(code=4401, reason="invalid_device_key")
+            return
+
+        req_vin = (ws.query_params.get("vin") or "").strip().upper() or None
+        bound_vin = str(dk["vin"]).strip().upper() if dk.get("vin") else None
+        if bound_vin and req_vin and req_vin != bound_vin:
+            await ws.accept()
+            await ws.close(code=4403, reason="vin_mismatch")
+            return
+
+        await ws.accept()
+        active_vin = req_vin or bound_vin
+        conn = None
+        try:
+            if active_vin:
+                conn = await live_hub.register_vehicle(active_vin, ws, device_key_id=dk["id"])
+
+            while True:
+                too_big, msg = await _ws_receive_json_limited(ws, MAX_VEHICLE_FRAME_BYTES)
+                if too_big:
+                    await ws.close(code=1009, reason="message_too_big")
+                    return
+                if not isinstance(msg, dict):
+                    continue
+                msg_type = str(msg.get("type") or "").strip()
+
+                if msg_type == "ping":
+                    pong_payload = _build_pong_payload(msg.get("ts"))
+                    if conn is not None:
+                        await live_hub.touch_vehicle(conn)
+                        await live_hub.send_vehicle_json(conn, pong_payload, allow_nan=False)
+                    else:
+                        await ws.send_text(
+                            json.dumps(pong_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                        )
+                elif msg_type == "hello":
+                    hello_vin = str(msg.get("vin") or "").strip().upper() or active_vin
+                    if bound_vin and hello_vin and hello_vin != bound_vin:
+                        await ws.close(code=4403, reason="vin_mismatch")
+                        return
+                    if not hello_vin:
+                        continue
+                    version = str(msg.get("version") or "").strip() or None
+                    allow_cmds = msg.get("allowRemoteCommands")
+                    if conn is None or conn.vin != hello_vin:
+                        if conn is not None:
+                            await live_hub.unregister_vehicle(conn.vin, conn.conn_id)
+                        active_vin = hello_vin
+                        conn = await live_hub.register_vehicle(
+                            active_vin,
+                            ws,
+                            device_key_id=dk["id"],
+                            version=version,
+                            allow_remote_commands=True if allow_cmds is None else bool(allow_cmds),
+                        )
+                    else:
+                        await live_hub.update_vehicle_hello(
+                            conn,
+                            version=version,
+                            allow_remote_commands=allow_cmds if isinstance(allow_cmds, bool) else None,
+                        )
+                elif msg_type == "live_frame":
+                    frame_vin = str(msg.get("vin") or "").strip().upper() or active_vin
+                    if bound_vin and frame_vin and frame_vin != bound_vin:
+                        await ws.close(code=4403, reason="vin_mismatch")
+                        return
+                    if conn is None and frame_vin:
+                        active_vin = frame_vin
+                        conn = await live_hub.register_vehicle(active_vin, ws, device_key_id=dk["id"])
+                    if conn is not None and frame_vin == conn.vin:
+                        data = msg.get("data")
+                        if isinstance(data, dict):
+                            await live_hub.on_live_frame(
+                                conn.vin,
+                                data,
+                                frame_ts=msg.get("ts"),
+                                conn_id=conn.conn_id,
+                            )
+                elif msg_type == "command_result":
+                    if conn is not None:
+                        await live_hub.resolve_command_result(conn.vin, msg, conn_id=conn.conn_id)
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:
+            logger.debug("Vehicle WS closed with error: %s", exc)
+        finally:
+            if conn is not None:
+                await live_hub.unregister_vehicle(conn.vin, conn.conn_id)
+
+    @app.websocket("/api/v1/live/ws")
+    async def v1_live_ws(ws: WebSocket) -> None:
+        db: Database = ws.app.state.db
+        cfg: ServerConfig = ws.app.state.cfg
+        live_hub: LiveHub = ws.app.state.live_hub
+        auth_header = ws.headers.get("authorization")
+        req_vin = (ws.query_params.get("vin") or "").strip().upper() or None
+
+        await ws.accept()
+        viewer = None
+        token_hash: str | None = None
+        try:
+            if auth_header:
+                if not auth_header.lower().startswith("bearer "):
+                    await ws.close(code=4401, reason="unauthorized")
+                    return
+                token = auth_header[7:].strip()
+                user = db.get_session_user(token)
+                if not user:
+                    await ws.close(code=4401, reason="unauthorized")
+                    return
+                token_hash = sha256_token(token)
+            else:
+                try:
+                    too_big, auth_msg = await asyncio.wait_for(
+                        _ws_receive_json_limited(ws, MAX_VIEWER_FRAME_BYTES),
+                        timeout=5.0,
+                    )
+                except asyncio.TimeoutError:
+                    await ws.close(code=4401, reason="unauthorized")
+                    return
+                if too_big:
+                    await ws.close(code=1009, reason="message_too_big")
+                    return
+                if not isinstance(auth_msg, dict) or auth_msg.get("type") != "auth":
+                    await ws.close(code=4401, reason="unauthorized")
+                    return
+                raw_token = auth_msg.get("token")
+                if not isinstance(raw_token, str) or not raw_token.strip():
+                    await ws.close(code=4401, reason="unauthorized")
+                    return
+                token = raw_token.strip()
+                user = db.get_session_user(token)
+                if not user:
+                    await ws.close(code=4401, reason="unauthorized")
+                    return
+                token_hash = sha256_token(token)
+                if "vin" in auth_msg:
+                    raw_vin = str(auth_msg.get("vin") or "").strip().upper()
+                    req_vin = raw_vin or None
+
+            viewer = await live_hub.add_viewer(ws, token_hash=token_hash, vin=req_vin)
+            if viewer is None:
+                await ws.close(code=1013, reason="too_many_viewers")
+                return
+
+            target_vin = viewer.vin or _resolve_vin(db, None)
+            await live_hub.send_viewer_json(viewer.conn_id, _build_viewer_status(db, cfg, live_hub, target_vin))
+
+            while True:
+                too_big, msg = await _ws_receive_json_limited(ws, MAX_VIEWER_FRAME_BYTES)
+                if too_big:
+                    await ws.close(code=1009, reason="message_too_big")
+                    return
+                if not isinstance(msg, dict):
+                    continue
+                msg_type = str(msg.get("type") or "").strip()
+                if msg_type == "ping":
+                    await live_hub.send_viewer_json(
+                        viewer.conn_id,
+                        _build_pong_payload(msg.get("ts")),
+                        allow_nan=False,
+                    )
+                elif msg_type == "subscribe":
+                    sub_vin = str(msg.get("vin") or "").strip().upper() or None
+                    await live_hub.update_viewer_vin(viewer.conn_id, sub_vin)
+                    target_vin = sub_vin or _resolve_vin(db, None)
+                    await live_hub.send_viewer_json(
+                        viewer.conn_id,
+                        _build_viewer_status(db, cfg, live_hub, target_vin),
+                    )
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:
+            logger.debug("Viewer WS closed with error: %s", exc)
+        finally:
+            if viewer is not None:
+                await live_hub.remove_viewer(viewer.conn_id)
+
     # --- Authenticated Web Dashboard API (/api/v1/*) ---
 
     @app.get("/api/v1/overview")
@@ -609,21 +1244,41 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         db = _get_db(request)
         cfg = _get_cfg(request)
         poller = _get_poller(request)
+        live_hub = _get_live_hub(request)
         vehicles = db.list_vehicles()
         active_vin = _resolve_vin(db, vin)
         now_ms = time.time() * 1000.0
         settings = _get_settings_dict(db, cfg)
         active_window_ms = settings["mg4controlActiveWindowMin"] * 60_000.0
 
-        latest_sample = _resolve_locked_cached_doors(db.latest_sample(active_vin)) if active_vin else None
+        mg4_connected = live_hub.is_vehicle_connected(active_vin) if active_vin else False
+        live_frame = live_hub.get_latest_frame(active_vin) if active_vin else None
+        live_viewers = live_hub.viewer_count(active_vin)
+
+        base_sample = _resolve_locked_cached_doors(db.latest_sample(active_vin)) if active_vin else None
+        latest_sample = merge_vhal_over_sample(base_sample, live_frame, mg4_connected=mg4_connected)
+
         latest_1hz_row = (
             db.query_one("SELECT * FROM telemetry_1hz WHERE vin = ? ORDER BY ts DESC LIMIT 1", (active_vin,))
             if active_vin
             else None
         )
-        latest_1hz = dict(latest_1hz_row) if latest_1hz_row else None
-        last_1hz_ts = float(latest_1hz["ts"]) if latest_1hz and latest_1hz.get("ts") else None
-        mg4_live = bool(last_1hz_ts and (now_ms - last_1hz_ts) <= active_window_ms)
+        db_1hz = dict(latest_1hz_row) if latest_1hz_row else None
+        if live_frame and (
+            mg4_connected or float(live_frame.get("ts") or 0.0) >= float((db_1hz or {}).get("ts") or 0.0)
+        ):
+            latest_1hz = frame_to_latest1hz(live_frame, db_1hz)
+        else:
+            latest_1hz = db_1hz
+
+        candidates = [
+            float(db_1hz["ts"]) if db_1hz and db_1hz.get("ts") else None,
+            live_hub.get_vehicle_last_seen(active_vin) if active_vin else None,
+            float(live_frame["ts"]) if live_frame and live_frame.get("ts") else None,
+        ]
+        valid_ts = [t for t in candidates if t is not None and t > 0]
+        last_1hz_ts = max(valid_ts) if valid_ts else None
+        mg4_live = bool(mg4_connected or (last_1hz_ts and (now_ms - last_1hz_ts) <= active_window_ms))
 
         min_trip_km = _resolve_min_trip_km(db, cfg)
         trip_stats = (
@@ -684,6 +1339,8 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             "latest1hz": latest_1hz,
             "mg4controlLastSeenAt": last_1hz_ts,
             "mg4controlLive": mg4_live,
+            "mg4controlConnected": mg4_connected,
+            "liveViewers": live_viewers,
             "poller": poller.last_status,
             "ismart": ismart_summary,
             "totals": {
@@ -1054,6 +1711,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         revoked = _get_db(request).revoke_device_key(key_id)
         if not revoked:
             raise HTTPException(status_code=404, detail="Device key not found")
+        await _get_live_hub(request).disconnect_device_key(key_id)
         return {"ok": True}
 
     # --- Hot SQLite Backups ---

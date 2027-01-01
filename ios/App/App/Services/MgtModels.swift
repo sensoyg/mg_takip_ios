@@ -303,6 +303,20 @@ struct MgtSample: Codable, Identifiable, Sendable {
     var driveMode: String? = nil
     var regenLevel: String? = nil
     var hvacSetpointC: Double? = nil
+    var hvacFanLevel: Int? = nil
+    var hvacAcOn: Int? = nil
+    var hvacAutoOn: Int? = nil
+    var hvacEcoOn: Int? = nil
+    var hvacLoopMode: Int? = nil
+    var hvacDefrostFront: Int? = nil
+    var hvacDefrostRear: Int? = nil
+    var hvacAirFlow: Int? = nil
+    var chargePortLocked: Int? = nil
+    var gear: String? = nil
+    var inPark: Int? = nil
+    var onePedal: Int? = nil
+    var acCurrentCode: Int? = nil
+    var chargeCurrentLimitLabel: String? = nil
     var sensorTs: [String: Double]? = nil
 
     func observedAt(_ field: String) -> Double? {
@@ -447,6 +461,62 @@ struct MgtSample: Codable, Identifiable, Sendable {
         if out.hvacSetpointC == nil, let value = prev.hvacSetpointC {
             out.hvacSetpointC = value
             out.stamp("hvacSetpointC", prev.observedAt("hvacSetpointC"))
+        }
+        if out.hvacFanLevel == nil, let value = prev.hvacFanLevel {
+            out.hvacFanLevel = value
+            out.stamp("hvacFanLevel", prev.observedAt("hvacFanLevel"))
+        }
+        if out.hvacAcOn == nil, let value = prev.hvacAcOn {
+            out.hvacAcOn = value
+            out.stamp("hvacAcOn", prev.observedAt("hvacAcOn"))
+        }
+        if out.hvacAutoOn == nil, let value = prev.hvacAutoOn {
+            out.hvacAutoOn = value
+            out.stamp("hvacAutoOn", prev.observedAt("hvacAutoOn"))
+        }
+        if out.hvacEcoOn == nil, let value = prev.hvacEcoOn {
+            out.hvacEcoOn = value
+            out.stamp("hvacEcoOn", prev.observedAt("hvacEcoOn"))
+        }
+        if out.hvacLoopMode == nil, let value = prev.hvacLoopMode {
+            out.hvacLoopMode = value
+            out.stamp("hvacLoopMode", prev.observedAt("hvacLoopMode"))
+        }
+        if out.hvacDefrostFront == nil, let value = prev.hvacDefrostFront {
+            out.hvacDefrostFront = value
+            out.stamp("hvacDefrostFront", prev.observedAt("hvacDefrostFront"))
+        }
+        if out.hvacDefrostRear == nil, let value = prev.hvacDefrostRear {
+            out.hvacDefrostRear = value
+            out.stamp("hvacDefrostRear", prev.observedAt("hvacDefrostRear"))
+        }
+        if out.hvacAirFlow == nil, let value = prev.hvacAirFlow {
+            out.hvacAirFlow = value
+            out.stamp("hvacAirFlow", prev.observedAt("hvacAirFlow"))
+        }
+        if out.chargePortLocked == nil, let value = prev.chargePortLocked {
+            out.chargePortLocked = value
+            out.stamp("chargePortLocked", prev.observedAt("chargePortLocked"))
+        }
+        if out.gear == nil, let value = prev.gear {
+            out.gear = value
+            out.stamp("gear", prev.observedAt("gear"))
+        }
+        if out.inPark == nil, let value = prev.inPark {
+            out.inPark = value
+            out.stamp("inPark", prev.observedAt("inPark"))
+        }
+        if out.onePedal == nil, let value = prev.onePedal {
+            out.onePedal = value
+            out.stamp("onePedal", prev.observedAt("onePedal"))
+        }
+        if out.acCurrentCode == nil, let value = prev.acCurrentCode {
+            out.acCurrentCode = value
+            out.stamp("acCurrentCode", prev.observedAt("acCurrentCode"))
+        }
+        if out.chargeCurrentLimitLabel == nil, let value = prev.chargeCurrentLimitLabel {
+            out.chargeCurrentLimitLabel = value
+            out.stamp("chargeCurrentLimitLabel", prev.observedAt("chargeCurrentLimitLabel"))
         }
         if out.auxV == nil, let value = prev.auxV {
             out.auxV = value
@@ -1053,6 +1123,7 @@ struct MgtCommandStatus: Identifiable, Equatable, Sendable {
     var state: MgtCommandState
     var message: String
     var startedAt: Double = Date().timeIntervalSince1970 * 1000.0
+    var via: String? = nil
 }
 
 struct MgtApiUsageStats: Codable, Sendable {

@@ -59,6 +59,9 @@ final class MgtAppStore {
     var serverBackups: [MgtServerBackup] = []
     var isLoadingServerData = false
     var serverError: String?
+    var liveFrameByVin: [String: MgtServerLiveFrame] = [:]
+    var liveWsConnected = false
+    var mg4controlConnected: Bool? = nil
 
     var navigationPath: [MgtRoute] = []
     var activeSheet: MgtSheet?
@@ -84,6 +87,13 @@ final class MgtAppStore {
     private let shared = MgtSharedStore.shared
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private let liveStream = MgtLiveStreamClient()
+    private var isLiveStreamConfigured = false
+    private var isForeground = true
+    private var liveFrameReceivedAtMsByVin: [String: Double] = [:]
+    private var pendingLivePersistLocationByVin: [String: MgtVehicleLocation] = [:]
+    private var lastWidgetLiveSyncAt: Double = 0
+    private var lastPersistedLiveLocationAt: Double = 0
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var commandDismissTask: Task<Void, Never>?
@@ -103,6 +113,15 @@ final class MgtAppStore {
 
     var isServerMode: Bool {
         profile.mode == "server" && !MgtKeychain.get("account_token").isEmpty
+    }
+
+    var isMg4ControlLive: Bool {
+        if mg4controlConnected == true { return true }
+        guard let ov = serverOverview, ov.mg4controlLive else { return false }
+        guard let curVin = currentVehicle?.vin, let ovVin = ov.activeVin, !ovVin.isEmpty else {
+            return ov.mg4controlLive
+        }
+        return normalizedVinKey(curVin) == normalizedVinKey(ovVin)
     }
 
     var isSignedIn: Bool {
@@ -147,13 +166,17 @@ final class MgtAppStore {
             let v = (item.vin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             return (v.isEmpty || v == targetNorm) ? item : nil
         }
+        let lf = liveFrameByVin[targetNorm]
 
         if sample == nil {
-            let lsTs = ls?.ts ?? 0
-            let hzTs = hz?.ts ?? 0
-            if ls != nil || hz != nil {
-                let newestTs = max(lsTs, hzTs)
-                let src = hzTs >= lsTs ? "mg4control" : (ls?.source ?? "server")
+            let lsTs = normalizeEpochMs(ls?.ts)
+            let hzTs = normalizeEpochMs(hz?.ts)
+            let lfTs = normalizeEpochMs(lf?.ts)
+            if ls != nil || hz != nil || lf != nil {
+                let newestTs = max(lsTs, max(hzTs, lfTs))
+                let src = (lfTs >= lsTs && lfTs >= hzTs && lf != nil)
+                    ? "mg4control"
+                    : (hzTs >= lsTs && hz != nil ? "mg4control" : (ls?.source ?? "server"))
                 sample = MgtSample(vin: activeVin, ts: newestTs, source: src)
             }
         }
@@ -179,6 +202,20 @@ final class MgtAppStore {
         if merged.driveMode != nil { merged.stamp("driveMode", merged.observedAt("driveMode")) }
         if merged.regenLevel != nil { merged.stamp("regenLevel", merged.observedAt("regenLevel")) }
         if merged.hvacSetpointC != nil { merged.stamp("hvacSetpointC", merged.observedAt("hvacSetpointC")) }
+        if merged.hvacFanLevel != nil { merged.stamp("hvacFanLevel", merged.observedAt("hvacFanLevel")) }
+        if merged.hvacAcOn != nil { merged.stamp("hvacAcOn", merged.observedAt("hvacAcOn")) }
+        if merged.hvacAutoOn != nil { merged.stamp("hvacAutoOn", merged.observedAt("hvacAutoOn")) }
+        if merged.hvacEcoOn != nil { merged.stamp("hvacEcoOn", merged.observedAt("hvacEcoOn")) }
+        if merged.hvacLoopMode != nil { merged.stamp("hvacLoopMode", merged.observedAt("hvacLoopMode")) }
+        if merged.hvacDefrostFront != nil { merged.stamp("hvacDefrostFront", merged.observedAt("hvacDefrostFront")) }
+        if merged.hvacDefrostRear != nil { merged.stamp("hvacDefrostRear", merged.observedAt("hvacDefrostRear")) }
+        if merged.hvacAirFlow != nil { merged.stamp("hvacAirFlow", merged.observedAt("hvacAirFlow")) }
+        if merged.chargePortLocked != nil { merged.stamp("chargePortLocked", merged.observedAt("chargePortLocked")) }
+        if merged.gear != nil { merged.stamp("gear", merged.observedAt("gear")) }
+        if merged.inPark != nil { merged.stamp("inPark", merged.observedAt("inPark")) }
+        if merged.onePedal != nil { merged.stamp("onePedal", merged.observedAt("onePedal")) }
+        if merged.acCurrentCode != nil { merged.stamp("acCurrentCode", merged.observedAt("acCurrentCode")) }
+        if merged.chargeCurrentLimitLabel != nil { merged.stamp("chargeCurrentLimitLabel", merged.observedAt("chargeCurrentLimitLabel")) }
         if merged.locked != nil { merged.stamp("locked", merged.observedAt("locked")) }
         if merged.bonnetOpen != nil { merged.stamp("bonnetOpen", merged.observedAt("bonnetOpen")) }
         if merged.bootOpen != nil { merged.stamp("bootOpen", merged.observedAt("bootOpen")) }
@@ -191,10 +228,13 @@ final class MgtAppStore {
         if merged.seatHeatLeft != nil { merged.stamp("seatHeatLeft", merged.observedAt("seatHeatLeft")) }
         if merged.seatHeatRight != nil { merged.stamp("seatHeatRight", merged.observedAt("seatHeatRight")) }
         if merged.steeringHeat != nil { merged.stamp("steeringHeat", merged.observedAt("steeringHeat")) }
+        if merged.batteryHeat != nil { merged.stamp("batteryHeat", merged.observedAt("batteryHeat")) }
         if merged.charging != nil { merged.stamp("charging", merged.observedAt("charging")) }
         if merged.chargeCode != nil { merged.stamp("chargeCode", merged.observedAt("chargeCode")) }
         if merged.gunConnected != nil { merged.stamp("gunConnected", merged.observedAt("gunConnected")) }
         if merged.chargingPowerKw != nil { merged.stamp("chargingPowerKw", merged.observedAt("chargingPowerKw")) }
+        if merged.chargingVoltageV != nil { merged.stamp("chargingVoltageV", merged.observedAt("chargingVoltageV")) }
+        if merged.chargingCurrentA != nil { merged.stamp("chargingCurrentA", merged.observedAt("chargingCurrentA")) }
         if merged.chargeRemainingMin != nil { merged.stamp("chargeRemainingMin", merged.observedAt("chargeRemainingMin")) }
         if merged.chargeCurrentLimitA != nil { merged.stamp("chargeCurrentLimitA", merged.observedAt("chargeCurrentLimitA")) }
         if merged.targetSoc != nil { merged.stamp("targetSoc", merged.observedAt("targetSoc")) }
@@ -205,18 +245,26 @@ final class MgtAppStore {
         if merged.doorsOpen != nil { merged.stamp("doorsOpen", merged.observedAt("doorsOpen")) }
         if merged.windowsOpen != nil { merged.stamp("windowsOpen", merged.observedAt("windowsOpen")) }
         if merged.odometerKm != nil { merged.stamp("odometerKm", merged.observedAt("odometerKm")) }
+
         // Apply latestSample (older fills nils; newer overrides non-nils)
         if let ls {
-            let lsTs = ls.ts ?? 0
-            let sourceTime = ls.statusTs.map { $0 < 1e12 ? $0 * 1000 : $0 } ?? (ls.source == "cached" ? 0 : lsTs)
+            let lsTs = normalizeEpochMs(ls.ts)
+            let sourceTime = ls.statusTs.map { normalizeEpochMs($0) } ?? (ls.source == "cached" ? 0 : lsTs)
             let newer = lsTs >= merged.ts
             if newer, lsTs > 0 {
                 merged.ts = lsTs
                 if let src = ls.source, !src.isEmpty { merged.source = src }
             }
-            func apply<T>(_ field: String, _ key: WritableKeyPath<MgtSample, T?>, _ val: T?) {
+            func lsFieldTs(_ field: String) -> Double {
+                if let raw = ls.sensorTs?[field] {
+                    let norm = normalizeEpochMs(raw)
+                    if norm > 0 { return norm }
+                }
+                return sourceTime
+            }
+            func apply<T>(_ field: String, _ key: WritableKeyPath<MgtSample, T?>, _ val: T?, tsKey: String? = nil) {
                 guard let val else { return }
-                let measurement = ls.sensorTs?[field] ?? sourceTime
+                let measurement = lsFieldTs(tsKey ?? field)
                 if merged[keyPath: key] == nil || (measurement > 0 && measurement >= (merged.observedAt(field) ?? 0)) {
                     merged[keyPath: key] = val
                     merged.stamp(field, measurement)
@@ -225,9 +273,12 @@ final class MgtAppStore {
             apply("statusTs", \.statusTs, ls.statusTs)
             apply("soc", \.soc, ls.soc)
             apply("rangeKm", \.rangeKm, ls.rangeKm)
-            if let odo = ls.odometerKm, odo > 0, (newer || (merged.odometerKm ?? 0) <= 0) {
-                merged.odometerKm = odo
-                merged.stamp("odometerKm", ls.sensorTs?["odometerKm"] ?? sourceTime)
+            if let odo = ls.odometerKm, odo > 0 {
+                let odoTs = lsFieldTs("odometerKm")
+                if (merged.odometerKm ?? 0) <= 0 || (odoTs > 0 && odoTs >= (merged.observedAt("odometerKm") ?? 0)) {
+                    merged.odometerKm = odo
+                    merged.stamp("odometerKm", odoTs)
+                }
             }
             apply("auxV", \.auxV, ls.auxV)
             apply("extTempC", \.extTempC, ls.extTempC)
@@ -244,35 +295,121 @@ final class MgtAppStore {
             apply("sohPct", \.sohPct, ls.sohPct)
             apply("driveMode", \.driveMode, ls.driveMode)
             apply("regenLevel", \.regenLevel, ls.regenLevel)
+            apply("gear", \.gear, ls.gear)
+            apply("inPark", \.inPark, ls.inPark)
+            apply("onePedal", \.onePedal, ls.onePedal)
             apply("hvacSetpointC", \.hvacSetpointC, ls.hvacSetpointC)
+            apply("hvacFanLevel", \.hvacFanLevel, ls.hvacFanLevel)
+            apply("hvacAcOn", \.hvacAcOn, ls.hvacAcOn)
+            apply("hvacAutoOn", \.hvacAutoOn, ls.hvacAutoOn)
+            apply("hvacEcoOn", \.hvacEcoOn, ls.hvacEcoOn)
+            apply("hvacLoopMode", \.hvacLoopMode, ls.hvacLoopMode)
+            apply("hvacDefrostFront", \.hvacDefrostFront, ls.hvacDefrostFront)
+            apply("hvacDefrostRear", \.hvacDefrostRear, ls.hvacDefrostRear)
+            apply("hvacAirFlow", \.hvacAirFlow, ls.hvacAirFlow)
             apply("locked", \.locked, ls.locked)
-            if let d = ls.doorsOpen, (newer || merged.doorsOpen == nil) {
-                merged.doorsOpen = d
-                merged.stamp("doorsOpen", sourceTime)
-                if let m = ls.doorsOpenMask { merged.doorsOpenMask = m }
+            if let d = ls.doorsOpen {
+                let dTs = lsFieldTs("doorsOpen")
+                if merged.doorsOpen == nil || (dTs > 0 && dTs >= (merged.observedAt("doorsOpen") ?? 0)) {
+                    let prevDoors = merged.doorsOpen
+                    let prevMask = merged.doorsOpenMask
+                    merged.doorsOpen = d
+                    merged.stamp("doorsOpen", dTs)
+                    if d == 0 {
+                        merged.doorsOpenMask = 0
+                        merged.stamp("doorsOpenMask", dTs)
+                    } else if let m = ls.doorsOpenMask {
+                        merged.doorsOpenMask = m
+                        merged.stamp("doorsOpenMask", lsFieldTs("doorsOpenMask"))
+                    } else if prevMask == 0 || (prevDoors != nil && prevDoors != d) {
+                        merged.doorsOpenMask = nil
+                        merged.stamp("doorsOpenMask", nil)
+                    }
+                }
             }
-            if let w = ls.windowsOpen, (newer || merged.windowsOpen == nil) {
-                merged.windowsOpen = w
-                merged.stamp("windowsOpen", sourceTime)
-                if let m = ls.windowsOpenMask { merged.windowsOpenMask = m }
+            if let w = ls.windowsOpen {
+                let wTs = lsFieldTs("windowsOpen")
+                if merged.windowsOpen == nil || (wTs > 0 && wTs >= (merged.observedAt("windowsOpen") ?? 0)) {
+                    let prevWindows = merged.windowsOpen
+                    let prevMask = merged.windowsOpenMask
+                    merged.windowsOpen = w
+                    merged.stamp("windowsOpen", wTs)
+                    if w == 0 {
+                        merged.windowsOpenMask = 0
+                        merged.stamp("windowsOpenMask", wTs)
+                    } else if let m = ls.windowsOpenMask {
+                        merged.windowsOpenMask = m
+                        merged.stamp("windowsOpenMask", lsFieldTs("windowsOpenMask"))
+                    } else if prevMask == 0 || (prevWindows != nil && prevWindows != w) {
+                        merged.windowsOpenMask = nil
+                        merged.stamp("windowsOpenMask", nil)
+                    }
+                }
             }
             apply("bonnetOpen", \.bonnetOpen, ls.bonnetOpen)
             apply("bootOpen", \.bootOpen, ls.bootOpen)
             apply("sunroofOpen", \.sunroofOpen, ls.sunroofOpen)
             apply("handbrake", \.handbrake, ls.handbrake)
             apply("engineOn", \.engineOn, ls.engineOn)
+            if ls.engineOn == nil, let r = ls.ready, r == 0 || r == 1 {
+                apply("engineOn", \.engineOn, r, tsKey: "ready")
+            }
             apply("powerMode", \.powerMode, ls.powerMode)
             apply("speedKmh", \.speedKmh, ls.speedKmh)
             apply("climateOn", \.climateOn, ls.climateOn)
             apply("seatHeatLeft", \.seatHeatLeft, ls.seatHeatLeft)
             apply("seatHeatRight", \.seatHeatRight, ls.seatHeatRight)
             apply("steeringHeat", \.steeringHeat, ls.steeringHeat)
-            apply("charging", \.charging, ls.charging)
+            apply("batteryHeat", \.batteryHeat, ls.batteryHeat)
+            apply("chargingPowerKw", \.chargingPowerKw, ls.chargingPowerKw)
+            apply("chargingVoltageV", \.chargingVoltageV, ls.chargingVoltageV)
+            apply("chargingCurrentA", \.chargingCurrentA, ls.chargingCurrentA)
+            apply("chargeRemainingMin", \.chargeRemainingMin, ls.chargeRemainingMin)
             apply("chargeCode", \.chargeCode, ls.chargeCode)
             apply("gunConnected", \.gunConnected, ls.gunConnected)
-            apply("chargingPowerKw", \.chargingPowerKw, ls.chargingPowerKw)
-            apply("chargeRemainingMin", \.chargeRemainingMin, ls.chargeRemainingMin)
-            apply("chargeCurrentLimitA", \.chargeCurrentLimitA, ls.chargeCurrentLimitA)
+            apply("chargePortLocked", \.chargePortLocked, ls.chargePortLocked)
+            apply("acCurrentCode", \.acCurrentCode, ls.acCurrentCode)
+            apply("chargeCurrentLimitLabel", \.chargeCurrentLimitLabel, ls.chargeCurrentLimitLabel)
+            let lsAcIsMax = ls.acCurrentCode == 4
+            let lsLabelIsMax = ls.chargeCurrentLimitLabel?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "MAX"
+            if lsAcIsMax || lsLabelIsMax {
+                let maxTsKey = lsAcIsMax ? "acCurrentCode" : "chargeCurrentLimitLabel"
+                if ls.chargeCurrentLimitA == nil || ls.chargeCurrentLimitA == 0 || lsFieldTs(maxTsKey) >= lsFieldTs("chargeCurrentLimitA") {
+                    apply("chargeCurrentLimitA", \.chargeCurrentLimitA, 0, tsKey: maxTsKey)
+                } else if let limit = ls.chargeCurrentLimitA {
+                    apply("chargeCurrentLimitA", \.chargeCurrentLimitA, limit)
+                }
+            } else if let limit = ls.chargeCurrentLimitA {
+                apply("chargeCurrentLimitA", \.chargeCurrentLimitA, limit)
+            }
+            if let chg = ls.charging, chg == 0 || chg == 1 {
+                let chgTs = lsFieldTs("charging")
+                if merged.charging == nil || (chgTs > 0 && chgTs >= (merged.observedAt("charging") ?? 0)) {
+                    merged.charging = chg
+                    merged.stamp("charging", chgTs)
+                    if chg == 1 {
+                        if ls.chargeCode == nil {
+                            merged.chargeCode = (ls.isDc == 1) ? 10 : 1
+                        }
+                    } else if chgTs > 0 {
+                        if merged.chargeCode == 1 || merged.chargeCode == 10 {
+                            merged.chargeCode = 0
+                        }
+                        if chgTs >= (merged.observedAt("chargingPowerKw") ?? 0) {
+                            merged.chargingPowerKw = nil
+                            merged.stamp("chargingPowerKw", chgTs)
+                        }
+                        if chgTs >= (merged.observedAt("chargingVoltageV") ?? 0) {
+                            merged.chargingVoltageV = nil
+                            merged.stamp("chargingVoltageV", chgTs)
+                        }
+                        if chgTs >= (merged.observedAt("chargingCurrentA") ?? 0) {
+                            merged.chargingCurrentA = nil
+                            merged.stamp("chargingCurrentA", chgTs)
+                        }
+                    }
+                }
+            }
             apply("targetSoc", \.targetSoc, ls.targetSoc)
             apply("batteryCapacityKwh", \.batteryCapacityKwh, ls.batteryCapacityKwh)
             apply("lat", \.lat, ls.lat)
@@ -282,15 +419,22 @@ final class MgtAppStore {
 
         // Apply latest1hz (MG4Control live feed; newer overrides, older backfills MG4Control fields)
         if let hz {
-            let hzTs = hz.ts ?? 0
+            let hzTs = normalizeEpochMs(hz.ts)
             let newer = hzTs >= merged.ts
             if newer, hzTs > 0 {
                 merged.ts = hzTs
                 merged.source = "mg4control"
             }
-            func apply<T>(_ field: String, _ key: WritableKeyPath<MgtSample, T?>, _ val: T?) {
+            func hzFieldTs(_ field: String) -> Double {
+                if let raw = hz.sensorTs?[field] {
+                    let norm = normalizeEpochMs(raw)
+                    if norm > 0 { return norm }
+                }
+                return hzTs
+            }
+            func apply<T>(_ field: String, _ key: WritableKeyPath<MgtSample, T?>, _ val: T?, tsKey: String? = nil) {
                 guard let val else { return }
-                let measurement = hzTs
+                let measurement = hzFieldTs(tsKey ?? field)
                 if merged[keyPath: key] == nil || (measurement > 0 && measurement >= (merged.observedAt(field) ?? 0)) {
                     merged[keyPath: key] = val
                     merged.stamp(field, measurement)
@@ -298,16 +442,22 @@ final class MgtAppStore {
             }
             apply("soc", \.soc, hz.soc)
             apply("rangeKm", \.rangeKm, hz.rangeKm)
-            if let odo = hz.odometerKm, odo > 0, (newer || (merged.odometerKm ?? 0) <= 0) {
-                merged.odometerKm = odo
-                merged.stamp("odometerKm", hzTs)
+            if let odo = hz.odometerKm, odo > 0 {
+                let odoTs = hzFieldTs("odometerKm")
+                if (merged.odometerKm ?? 0) <= 0 || (odoTs > 0 && odoTs >= (merged.observedAt("odometerKm") ?? 0)) {
+                    merged.odometerKm = odo
+                    merged.stamp("odometerKm", odoTs)
+                }
             }
             apply("speedKmh", \.speedKmh, hz.speedKmh)
-            apply("lat", \.lat, hz.lat)
-            apply("lon", \.lon, hz.lon)
+            if MgtSaicClient.isValidCoordinate(lat: hz.lat, lon: hz.lon) {
+                apply("lat", \.lat, hz.lat)
+                apply("lon", \.lon, hz.lon)
+            }
             apply("heading", \.heading, hz.heading)
             apply("extTempC", \.extTempC, hz.outsideTempC)
             apply("intTempC", \.intTempC, hz.insideTempC)
+            apply("auxV", \.auxV, hz.auxV)
             apply("tyreFlBar", \.tyreFlBar, hz.tyreFlBar)
             apply("tyreFrBar", \.tyreFrBar, hz.tyreFrBar)
             apply("tyreRlBar", \.tyreRlBar, hz.tyreRlBar)
@@ -320,17 +470,285 @@ final class MgtAppStore {
             apply("sohPct", \.sohPct, hz.sohPct)
             apply("driveMode", \.driveMode, hz.driveMode)
             apply("regenLevel", \.regenLevel, hz.regenLevel)
+            apply("gear", \.gear, hz.gear)
+            apply("inPark", \.inPark, hz.inPark)
+            apply("onePedal", \.onePedal, hz.onePedal)
+            if let r = hz.ready, r == 0 || r == 1 {
+                apply("engineOn", \.engineOn, r, tsKey: "ready")
+            }
+            apply("climateOn", \.climateOn, hz.climateOn)
             apply("hvacSetpointC", \.hvacSetpointC, hz.hvacSetpointC)
-            if let chg = hz.charging, chg == 0 || chg == 1, (newer || merged.charging == nil) {
-                merged.charging = chg
-                merged.stamp("charging", hzTs)
-                if chg == 1 {
-                    merged.chargeCode = (hz.isDc == 1) ? 10 : 1
-                    if let p = hz.powerKw { merged.chargingPowerKw = abs(p); merged.stamp("chargingPowerKw", hzTs) }
-                    if let v = hz.voltageV { merged.chargingVoltageV = v }
-                    if let a = hz.currentA { merged.chargingCurrentA = a }
-                } else if merged.chargeCode == 1 || merged.chargeCode == 10 {
-                    merged.chargeCode = 0
+            apply("hvacFanLevel", \.hvacFanLevel, hz.hvacFanLevel)
+            apply("hvacAcOn", \.hvacAcOn, hz.hvacAcOn)
+            apply("hvacAutoOn", \.hvacAutoOn, hz.hvacAutoOn)
+            apply("hvacEcoOn", \.hvacEcoOn, hz.hvacEcoOn)
+            apply("hvacLoopMode", \.hvacLoopMode, hz.hvacLoopMode)
+            apply("hvacDefrostFront", \.hvacDefrostFront, hz.hvacDefrostFront)
+            apply("hvacDefrostRear", \.hvacDefrostRear, hz.hvacDefrostRear)
+            apply("hvacAirFlow", \.hvacAirFlow, hz.hvacAirFlow)
+            apply("seatHeatLeft", \.seatHeatLeft, hz.seatHeatLeft)
+            apply("seatHeatRight", \.seatHeatRight, hz.seatHeatRight)
+            apply("steeringHeat", \.steeringHeat, hz.steeringHeat)
+            apply("batteryHeat", \.batteryHeat, hz.batteryHeat)
+            apply("gunConnected", \.gunConnected, hz.gunConnected)
+            apply("targetSoc", \.targetSoc, hz.targetSoc)
+            apply("acCurrentCode", \.acCurrentCode, hz.acCurrentCode)
+            apply("chargeCurrentLimitLabel", \.chargeCurrentLimitLabel, hz.chargeCurrentLimitLabel)
+            let hzAcIsMax = hz.acCurrentCode == 4
+            let hzLabelIsMax = hz.chargeCurrentLimitLabel?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "MAX"
+            if hzAcIsMax || hzLabelIsMax {
+                let maxTsKey = hzAcIsMax ? "acCurrentCode" : "chargeCurrentLimitLabel"
+                if hz.chargeCurrentLimitA == nil || hz.chargeCurrentLimitA == 0 || hzFieldTs(maxTsKey) >= hzFieldTs("chargeCurrentLimitA") {
+                    apply("chargeCurrentLimitA", \.chargeCurrentLimitA, 0, tsKey: maxTsKey)
+                } else if let limit = hz.chargeCurrentLimitA {
+                    apply("chargeCurrentLimitA", \.chargeCurrentLimitA, limit)
+                }
+            } else if let limit = hz.chargeCurrentLimitA {
+                apply("chargeCurrentLimitA", \.chargeCurrentLimitA, limit)
+            }
+            apply("chargePortLocked", \.chargePortLocked, hz.chargePortLocked)
+            apply("locked", \.locked, hz.locked)
+            if let d = hz.doorsOpen {
+                let dTs = hzFieldTs("doorsOpen")
+                if merged.doorsOpen == nil || (dTs > 0 && dTs >= (merged.observedAt("doorsOpen") ?? 0)) {
+                    let prevDoors = merged.doorsOpen
+                    let prevMask = merged.doorsOpenMask
+                    merged.doorsOpen = d
+                    merged.stamp("doorsOpen", dTs)
+                    if d == 0 {
+                        merged.doorsOpenMask = 0
+                        merged.stamp("doorsOpenMask", dTs)
+                    } else if let m = hz.doorsOpenMask {
+                        merged.doorsOpenMask = m
+                        merged.stamp("doorsOpenMask", hzFieldTs("doorsOpenMask"))
+                    } else if prevMask == 0 || (prevDoors != nil && prevDoors != d) {
+                        merged.doorsOpenMask = nil
+                        merged.stamp("doorsOpenMask", nil)
+                    }
+                }
+            }
+            if let w = hz.windowsOpen {
+                let wTs = hzFieldTs("windowsOpen")
+                if merged.windowsOpen == nil || (wTs > 0 && wTs >= (merged.observedAt("windowsOpen") ?? 0)) {
+                    let prevWindows = merged.windowsOpen
+                    let prevMask = merged.windowsOpenMask
+                    merged.windowsOpen = w
+                    merged.stamp("windowsOpen", wTs)
+                    if w == 0 {
+                        merged.windowsOpenMask = 0
+                        merged.stamp("windowsOpenMask", wTs)
+                    } else if let m = hz.windowsOpenMask {
+                        merged.windowsOpenMask = m
+                        merged.stamp("windowsOpenMask", hzFieldTs("windowsOpenMask"))
+                    } else if prevMask == 0 || (prevWindows != nil && prevWindows != w) {
+                        merged.windowsOpenMask = nil
+                        merged.stamp("windowsOpenMask", nil)
+                    }
+                }
+            }
+            apply("bonnetOpen", \.bonnetOpen, hz.bonnetOpen)
+            apply("bootOpen", \.bootOpen, hz.bootOpen)
+            apply("sunroofOpen", \.sunroofOpen, hz.sunroofOpen)
+            apply("handbrake", \.handbrake, hz.handbrake)
+            if let chg = hz.charging, chg == 0 || chg == 1 {
+                let chgTs = hzFieldTs("charging")
+                if merged.charging == nil || (chgTs > 0 && chgTs >= (merged.observedAt("charging") ?? 0)) {
+                    merged.charging = chg
+                    merged.stamp("charging", chgTs)
+                    if chg == 1 {
+                        merged.chargeCode = hz.chargeCode ?? ((hz.isDc == 1) ? 10 : 1)
+                        if let p = hz.chargingPowerKw ?? hz.powerKw.map({ abs($0) }) {
+                            merged.chargingPowerKw = p
+                            merged.stamp("chargingPowerKw", hzFieldTs("chargingPowerKw"))
+                        }
+                        if let v = hz.chargingVoltageV ?? hz.voltageV { merged.chargingVoltageV = v; merged.stamp("chargingVoltageV", hzFieldTs("chargingVoltageV")) }
+                        if let a = hz.chargingCurrentA ?? hz.currentA { merged.chargingCurrentA = a; merged.stamp("chargingCurrentA", hzFieldTs("chargingCurrentA")) }
+                    } else {
+                        if merged.chargeCode == 1 || merged.chargeCode == 10 {
+                            merged.chargeCode = 0
+                        }
+                        if chgTs > 0 {
+                            if chgTs >= (merged.observedAt("chargingPowerKw") ?? 0) {
+                                merged.chargingPowerKw = nil
+                                merged.stamp("chargingPowerKw", chgTs)
+                            }
+                            if chgTs >= (merged.observedAt("chargingVoltageV") ?? 0) {
+                                merged.chargingVoltageV = nil
+                                merged.stamp("chargingVoltageV", chgTs)
+                            }
+                            if chgTs >= (merged.observedAt("chargingCurrentA") ?? 0) {
+                                merged.chargingCurrentA = nil
+                                merged.stamp("chargingCurrentA", chgTs)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Layer 5: Apply in-memory 1 Hz WebSocket liveFrame (per-field sensorTs guarded)
+        if let lf {
+            let lfTs = normalizeEpochMs(lf.ts)
+            if lfTs >= merged.ts && lfTs > 0 {
+                merged.ts = lfTs
+                merged.source = "mg4control"
+            }
+            func applyLf<T>(_ field: String, _ key: WritableKeyPath<MgtSample, T?>, _ val: T?, tsKey: String? = nil) {
+                guard let val else { return }
+                let measurement = lf.fieldTimestamp(tsKey ?? field)
+                if merged[keyPath: key] == nil || (measurement > 0 && measurement >= (merged.observedAt(field) ?? 0)) {
+                    merged[keyPath: key] = val
+                    merged.stamp(field, measurement)
+                }
+            }
+            applyLf("soc", \.soc, lf.soc)
+            applyLf("rangeKm", \.rangeKm, lf.rangeKm)
+            if let odo = lf.odometerKm, odo > 0 {
+                let odoTs = lf.fieldTimestamp("odometerKm")
+                if (merged.odometerKm ?? 0) <= 0 || (odoTs > 0 && odoTs >= (merged.observedAt("odometerKm") ?? 0)) {
+                    merged.odometerKm = odo
+                    merged.stamp("odometerKm", odoTs)
+                }
+            }
+            applyLf("speedKmh", \.speedKmh, lf.speedKmh)
+            if MgtSaicClient.isValidCoordinate(lat: lf.lat, lon: lf.lon) {
+                applyLf("lat", \.lat, lf.lat)
+                applyLf("lon", \.lon, lf.lon)
+            }
+            applyLf("heading", \.heading, lf.heading)
+            applyLf("extTempC", \.extTempC, lf.extTempC)
+            applyLf("intTempC", \.intTempC, lf.intTempC)
+            applyLf("auxV", \.auxV, lf.auxV)
+            applyLf("tyreFlBar", \.tyreFlBar, lf.tyreFlBar)
+            applyLf("tyreFrBar", \.tyreFrBar, lf.tyreFrBar)
+            applyLf("tyreRlBar", \.tyreRlBar, lf.tyreRlBar)
+            applyLf("tyreRrBar", \.tyreRrBar, lf.tyreRrBar)
+            applyLf("tyreFlTempC", \.tyreFlTempC, lf.tyreFlTempC)
+            applyLf("tyreFrTempC", \.tyreFrTempC, lf.tyreFrTempC)
+            applyLf("tyreRlTempC", \.tyreRlTempC, lf.tyreRlTempC)
+            applyLf("tyreRrTempC", \.tyreRrTempC, lf.tyreRrTempC)
+            applyLf("battTempC", \.battTempC, lf.battTempC)
+            applyLf("sohPct", \.sohPct, lf.sohPct)
+            applyLf("driveMode", \.driveMode, lf.driveMode)
+            applyLf("regenLevel", \.regenLevel, lf.regenLevel)
+            applyLf("gear", \.gear, lf.gear)
+            applyLf("inPark", \.inPark, lf.inPark)
+            applyLf("onePedal", \.onePedal, lf.onePedal)
+            if let r = lf.ready, r == 0 || r == 1 {
+                applyLf("engineOn", \.engineOn, r, tsKey: "ready")
+            }
+            applyLf("climateOn", \.climateOn, lf.climateOn)
+            applyLf("hvacSetpointC", \.hvacSetpointC, lf.hvacSetpointC)
+            applyLf("hvacFanLevel", \.hvacFanLevel, lf.hvacFanLevel)
+            applyLf("hvacAcOn", \.hvacAcOn, lf.hvacAcOn)
+            applyLf("hvacAutoOn", \.hvacAutoOn, lf.hvacAutoOn)
+            applyLf("hvacEcoOn", \.hvacEcoOn, lf.hvacEcoOn)
+            applyLf("hvacLoopMode", \.hvacLoopMode, lf.hvacLoopMode)
+            applyLf("hvacDefrostFront", \.hvacDefrostFront, lf.hvacDefrostFront)
+            applyLf("hvacDefrostRear", \.hvacDefrostRear, lf.hvacDefrostRear)
+            applyLf("hvacAirFlow", \.hvacAirFlow, lf.hvacAirFlow)
+            applyLf("seatHeatLeft", \.seatHeatLeft, lf.seatHeatLeft)
+            applyLf("seatHeatRight", \.seatHeatRight, lf.seatHeatRight)
+            applyLf("steeringHeat", \.steeringHeat, lf.steeringHeat)
+            applyLf("batteryHeat", \.batteryHeat, lf.batteryHeat)
+            applyLf("gunConnected", \.gunConnected, lf.gunConnected)
+            applyLf("targetSoc", \.targetSoc, lf.targetSoc)
+            applyLf("acCurrentCode", \.acCurrentCode, lf.acCurrentCode)
+            applyLf("chargeCurrentLimitLabel", \.chargeCurrentLimitLabel, lf.chargeCurrentLimitLabel)
+            let lfAcIsMax = lf.acCurrentCode == 4
+            let lfLabelIsMax = lf.chargeCurrentLimitLabel?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "MAX"
+            if lfAcIsMax || lfLabelIsMax {
+                let maxTsKey = lfAcIsMax ? "acCurrentCode" : "chargeCurrentLimitLabel"
+                if lf.chargeCurrentLimitA == nil || lf.chargeCurrentLimitA == 0 || lf.fieldTimestamp(maxTsKey) >= lf.fieldTimestamp("chargeCurrentLimitA") {
+                    applyLf("chargeCurrentLimitA", \.chargeCurrentLimitA, 0, tsKey: maxTsKey)
+                } else if let limit = lf.chargeCurrentLimitA {
+                    applyLf("chargeCurrentLimitA", \.chargeCurrentLimitA, limit)
+                }
+            } else if let limit = lf.chargeCurrentLimitA {
+                applyLf("chargeCurrentLimitA", \.chargeCurrentLimitA, limit)
+            }
+            applyLf("chargePortLocked", \.chargePortLocked, lf.chargePortLocked)
+            applyLf("locked", \.locked, lf.locked)
+            if let d = lf.doorsOpen {
+                let dTs = lf.fieldTimestamp("doorsOpen")
+                if merged.doorsOpen == nil || (dTs > 0 && dTs >= (merged.observedAt("doorsOpen") ?? 0)) {
+                    let prevDoors = merged.doorsOpen
+                    let prevMask = merged.doorsOpenMask
+                    merged.doorsOpen = d
+                    merged.stamp("doorsOpen", dTs)
+                    if d == 0 {
+                        merged.doorsOpenMask = 0
+                        merged.stamp("doorsOpenMask", dTs)
+                    } else if let m = lf.doorsOpenMask {
+                        merged.doorsOpenMask = m
+                        merged.stamp("doorsOpenMask", lf.fieldTimestamp("doorsOpenMask"))
+                    } else if prevMask == 0 || (prevDoors != nil && prevDoors != d) {
+                        merged.doorsOpenMask = nil
+                        merged.stamp("doorsOpenMask", nil)
+                    }
+                }
+            }
+            if let w = lf.windowsOpen {
+                let wTs = lf.fieldTimestamp("windowsOpen")
+                if merged.windowsOpen == nil || (wTs > 0 && wTs >= (merged.observedAt("windowsOpen") ?? 0)) {
+                    let prevWindows = merged.windowsOpen
+                    let prevMask = merged.windowsOpenMask
+                    merged.windowsOpen = w
+                    merged.stamp("windowsOpen", wTs)
+                    if w == 0 {
+                        merged.windowsOpenMask = 0
+                        merged.stamp("windowsOpenMask", wTs)
+                    } else if let m = lf.windowsOpenMask {
+                        merged.windowsOpenMask = m
+                        merged.stamp("windowsOpenMask", lf.fieldTimestamp("windowsOpenMask"))
+                    } else if prevMask == 0 || (prevWindows != nil && prevWindows != w) {
+                        merged.windowsOpenMask = nil
+                        merged.stamp("windowsOpenMask", nil)
+                    }
+                }
+            }
+            applyLf("bonnetOpen", \.bonnetOpen, lf.bonnetOpen)
+            applyLf("bootOpen", \.bootOpen, lf.bootOpen)
+            applyLf("sunroofOpen", \.sunroofOpen, lf.sunroofOpen)
+            applyLf("handbrake", \.handbrake, lf.handbrake)
+            if let chg = lf.charging, chg == 0 || chg == 1 {
+                let chgTs = lf.fieldTimestamp("charging")
+                if merged.charging == nil || (chgTs > 0 && chgTs >= (merged.observedAt("charging") ?? 0)) {
+                    merged.charging = chg
+                    merged.stamp("charging", chgTs)
+                    if chg == 1 {
+                        merged.chargeCode = lf.chargeCode ?? ((lf.isDc == 1) ? 10 : 1)
+                        if let p = lf.chargingPowerKw ?? lf.powerKw.map({ abs($0) }) {
+                            merged.chargingPowerKw = p
+                            merged.stamp("chargingPowerKw", lf.fieldTimestamp(lf.chargingPowerKw != nil ? "chargingPowerKw" : "powerKw"))
+                        }
+                        if let v = lf.chargingVoltageV ?? lf.voltageV {
+                            merged.chargingVoltageV = v
+                            merged.stamp("chargingVoltageV", lf.fieldTimestamp(lf.chargingVoltageV != nil ? "chargingVoltageV" : "voltageV"))
+                        }
+                        if let a = lf.chargingCurrentA ?? lf.currentA {
+                            merged.chargingCurrentA = a
+                            merged.stamp("chargingCurrentA", lf.fieldTimestamp(lf.chargingCurrentA != nil ? "chargingCurrentA" : "currentA"))
+                        }
+                    } else {
+                        if merged.chargeCode == 1 || merged.chargeCode == 10 {
+                            merged.chargeCode = 0
+                        }
+                        if chgTs > 0 {
+                            if chgTs >= (merged.observedAt("chargingPowerKw") ?? 0) {
+                                merged.chargingPowerKw = nil
+                                merged.stamp("chargingPowerKw", chgTs)
+                            }
+                            if chgTs >= (merged.observedAt("chargingVoltageV") ?? 0) {
+                                merged.chargingVoltageV = nil
+                                merged.stamp("chargingVoltageV", chgTs)
+                            }
+                            if chgTs >= (merged.observedAt("chargingCurrentA") ?? 0) {
+                                merged.chargingCurrentA = nil
+                                merged.stamp("chargingCurrentA", chgTs)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -350,6 +768,8 @@ final class MgtAppStore {
 
         if merged.charging == 0 {
             merged.chargingPowerKw = 0
+            merged.chargingVoltageV = nil
+            merged.chargingCurrentA = nil
             merged.chargeRemainingMin = nil
         }
         return merged
@@ -361,21 +781,84 @@ final class MgtAppStore {
 
     var currentLocation: MgtVehicleLocation? {
         guard let vin = currentVehicle?.vin else { return nil }
+        let targetNorm = normalizedVinKey(vin)
+        var candidates: [(prio: Int, loc: MgtVehicleLocation)] = []
+
+        if isServerMode {
+            if let lf = liveFrameByVin[targetNorm],
+               let lat = lf.lat, let lon = lf.lon,
+               MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
+                let locTs = max(lf.fieldTimestamp("lat"), lf.fieldTimestamp("lon"))
+                candidates.append((
+                    prio: 4,
+                    loc: MgtVehicleLocation(
+                        lat: lat,
+                        lon: lon,
+                        ts: locTs > 0 ? locTs : normalizeEpochMs(lf.ts),
+                        heading: lf.heading,
+                        speedKmh: lf.speedKmh,
+                        source: "mg4control"
+                    )
+                ))
+            }
+            if let l1 = serverOverview?.latest1hz,
+               let lat = l1.lat, let lon = l1.lon,
+               MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
+                let v1 = normalizedVinKey(l1.vin ?? "")
+                if v1.isEmpty || v1 == targetNorm {
+                    candidates.append((
+                        prio: 3,
+                        loc: MgtVehicleLocation(
+                            lat: lat,
+                            lon: lon,
+                            ts: normalizeEpochMs(l1.ts),
+                            heading: l1.heading,
+                            speedKmh: l1.speedKmh,
+                            source: "mg4control"
+                        )
+                    ))
+                }
+            }
+            if let ls = serverOverview?.latestSample,
+               let lat = ls.lat, let lon = ls.lon,
+               MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
+                let vs = normalizedVinKey(ls.vin ?? "")
+                if vs.isEmpty || vs == targetNorm {
+                    candidates.append((
+                        prio: 2,
+                        loc: MgtVehicleLocation(
+                            lat: lat,
+                            lon: lon,
+                            ts: normalizeEpochMs(ls.ts),
+                            heading: ls.heading,
+                            speedKmh: ls.speedKmh,
+                            source: ls.source ?? "server"
+                        )
+                    ))
+                }
+            }
+        }
         if let stored = locationsByVin[vin], MgtSaicClient.isValidCoordinate(lat: stored.lat, lon: stored.lon) {
-            return stored
+            candidates.append((prio: 1, loc: stored))
         }
         if let sample = currentSamples.reversed().first(where: { MgtSaicClient.isValidCoordinate(lat: $0.lat, lon: $0.lon) }),
            let lat = sample.lat, let lon = sample.lon {
-            return MgtVehicleLocation(
-                lat: lat,
-                lon: lon,
-                ts: sample.ts,
-                heading: sample.heading,
-                speedKmh: sample.speedKmh,
-                source: sample.source
-            )
+            candidates.append((
+                prio: 0,
+                loc: MgtVehicleLocation(
+                    lat: lat,
+                    lon: lon,
+                    ts: normalizeEpochMs(sample.ts),
+                    heading: sample.heading,
+                    speedKmh: sample.speedKmh,
+                    source: sample.source
+                )
+            ))
         }
-        return nil
+        return candidates.max { a, b in
+            if a.loc.ts == b.loc.ts { return a.prio < b.prio }
+            return a.loc.ts < b.loc.ts
+        }?.loc
     }
 
     var currentHeading: Double? {
@@ -384,26 +867,29 @@ final class MgtAppStore {
             return ((raw.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
         }
 
-        let targetVin = currentVehicle?.vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        let targetVin = normalizedVinKey(currentVehicle?.vin ?? "")
         var candidates: [(ts: Double, heading: Double)] = []
 
-        if let loc = currentLocation, let h = normalize(loc.heading) {
-            candidates.append((loc.ts, h))
+        if isServerMode, !targetVin.isEmpty, let lf = liveFrameByVin[targetVin], let h = normalize(lf.heading) {
+            candidates.append((lf.fieldTimestamp("heading"), h))
         }
-        if let latest1 = serverOverview?.latest1hz {
-            let v1 = (latest1.vin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if let loc = currentLocation, let h = normalize(loc.heading) {
+            candidates.append((normalizeEpochMs(loc.ts), h))
+        }
+        if isServerMode, let latest1 = serverOverview?.latest1hz {
+            let v1 = normalizedVinKey(latest1.vin ?? "")
             if (targetVin.isEmpty || v1.isEmpty || v1 == targetVin), let h = normalize(latest1.heading) {
-                candidates.append((latest1.ts ?? 0, h))
+                candidates.append((normalizeEpochMs(latest1.ts), h))
             }
         }
-        if let latestS = serverOverview?.latestSample {
-            let vs = (latestS.vin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if isServerMode, let latestS = serverOverview?.latestSample {
+            let vs = normalizedVinKey(latestS.vin ?? "")
             if (targetVin.isEmpty || vs.isEmpty || vs == targetVin), let h = normalize(latestS.heading) {
-                candidates.append((latestS.ts ?? 0, h))
+                candidates.append((normalizeEpochMs(latestS.ts), h))
             }
         }
         if let sample = currentSample, let h = normalize(sample.heading) {
-            candidates.append((sample.ts, h))
+            candidates.append((normalizeEpochMs(sample.ts), h))
         }
 
         if let newest = candidates.max(by: { $0.ts < $1.ts }) {
@@ -441,6 +927,7 @@ final class MgtAppStore {
         await refreshSystemStatus()
         syncSharedBridgeAndWidget()
         startForegroundLoop()
+        startLiveStreamIfEligible()
         isBooting = false
         if isSignedIn {
             await refreshNow(force: false)
@@ -664,6 +1151,7 @@ final class MgtAppStore {
         guard vin != selectedVin else { return }
         CarHaptics.selection()
         selectedVin = vin
+        mg4controlConnected = nil
         meta["selectedVin"] = vin
         persistMeta()
         if let savedTemp = meta["climateTemp.local.\(vin)"] as? NSNumber {
@@ -671,6 +1159,7 @@ final class MgtAppStore {
         }
         syncSharedBridgeAndWidget()
         if isServerMode {
+            startLiveStreamIfEligible()
             Task { await refreshServerData() }
         }
     }
@@ -712,6 +1201,8 @@ final class MgtAppStore {
             throw MgtSaicError.rejected("Bu iSmart hesabına bağlı araç bulunamadı.")
         }
 
+        stopLiveStream()
+        clearServerState()
         MgtKeychain.set("ismart_password", value: password)
         MgtKeychain.set("ismart_token", value: client.token)
 
@@ -764,10 +1255,15 @@ final class MgtAppStore {
         guard let normalized = MgtServerClient.normalizeServerUrl(rawUrl) else {
             throw MgtSaicError.network("Geçersiz sunucu adresi.")
         }
+        let previousUrl = serverUrl
         serverUrl = normalized
         meta["serverUrl"] = normalized
         persistMeta()
         syncSharedBridgeAndWidget()
+        if isServerMode && previousUrl != normalized {
+            stopLiveStream()
+            startLiveStreamIfEligible()
+        }
     }
 
     func connectServer(serverUrl: String, email: String, password: String) async throws {
@@ -791,6 +1287,7 @@ final class MgtAppStore {
         }
         let previousUrl = self.serverUrl
         let switchingFromLocal = profile.mode != "server"
+        stopLiveStream()
         MgtKeychain.set("account_token", value: token)
         self.serverUrl = resolvedUrl
         meta["serverUrl"] = resolvedUrl
@@ -814,6 +1311,7 @@ final class MgtAppStore {
         persistSettings()
         persistMeta()
         CarHaptics.success()
+        startLiveStreamIfEligible()
         await refreshNow(force: true)
         await refreshServerData()
     }
@@ -836,6 +1334,7 @@ final class MgtAppStore {
         guard let token = res.token else {
             throw MgtSaicError.authFailed("Kayıt tamamlanamadı.")
         }
+        stopLiveStream()
         MgtKeychain.set("account_token", value: token)
         self.serverUrl = resolvedUrl
         meta["serverUrl"] = resolvedUrl
@@ -855,6 +1354,7 @@ final class MgtAppStore {
         persistProfile()
         persistSettings()
         persistMeta()
+        startLiveStreamIfEligible()
         await refreshNow(force: true)
         await refreshServerData()
         return false
@@ -866,6 +1366,7 @@ final class MgtAppStore {
         verifyTasksByFamily.removeAll()
         pollTask?.cancel()
         pollTask = nil
+        stopLiveStream()
         MgtKeychain.clearAll()
         db.clearAll()
         shared.clearSession()
@@ -902,6 +1403,170 @@ final class MgtAppStore {
         serverBackups = []
         serverError = nil
         isLoadingServerData = false
+        liveFrameByVin = [:]
+        liveFrameReceivedAtMsByVin = [:]
+        pendingLivePersistLocationByVin = [:]
+        mg4controlConnected = nil
+        liveWsConnected = false
+        lastWidgetLiveSyncAt = 0
+        lastPersistedLiveLocationAt = 0
+    }
+
+    // MARK: - Live WebSocket Telemetry Stream
+
+    private func normalizeEpochMs(_ raw: Double?) -> Double {
+        guard let raw, raw.isFinite, raw > 0 else { return 0 }
+        return raw < 1e12 ? raw * 1000.0 : raw
+    }
+
+    private func configureLiveStreamIfNeeded() {
+        guard !isLiveStreamConfigured else { return }
+        isLiveStreamConfigured = true
+        liveStream.onLiveFrame = { [weak self] vin, ts, frame, connected in
+            self?.handleLiveFrame(vin: vin, ts: ts, frame: frame, mg4controlConnected: connected)
+        }
+        liveStream.onStatus = { [weak self] event in
+            self?.handleLiveStatus(event)
+        }
+        liveStream.onConnectionChange = { [weak self] connected in
+            self?.handleLiveConnectionChange(connected)
+        }
+        liveStream.onAuthFailure = { [weak self] in
+            self?.handleLiveAuthFailure()
+        }
+    }
+
+    func startLiveStreamIfEligible() {
+        configureLiveStreamIfNeeded()
+        guard isForeground,
+              UIApplication.shared.applicationState != .background,
+              isServerMode,
+              isSignedIn else {
+            stopLiveStream()
+            return
+        }
+        let token = MgtKeychain.get("account_token")
+        guard !token.isEmpty else {
+            stopLiveStream()
+            return
+        }
+        liveStream.connect(serverUrl: currentServerUrl, token: token, vin: currentVehicle?.vin)
+    }
+
+    func stopLiveStream() {
+        flushPendingLiveLocation()
+        liveStream.disconnect()
+        liveWsConnected = false
+    }
+
+    private func handleLiveConnectionChange(_ connected: Bool) {
+        liveWsConnected = connected
+        if !connected {
+            flushPendingLiveLocation()
+        }
+    }
+
+    private func handleLiveAuthFailure() {
+        liveWsConnected = false
+        let msg = "Sunucu oturumu geçersiz. Yeniden giriş yapın."
+        lastError = msg
+        showToast(msg, isError: true)
+    }
+
+    private func handleLiveStatus(_ event: MgtLiveStatusEvent) {
+        guard isServerMode else { return }
+        mg4controlConnected = event.mg4controlConnected
+        if let frame = event.data {
+            let vin = event.vin ?? currentVehicle?.vin ?? ""
+            if !vin.isEmpty {
+                let ts = normalizeEpochMs(frame.ts ?? event.lastSeenAt)
+                handleLiveFrame(vin: vin, ts: ts, frame: frame, mg4controlConnected: event.mg4controlConnected)
+            }
+        }
+    }
+
+    private func handleLiveFrame(
+        vin: String,
+        ts: Double,
+        frame: MgtServerLiveFrame,
+        mg4controlConnected: Bool?
+    ) {
+        guard isServerMode else { return }
+        let normVin = normalizedVinKey(vin.isEmpty ? (currentVehicle?.vin ?? "") : vin)
+        guard !normVin.isEmpty else { return }
+        if let mg4controlConnected {
+            self.mg4controlConnected = mg4controlConnected
+        }
+
+        var incoming = frame
+        let incomingTs = normalizeEpochMs(ts > 0 ? ts : incoming.ts)
+        if incomingTs > 0 {
+            incoming.ts = incomingTs
+        }
+
+        let previous = liveFrameByVin[normVin]
+        if let previous {
+            let prevTs = normalizeEpochMs(previous.ts)
+            if incomingTs > 0 && prevTs > 0 && incomingTs < prevTs {
+                return
+            }
+        }
+
+        let mergedFrame = previous.map { $0.merging(incoming: incoming) } ?? incoming
+        liveFrameByVin[normVin] = mergedFrame
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        liveFrameReceivedAtMsByVin[normVin] = nowMs
+
+        let isActiveVin = currentVehicle.map { normalizedVinKey($0.vin) == normVin } ?? false
+        if isActiveVin && incomingTs > (lastPollAt ?? 0) {
+            lastPollAt = incomingTs
+        }
+
+        let discreteChanged: Bool = {
+            guard isActiveVin, let prev = previous else { return false }
+            let chgChanged = prev.charging != nil && mergedFrame.charging != nil && prev.charging != mergedFrame.charging
+            let lockChanged = prev.locked != nil && mergedFrame.locked != nil && prev.locked != mergedFrame.locked
+            let climChanged = prev.climateOn != nil && mergedFrame.climateOn != nil && prev.climateOn != mergedFrame.climateOn
+            let gunChanged = prev.gunConnected != nil && mergedFrame.gunConnected != nil && prev.gunConnected != mergedFrame.gunConnected
+            return chgChanged || lockChanged || climChanged || gunChanged
+        }()
+
+        // Never write samples at 1 Hz; throttle persisted lastLocation to >= 20s (flushed on background/disconnect).
+        if let lat = mergedFrame.lat, let lon = mergedFrame.lon,
+           MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
+            let storeVin = vehicles.first(where: { normalizedVinKey($0.vin) == normVin })?.vin ?? normVin
+            let locTs = max(mergedFrame.fieldTimestamp("lat"), mergedFrame.fieldTimestamp("lon"))
+            let effectiveTs = locTs > 0 ? locTs : (incomingTs > 0 ? incomingTs : nowMs)
+            let loc = MgtVehicleLocation(
+                lat: lat,
+                lon: lon,
+                ts: effectiveTs,
+                heading: mergedFrame.heading,
+                speedKmh: mergedFrame.speedKmh,
+                source: "mg4control"
+            )
+            if loc.ts >= (pendingLivePersistLocationByVin[storeVin]?.ts ?? 0) {
+                pendingLivePersistLocationByVin[storeVin] = loc
+            }
+            if (nowMs - lastPersistedLiveLocationAt) >= 20_000.0 {
+                flushPendingLiveLocation(nowMs: nowMs)
+            }
+        }
+
+        // Throttle WidgetKit / Live Activity syncs to >= 20s or discrete state transitions.
+        if isActiveVin && (discreteChanged || (nowMs - lastWidgetLiveSyncAt) >= 20_000.0) {
+            lastWidgetLiveSyncAt = nowMs
+            syncSharedBridgeAndWidget()
+        }
+    }
+
+    private func flushPendingLiveLocation(nowMs: Double = Date().timeIntervalSince1970 * 1000.0) {
+        guard !pendingLivePersistLocationByVin.isEmpty else { return }
+        for (vin, loc) in pendingLivePersistLocationByVin {
+            saveLocation(vin: vin, loc: loc)
+        }
+        pendingLivePersistLocationByVin.removeAll()
+        lastPersistedLiveLocationAt = nowMs
     }
 
     // MARK: - Telemetry & Location Refresh
@@ -1163,6 +1828,14 @@ final class MgtAppStore {
         defer { isLocationRefreshing = false }
 
         if profile.mode == "server" {
+            let client = makeServerClient()
+            if let ov = try? await client.fetchOverviewQuick(vin: vehicle.vin, timeoutSeconds: 8) {
+                serverOverview = ov
+                if let connected = ov.mg4controlConnected {
+                    mg4controlConnected = connected
+                }
+                applyOverviewLocation(from: ov)
+            }
             await syncServer()
             if currentLocation != nil {
                 CarHaptics.success()
@@ -1253,7 +1926,9 @@ final class MgtAppStore {
         verifyTasksByFamily[family]?.cancel()
         verifyTasksByFamily.removeValue(forKey: family)
 
+        let sentAtMs = nowMs
         let baselineRealTs = max(nowMs, samplesByVin[vehicle.vin]?.last?.ts ?? 0)
+        let baselineLiveFrame = liveFrameByVin[normalizedVinKey(vehicle.vin)]
         let changingSetpoint = command == "climate_on" && currentSample?.climateOn == 1
 
         let effectiveSlot = slot ?? command
@@ -1279,6 +1954,8 @@ final class MgtAppStore {
 
         do {
             let msg: String
+            var commandVia: String? = nil
+            var serverVerifyDelaysSec: [Double]? = nil
             if profile.mode == "server" {
                 let server = makeServerClient()
                 var extra: [String: String] = [:]
@@ -1306,7 +1983,69 @@ final class MgtAppStore {
                 } else if command == "target_soc", let knownCurrentLimitA {
                     extra["currentLimitA"] = String(knownCurrentLimitA)
                 }
-                msg = try await server.sendCommand(vin: vehicle.vin, command: command, extra: extra)
+                let res = try await server.sendCommandDetailed(vin: vehicle.vin, command: command, extra: extra)
+
+                // Explicit MG4Control / policy rejection: never trigger rate-limit lockout or fallback.
+                if res.rejected == true || res.error == "rejected_by_vehicle" {
+                    let rawReject = [res.message, res.reason]
+                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .first { !$0.isEmpty }
+                    let rejectMsg = rawReject ?? "Komut araç tarafından reddedildi."
+                    recordApiUsage(bytes: rejectMsg.utf8.count + 128, isError: true)
+                    CarHaptics.error()
+                    withAnimation(CarTheme.spring) {
+                        commandStatus = MgtCommandStatus(
+                            command: command,
+                            label: label,
+                            state: .failed,
+                            message: rejectMsg,
+                            via: res.via
+                        )
+                    }
+                    scheduleCommandDismiss(afterSeconds: 5.0)
+                    showToast(rejectMsg, isError: true)
+                    postCommandFailureNotification(command: command, detail: rejectMsg)
+                    return
+                }
+
+                if res.via == "mg4control", res.ok, res.verified == true {
+                    if let liveState = res.liveState {
+                        let frameTs = normalizeEpochMs(liveState.ts ?? (Date().timeIntervalSince1970 * 1000.0))
+                        handleLiveFrame(vin: vehicle.vin, ts: frameTs, frame: liveState, mg4controlConnected: true)
+                        if let lat = liveState.lat, let lon = liveState.lon,
+                           MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
+                            flushPendingLiveLocation()
+                        }
+                    }
+                    let doneMsg = "\(label) doğrulandı (MG4Control)."
+                    recordApiUsage(bytes: doneMsg.utf8.count + 256, isError: false)
+                    CarHaptics.success()
+                    withAnimation(CarTheme.spring) {
+                        commandStatus = MgtCommandStatus(
+                            command: command,
+                            label: label,
+                            state: .done,
+                            message: doneMsg,
+                            via: "mg4control"
+                        )
+                    }
+                    syncSharedBridgeAndWidget()
+                    scheduleCommandDismiss(afterSeconds: 3.5)
+                    return
+                }
+
+                if let liveState = res.liveState {
+                    let frameTs = normalizeEpochMs(liveState.ts ?? (Date().timeIntervalSince1970 * 1000.0))
+                    handleLiveFrame(
+                        vin: vehicle.vin,
+                        ts: frameTs,
+                        frame: liveState,
+                        mg4controlConnected: res.via == "mg4control" ? true : nil
+                    )
+                }
+                commandVia = res.via
+                serverVerifyDelaysSec = res.verifyDelaysSec
+                msg = res.message ?? "Komut gönderildi."
             } else {
                 guard let account = profile.ismart else {
                     throw MgtSaicError.authFailed("iSmart hesabı bağlı değil.")
@@ -1352,18 +2091,72 @@ final class MgtAppStore {
                         command: command,
                         label: label,
                         state: .verifying,
-                        message: "\(label) araçtan doğrulanıyor…"
+                        message: "\(label) araçtan doğrulanıyor…",
+                        via: commandVia
                     )
                 }
                 let vinCopy = vehicle.vin
+                let commandViaCopy = commandVia
+                let delaysCopy = serverVerifyDelaysSec
                 let task = Task { @MainActor [weak self] in
                     let isServer = self?.profile.mode == "server"
-                    let schedule: [(delay: Double, triggerPoll: Bool)] = isServer
-                        ? [(7.0, false), (9.0, false), (12.0, true), (17.0, true)]
-                        : [(8.0, false), (14.0, false), (22.0, false)]
+                    let schedule: [(delay: Double, triggerPoll: Bool)]
+                    if isServer {
+                        if let rawDelays = delaysCopy, !rawDelays.isEmpty {
+                            var prev = 0.0
+                            var built: [(delay: Double, triggerPoll: Bool)] = []
+                            for (idx, cumulative) in rawDelays.sorted().enumerated() {
+                                let delta = max(1.0, min(30.0, cumulative - prev))
+                                prev = max(prev, cumulative)
+                                built.append((delta, idx >= 2))
+                            }
+                            schedule = built
+                        } else {
+                            schedule = [(7.0, false), (9.0, false), (12.0, true), (17.0, true)]
+                        }
+                    } else {
+                        schedule = [(8.0, false), (14.0, false), (22.0, false)]
+                    }
 
                     for step in schedule {
-                        try? await Task.sleep(nanoseconds: UInt64(step.delay * 1_000_000_000.0))
+                        if isServer {
+                            let ticks = max(1, Int((step.delay / 0.5).rounded(.up)))
+                            for _ in 0..<ticks {
+                                try? await Task.sleep(nanoseconds: 500_000_000)
+                                guard let self, !Task.isCancelled, self.currentVehicle?.vin == vinCopy else { return }
+                                if self.verifyCommandFromLiveFrame(
+                                    command,
+                                    vin: vinCopy,
+                                    sentAtMs: sentAtMs,
+                                    baselineFrame: baselineLiveFrame,
+                                    changingSetpoint: changingSetpoint,
+                                    temperatureC: temperatureC,
+                                    targetSoc: targetSoc,
+                                    currentLimitA: currentLimitA,
+                                    seatLeft: resolvedSeatLeft,
+                                    seatRight: resolvedSeatRight,
+                                    steeringHeat: steeringHeat
+                                ) {
+                                    withAnimation(CarTheme.spring) {
+                                        self.commandStatus = MgtCommandStatus(
+                                            command: command,
+                                            label: label,
+                                            state: .done,
+                                            message: "\(label) doğrulandı (MG4Control).",
+                                            via: "mg4control"
+                                        )
+                                    }
+                                    CarHaptics.success()
+                                    self.syncSharedBridgeAndWidget()
+                                    self.verifyTasksByFamily.removeValue(forKey: family)
+                                    self.scheduleCommandDismiss(afterSeconds: 3.5)
+                                    return
+                                }
+                            }
+                        } else {
+                            try? await Task.sleep(nanoseconds: UInt64(step.delay * 1_000_000_000.0))
+                        }
+
                         guard let self, !Task.isCancelled else { return }
                         if self.profile.mode == "server" {
                             if step.triggerPoll {
@@ -1374,15 +2167,60 @@ final class MgtAppStore {
                             await self.pollLocalIsmart(force: false)
                         }
                         guard !Task.isCancelled, self.currentVehicle?.vin == vinCopy else { return }
+
+                        if self.profile.mode == "server",
+                           self.verifyCommandFromLiveFrame(
+                               command,
+                               vin: vinCopy,
+                               sentAtMs: sentAtMs,
+                               baselineFrame: baselineLiveFrame,
+                               changingSetpoint: changingSetpoint,
+                               temperatureC: temperatureC,
+                               targetSoc: targetSoc,
+                               currentLimitA: currentLimitA,
+                               seatLeft: resolvedSeatLeft,
+                               seatRight: resolvedSeatRight,
+                               steeringHeat: steeringHeat
+                           ) {
+                            withAnimation(CarTheme.spring) {
+                                self.commandStatus = MgtCommandStatus(
+                                    command: command,
+                                    label: label,
+                                    state: .done,
+                                    message: "\(label) doğrulandı (MG4Control).",
+                                    via: "mg4control"
+                                )
+                            }
+                            CarHaptics.success()
+                            self.syncSharedBridgeAndWidget()
+                            self.verifyTasksByFamily.removeValue(forKey: family)
+                            self.scheduleCommandDismiss(afterSeconds: 3.5)
+                            return
+                        }
+
                         // Never verify from a coalesced snapshot. A new GPS point can carry an old lock.
                         if let latest = self.samplesByVin[vinCopy]?.last(where: {
-                            $0.ts > baselineRealTs && $0.source == "live"
+                            $0.ts > baselineRealTs && ($0.source == "live" || $0.source == "mg4control")
                         }),
-                           (latest.statusTs.map { ($0 < 1e12 ? $0 * 1000 : $0) >= nowMs - 1000 } ?? true),
+                           (latest.source == "mg4control"
+                            ? self.mg4SampleObservedAfter(
+                                command,
+                                sample: latest,
+                                baselineTs: baselineRealTs,
+                                seatLeft: resolvedSeatLeft,
+                                seatRight: resolvedSeatRight
+                            )
+                            : (latest.statusTs.map { ($0 < 1e12 ? $0 * 1000 : $0) >= nowMs - 1000 } ?? true)),
                            (!changingSetpoint || temperatureC == nil ||
                             self.samplesByVin[vinCopy]?.last(where: {
                                 ($0.observedAt("hvacSetpointC") ?? 0) > baselineRealTs && $0.source == "mg4control" && $0.hvacSetpointC != nil
-                            })?.hvacSetpointC == temperatureC.map({ Double($0) })),
+                            })?.hvacSetpointC == temperatureC.map({ Double($0) }) ||
+                            self.liveFrameHasMatchingSetpoint(
+                                vin: vinCopy,
+                                sentAtMs: sentAtMs,
+                                baselineFrame: baselineLiveFrame,
+                                temperatureC: temperatureC
+                            )),
                            self.commandMatchesSample(
                                command,
                                sample: latest,
@@ -1392,8 +2230,11 @@ final class MgtAppStore {
                                seatRight: resolvedSeatRight,
                                steeringHeat: steeringHeat
                            ) {
+                            let isMg4 = latest.source == "mg4control"
+                            let via = isMg4 ? "mg4control" : commandViaCopy
+                            let doneMessage = isMg4 ? "\(label) doğrulandı (MG4Control)." : "\(label) doğrulandı."
                             withAnimation(CarTheme.spring) {
-                                self.commandStatus = MgtCommandStatus(command: command, label: label, state: .done, message: "\(label) doğrulandı.")
+                                self.commandStatus = MgtCommandStatus(command: command, label: label, state: .done, message: doneMessage, via: via)
                             }
                             CarHaptics.success()
                             self.syncSharedBridgeAndWidget()
@@ -1405,7 +2246,7 @@ final class MgtAppStore {
                     guard let self, !Task.isCancelled else { return }
                     let unconfirmedMsg = "\(label) gönderildi ancak araçtan doğrulanamadı."
                     withAnimation(CarTheme.spring) {
-                        self.commandStatus = MgtCommandStatus(command: command, label: label, state: .unconfirmed, message: unconfirmedMsg)
+                        self.commandStatus = MgtCommandStatus(command: command, label: label, state: .unconfirmed, message: unconfirmedMsg, via: commandViaCopy)
                     }
                     CarHaptics.warning()
                     self.postCommandFailureNotification(command: command, detail: unconfirmedMsg)
@@ -1415,7 +2256,7 @@ final class MgtAppStore {
                 verifyTasksByFamily[family] = task
             } else {
                 withAnimation(CarTheme.spring) {
-                    commandStatus = MgtCommandStatus(command: command, label: label, state: .done, message: msg)
+                    commandStatus = MgtCommandStatus(command: command, label: label, state: .done, message: msg, via: commandVia)
                 }
                 scheduleCommandDismiss(afterSeconds: 3.5)
             }
@@ -1594,8 +2435,10 @@ final class MgtAppStore {
     }
 
     func onAppBecameActive() async {
+        isForeground = true
         drainNativeUpdates()
         await refreshSystemStatus()
+        startLiveStreamIfEligible()
         if isSignedIn {
             let nowMs = Date().timeIntervalSince1970 * 1000.0
             if isServerMode {
@@ -1609,6 +2452,11 @@ final class MgtAppStore {
             }
         }
         syncSharedBridgeAndWidget()
+    }
+
+    func onAppEnteredBackground() {
+        isForeground = false
+        stopLiveStream()
     }
 
     func setServerDataPaused(_ paused: Bool) async {
@@ -1839,6 +2687,9 @@ final class MgtAppStore {
         switch ov {
         case .success(let val):
             serverOverview = val
+            if let connected = val.mg4controlConnected {
+                mg4controlConnected = connected
+            }
             serverWeightedEnergyPriceTry = val.totals.weightedEnergyPriceTry
             nextPollAt = (val.poller?.paused == true) ? nil : val.poller?.nextPollAt
             if !val.vehicles.isEmpty {
@@ -1873,69 +2724,7 @@ final class MgtAppStore {
                 persistMeta()
                 persistVehicles()
             }
-            if let activeVin = currentVehicle?.vin {
-                let targetNorm = activeVin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                var candidates: [MgtVehicleLocation] = []
-                if let l1 = val.latest1hz,
-                   let lat = l1.lat, let lon = l1.lon,
-                   MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
-                    let v1 = (l1.vin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                    if v1.isEmpty || v1 == targetNorm {
-                        candidates.append(
-                            MgtVehicleLocation(
-                                lat: lat,
-                                lon: lon,
-                                ts: l1.ts ?? 0,
-                                heading: l1.heading,
-                                speedKmh: l1.speedKmh,
-                                source: "mg4control"
-                            )
-                        )
-                    }
-                }
-                if let ls = val.latestSample,
-                   let lat = ls.lat, let lon = ls.lon,
-                   MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
-                    let vs = (ls.vin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                    if vs.isEmpty || vs == targetNorm {
-                        candidates.append(
-                            MgtVehicleLocation(
-                                lat: lat,
-                                lon: lon,
-                                ts: ls.ts ?? 0,
-                                heading: ls.heading,
-                                speedKmh: ls.speedKmh,
-                                source: ls.source ?? "server"
-                            )
-                        )
-                    }
-                }
-                if let best = candidates.max(by: { $0.ts < $1.ts }) {
-                    let existing = locationsByVin[activeVin]
-                    let fillsMissingHeading = existing?.heading == nil && best.heading != nil
-                    if existing == nil || best.ts > (existing?.ts ?? 0) || fillsMissingHeading {
-                        let mergedHeading = best.heading ?? existing?.heading
-                        let chosen = (existing != nil && best.ts <= existing!.ts && fillsMissingHeading)
-                            ? MgtVehicleLocation(
-                                lat: existing!.lat,
-                                lon: existing!.lon,
-                                ts: existing!.ts,
-                                heading: mergedHeading,
-                                speedKmh: existing!.speedKmh,
-                                source: existing!.source
-                            )
-                            : MgtVehicleLocation(
-                                lat: best.lat,
-                                lon: best.lon,
-                                ts: best.ts,
-                                heading: mergedHeading,
-                                speedKmh: best.speedKmh,
-                                source: best.source
-                            )
-                        saveLocation(vin: activeVin, loc: chosen)
-                    }
-                }
-            }
+            applyOverviewLocation(from: val)
             lastPollAt = currentSample?.ts ?? val.serverTime
         case .failure(let err):
             if firstError == nil { firstError = err.localizedDescription }
@@ -2277,6 +3066,199 @@ final class MgtAppStore {
         }
     }
 
+    private func applyOverviewLocation(from val: MgtServerOverview) {
+        guard let activeVin = currentVehicle?.vin else { return }
+        let targetNorm = normalizedVinKey(activeVin)
+        var candidates: [MgtVehicleLocation] = []
+        if let l1 = val.latest1hz,
+           let lat = l1.lat, let lon = l1.lon,
+           MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
+            let v1 = normalizedVinKey(l1.vin ?? "")
+            if v1.isEmpty || v1 == targetNorm {
+                candidates.append(
+                    MgtVehicleLocation(
+                        lat: lat,
+                        lon: lon,
+                        ts: normalizeEpochMs(l1.ts),
+                        heading: l1.heading,
+                        speedKmh: l1.speedKmh,
+                        source: "mg4control"
+                    )
+                )
+            }
+        }
+        if let ls = val.latestSample,
+           let lat = ls.lat, let lon = ls.lon,
+           MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
+            let vs = normalizedVinKey(ls.vin ?? "")
+            if vs.isEmpty || vs == targetNorm {
+                candidates.append(
+                    MgtVehicleLocation(
+                        lat: lat,
+                        lon: lon,
+                        ts: normalizeEpochMs(ls.ts),
+                        heading: ls.heading,
+                        speedKmh: ls.speedKmh,
+                        source: ls.source ?? "server"
+                    )
+                )
+            }
+        }
+        if let best = candidates.max(by: { $0.ts < $1.ts }) {
+            let existing = locationsByVin[activeVin]
+            let fillsMissingHeading = existing?.heading == nil && best.heading != nil
+            if existing == nil || best.ts > (existing?.ts ?? 0) || fillsMissingHeading {
+                let mergedHeading = best.heading ?? existing?.heading
+                let chosen = (existing != nil && best.ts <= existing!.ts && fillsMissingHeading)
+                    ? MgtVehicleLocation(
+                        lat: existing!.lat,
+                        lon: existing!.lon,
+                        ts: existing!.ts,
+                        heading: mergedHeading,
+                        speedKmh: existing!.speedKmh,
+                        source: existing!.source
+                    )
+                    : MgtVehicleLocation(
+                        lat: best.lat,
+                        lon: best.lon,
+                        ts: best.ts,
+                        heading: mergedHeading,
+                        speedKmh: best.speedKmh,
+                        source: best.source
+                    )
+                saveLocation(vin: activeVin, loc: chosen)
+            }
+        }
+    }
+
+    private func liveFrameHasMatchingSetpoint(
+        vin: String,
+        sentAtMs: Double,
+        baselineFrame: MgtServerLiveFrame?,
+        temperatureC: Int?
+    ) -> Bool {
+        guard let temperatureC else { return true }
+        let normVin = normalizedVinKey(vin)
+        guard let receivedAt = liveFrameReceivedAtMsByVin[normVin], receivedAt > sentAtMs,
+              let frame = liveFrameByVin[normVin],
+              let setpoint = frame.hvacSetpointC,
+              setpoint.isFinite else {
+            return false
+        }
+        let curTs = frame.fieldTimestamp("hvacSetpointC")
+        let baseTs = baselineFrame?.fieldTimestamp("hvacSetpointC") ?? 0
+        guard curTs > 0 && curTs > baseTs else { return false }
+        return abs(setpoint - Double(temperatureC)) <= 0.5
+    }
+
+    private func verifyCommandFromLiveFrame(
+        _ command: String,
+        vin: String,
+        sentAtMs: Double,
+        baselineFrame: MgtServerLiveFrame?,
+        changingSetpoint: Bool,
+        temperatureC: Int?,
+        targetSoc: Int?,
+        currentLimitA: Int?,
+        seatLeft: Int?,
+        seatRight: Int?,
+        steeringHeat: Int?
+    ) -> Bool {
+        let normVin = normalizedVinKey(vin)
+        guard let receivedAt = liveFrameReceivedAtMsByVin[normVin], receivedAt > sentAtMs,
+              let frame = liveFrameByVin[normVin] else {
+            return false
+        }
+        func isFresh(_ field: String) -> Bool {
+            let curTs = frame.fieldTimestamp(field)
+            guard curTs > 0 else { return false }
+            if let base = baselineFrame {
+                return curTs > base.fieldTimestamp(field)
+            }
+            return true
+        }
+        switch command {
+        case "lock":
+            return isFresh("locked") && frame.locked == 1
+        case "unlock":
+            return isFresh("locked") && frame.locked == 0
+        case "climate_on", "defrost":
+            guard frame.climateOn == 1 else { return false }
+            if changingSetpoint, let temp = temperatureC {
+                guard isFresh("hvacSetpointC"), let sp = frame.hvacSetpointC, abs(sp - Double(temp)) <= 0.5 else {
+                    return false
+                }
+                return true
+            }
+            return isFresh("climateOn")
+        case "climate_off":
+            return isFresh("climateOn") && frame.climateOn == 0
+        case "charge_start":
+            return isFresh("charging") && frame.charging == 1
+        case "charge_stop":
+            return isFresh("charging") && frame.charging == 0
+        case "battery_heat_on":
+            return isFresh("batteryHeat") && frame.batteryHeat == 1
+        case "battery_heat_off":
+            return isFresh("batteryHeat") && frame.batteryHeat == 0
+        case "target_soc":
+            guard let targetSoc, let actual = frame.targetSoc, isFresh("targetSoc") else { return false }
+            return abs(actual - Double(targetSoc)) <= 2.0
+        case "charge_current":
+            guard let currentLimitA else { return false }
+            let fresh = isFresh("chargeCurrentLimitA") || isFresh("acCurrentCode") || isFresh("chargeCurrentLimitLabel")
+            guard fresh else { return false }
+            if currentLimitA == 0 {
+                return frame.chargeCurrentLimitA == 0
+                    || frame.acCurrentCode == 4
+                    || frame.chargeCurrentLimitLabel?.uppercased() == "MAX"
+            }
+            return frame.chargeCurrentLimitA == currentLimitA
+        case "heated_seats":
+            var checked = false
+            if let l = seatLeft {
+                guard isFresh("seatHeatLeft"), frame.seatHeatLeft == l else { return false }
+                checked = true
+            }
+            if let r = seatRight {
+                guard isFresh("seatHeatRight"), frame.seatHeatRight == r else { return false }
+                checked = true
+            }
+            return checked
+        case "steering_wheel_heat":
+            let want = (steeringHeat ?? seatLeft ?? 0) > 0 ? 1 : 0
+            return isFresh("steeringHeat") && frame.steeringHeat == want
+        default:
+            return false
+        }
+    }
+
+    private func mg4SampleObservedAfter(
+        _ command: String,
+        sample: MgtSample,
+        baselineTs: Double,
+        seatLeft: Int?,
+        seatRight: Int?
+    ) -> Bool {
+        func fresh(_ field: String) -> Bool {
+            (sample.observedAt(field) ?? 0) > baselineTs
+        }
+        switch command {
+        case "lock", "unlock": return fresh("locked")
+        case "climate_on", "climate_off", "defrost": return fresh("climateOn")
+        case "charge_start", "charge_stop": return fresh("charging")
+        case "battery_heat_on", "battery_heat_off": return fresh("batteryHeat")
+        case "target_soc": return fresh("targetSoc")
+        case "charge_current": return fresh("chargeCurrentLimitA") || fresh("acCurrentCode")
+        case "heated_seats":
+            if seatLeft != nil && !fresh("seatHeatLeft") { return false }
+            if seatRight != nil && !fresh("seatHeatRight") { return false }
+            return seatLeft != nil || seatRight != nil
+        case "steering_wheel_heat": return fresh("steeringHeat")
+        default: return true
+        }
+    }
+
     private func commandMatchesSample(
         _ command: String,
         sample: MgtSample,
@@ -2299,7 +3281,13 @@ final class MgtAppStore {
             guard let targetSoc, let actual = sample.targetSoc else { return false }
             return abs(actual - Double(targetSoc)) <= 2.0
         case "charge_current":
-            guard let currentLimitA, let actual = sample.chargeCurrentLimitA else { return false }
+            guard let currentLimitA else { return false }
+            if currentLimitA == 0 {
+                return sample.chargeCurrentLimitA == 0
+                    || sample.acCurrentCode == 4
+                    || sample.chargeCurrentLimitLabel?.uppercased() == "MAX"
+            }
+            guard let actual = sample.chargeCurrentLimitA else { return false }
             return actual == currentLimitA
         case "heated_seats":
             if let l = seatLeft, sample.seatHeatLeft != l { return false }

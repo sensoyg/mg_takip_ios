@@ -208,13 +208,18 @@ struct ClimateView: View {
         .navigationTitle("Klima")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            localTemp = min(climateRange.upperBound, max(climateRange.lowerBound, store.targetClimateTemp))
+            let initialTemp = sample?.hvacSetpointC.flatMap { $0.isFinite ? Int($0.rounded()) : nil } ?? store.targetClimateTemp
+            localTemp = min(climateRange.upperBound, max(climateRange.lowerBound, initialTemp))
             seatLeft = sample?.seatHeatLeft ?? 0
             seatRight = sample?.seatHeatRight ?? 0
             steeringHeat = sample?.steeringHeat ?? 0
         }
         .onDisappear {
             flushPendingDebouncedCommands()
+        }
+        .onChange(of: sample?.hvacSetpointC) { _, new in
+            guard pendingTempValue == nil, let new, new.isFinite else { return }
+            localTemp = min(climateRange.upperBound, max(climateRange.lowerBound, Int(new.rounded())))
         }
         .onChange(of: sample?.seatHeatLeft) { _, new in
             if pendingFrontSeats == nil, let new { seatLeft = new }
@@ -308,6 +313,7 @@ struct ClimateView: View {
         let isBusy = store.sendingSlots.contains("steering_wheel_heat")
         return Button {
             CarHaptics.selection()
+            let previous = steeringHeat
             let next = isOn ? 0 : 1
             steeringHeat = next
             Task {
@@ -317,6 +323,10 @@ struct ClimateView: View {
                     steeringHeat: next,
                     slot: "steering_wheel_heat"
                 )
+                if store.commandStatus?.command == "steering_wheel_heat",
+                   store.commandStatus?.state == .failed {
+                    steeringHeat = previous
+                }
             }
         } label: {
             ZStack {

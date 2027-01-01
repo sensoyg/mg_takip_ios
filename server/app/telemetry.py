@@ -57,6 +57,66 @@ def _opt_int(val: Any) -> int | None:
         return None
 
 
+def _strict_flag_01(val: Any) -> int | None:
+    """Strict binary flag parser: only 0/1 (or bool) accepted; sleep/sentinel codes return None."""
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return 1 if val else 0
+    f = _opt_float(val)
+    if f is None:
+        return None
+    if f == 1.0:
+        return 1
+    if f == 0.0:
+        return 0
+    return None
+
+
+def _opt_int_range(val: Any, lo: int, hi: int) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    f = _opt_float(val)
+    if f is None:
+        return None
+    n = int(round(f))
+    if abs(f - n) > 1e-6:
+        return None
+    return n if lo <= n <= hi else None
+
+
+def _opt_code_or_label(val: Any, max_len: int = 16) -> int | str | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, str):
+        s = val.strip()[:max_len]
+        if not s:
+            return None
+        try:
+            f = float(s)
+            if math.isfinite(f) and abs(f - round(f)) <= 1e-6:
+                return int(round(f))
+        except ValueError:
+            pass
+        return s
+    f = _opt_float(val)
+    if f is None:
+        return None
+    return int(round(f)) if abs(f - round(f)) <= 1e-6 else None
+
+
+def _opt_short_str(val: Any, max_len: int = 16) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()[:max_len]
+    return s if s else None
+
+
+AC_CURRENT_CODE_TO_AMPS: dict[int, int] = {1: 6, 2: 8, 3: 16}
+AC_CURRENT_CODE_TO_LABEL: dict[int, str] = {1: "6A", 2: "8A", 3: "16A", 4: "MAX"}
+AC_CURRENT_VALID_AMPS = (0, 6, 8, 16)
+
+
 def _normalize_ts_ms(raw: Any) -> float | None:
     f = _opt_float(raw)
     if f is None or f <= 0:
@@ -156,12 +216,25 @@ def normalize_point(raw: dict[str, Any]) -> dict[str, Any] | None:
     ):
         tyre_fl_bar = tyre_fr_bar = tyre_rl_bar = tyre_rr_bar = None
         tyre_fl_temp_c = tyre_fr_temp_c = tyre_rl_temp_c = tyre_rr_temp_c = None
-    charging = _opt_int(_pick(raw, "charging", "isCharging", "is_charging"))
-    is_dc = _opt_int(_pick(raw, "isDc", "is_dc", "dcfc", "isDcfc"))
-    raw_ready = _opt_int(_pick(raw, "ready", "isReady", "is_ready"))
-    ready = raw_ready if raw_ready in (0, 1) else None
+    charging = _strict_flag_01(_pick(raw, "charging", "isCharging", "is_charging"))
+    is_dc = _strict_flag_01(_pick(raw, "isDc", "is_dc", "dcfc", "isDcfc"))
+    raw_ready = _strict_flag_01(_pick(raw, "ready", "isReady", "is_ready"))
+    ready = raw_ready
     raw_sid = _pick(raw, "readySessionId", "ready_session_id")
     ready_session_id = str(raw_sid).strip()[:80] if isinstance(raw_sid, str) and raw_sid.strip() else None
+    ac_current_code = _opt_int_range(_pick(raw, "acCurrentCode", "ac_current_code"), 1, 4)
+    raw_limit_a = _opt_int(_pick(raw, "chargeCurrentLimitA", "charge_current_limit_a"))
+    if ac_current_code == 4:
+        charge_current_limit_a = None
+    else:
+        charge_current_limit_a = raw_limit_a if raw_limit_a in AC_CURRENT_VALID_AMPS else None
+        if charge_current_limit_a is None and ac_current_code in AC_CURRENT_CODE_TO_AMPS:
+            charge_current_limit_a = AC_CURRENT_CODE_TO_AMPS[ac_current_code]
+    charge_current_limit_label = _opt_short_str(_pick(raw, "chargeCurrentLimitLabel", "charge_current_limit_label"), 8)
+    if charge_current_limit_label is None and ac_current_code in AC_CURRENT_CODE_TO_LABEL:
+        charge_current_limit_label = AC_CURRENT_CODE_TO_LABEL[ac_current_code]
+    raw_target_soc = _opt_float(_pick(raw, "targetSoc", "target_soc"))
+    target_soc = raw_target_soc if raw_target_soc is not None and 0.0 < raw_target_soc <= 100.0 else None
     return {
         "ts": ts,
         "lat": lat,
@@ -196,6 +269,30 @@ def normalize_point(raw: dict[str, Any]) -> dict[str, Any] | None:
         "hvac_setpoint_c": _opt_float(_pick(raw, "hvacSetpointC", "hvac_setpoint_c")),
         "ready": ready,
         "ready_session_id": ready_session_id,
+        "climate_on": _strict_flag_01(_pick(raw, "climateOn", "climate_on")),
+        "hvac_fan_level": _opt_int_range(_pick(raw, "hvacFanLevel", "hvac_fan_level"), 0, 10),
+        "hvac_ac_on": _strict_flag_01(_pick(raw, "hvacAcOn", "hvac_ac_on")),
+        "hvac_auto_on": _strict_flag_01(_pick(raw, "hvacAutoOn", "hvac_auto_on")),
+        "hvac_eco_on": _strict_flag_01(_pick(raw, "hvacEcoOn", "hvac_eco_on")),
+        "hvac_loop_mode": _opt_int_range(_pick(raw, "hvacLoopMode", "hvac_loop_mode"), 0, 2),
+        "hvac_defrost_front": _strict_flag_01(_pick(raw, "hvacDefrostFront", "hvac_defrost_front")),
+        "hvac_defrost_rear": _strict_flag_01(_pick(raw, "hvacDefrostRear", "hvac_defrost_rear")),
+        "hvac_air_flow": _opt_int_range(_pick(raw, "hvacAirFlow", "hvac_air_flow"), 0, 6),
+        "seat_heat_left": _opt_int_range(_pick(raw, "seatHeatLeft", "seat_heat_left"), 0, 3),
+        "seat_heat_right": _opt_int_range(_pick(raw, "seatHeatRight", "seat_heat_right"), 0, 3),
+        "steering_heat": _strict_flag_01(_pick(raw, "steeringHeat", "steering_heat")),
+        "battery_heat": _strict_flag_01(_pick(raw, "batteryHeat", "battery_heat")),
+        "gun_connected": _strict_flag_01(_pick(raw, "gunConnected", "gun_connected")),
+        "target_soc": target_soc,
+        "charge_current_limit_a": charge_current_limit_a,
+        "ac_current_code": ac_current_code,
+        "charge_current_limit_label": charge_current_limit_label,
+        "charge_port_locked": _strict_flag_01(_pick(raw, "chargePortLocked", "charge_port_locked")),
+        "locked": _strict_flag_01(_pick(raw, "locked")),
+        "doors_open": _opt_int_range(_pick(raw, "doorsOpen", "doors_open"), 0, 4),
+        "gear": _opt_code_or_label(_pick(raw, "gear"), 8),
+        "in_park": _strict_flag_01(_pick(raw, "inPark", "in_park")),
+        "one_pedal": _strict_flag_01(_pick(raw, "onePedal", "one_pedal")),
     }
 
 
@@ -951,6 +1048,30 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
                 "regenLevel": pt["regen_level"],
                 "hvacSetpointC": pt["hvac_setpoint_c"],
                 "ready": pt["ready"],
+                "climateOn": pt["climate_on"],
+                "hvacFanLevel": pt["hvac_fan_level"],
+                "hvacAcOn": pt["hvac_ac_on"],
+                "hvacAutoOn": pt["hvac_auto_on"],
+                "hvacEcoOn": pt["hvac_eco_on"],
+                "hvacLoopMode": pt["hvac_loop_mode"],
+                "hvacDefrostFront": pt["hvac_defrost_front"],
+                "hvacDefrostRear": pt["hvac_defrost_rear"],
+                "hvacAirFlow": pt["hvac_air_flow"],
+                "seatHeatLeft": pt["seat_heat_left"],
+                "seatHeatRight": pt["seat_heat_right"],
+                "steeringHeat": pt["steering_heat"],
+                "batteryHeat": pt["battery_heat"],
+                "gunConnected": pt["gun_connected"],
+                "targetSoc": pt["target_soc"],
+                "chargeCurrentLimitA": pt["charge_current_limit_a"],
+                "acCurrentCode": pt["ac_current_code"],
+                "chargeCurrentLimitLabel": pt["charge_current_limit_label"],
+                "chargePortLocked": pt["charge_port_locked"],
+                "locked": pt["locked"],
+                "doorsOpen": pt["doors_open"],
+                "gear": pt["gear"],
+                "inPark": pt["in_park"],
+                "onePedal": pt["one_pedal"],
                 "lat": pt["lat"],
                 "lon": pt["lon"],
             }

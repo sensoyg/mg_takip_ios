@@ -170,7 +170,7 @@ public final class MgtServerClient: @unchecked Sendable {
         return json
     }
 
-    public func callAction(action: String, payload: [String: String]) async throws -> String {
+    public func callActionDetailed(action: String, payload: [String: String]) async throws -> MgtServerActionResponse {
         guard !serverUrl.isEmpty, !token.isEmpty,
               let url = URL(string: "\(serverUrl)/api/mobile/action") else {
             throw MgtSaicError.authFailed("Sunucu oturumu bulunamadı.")
@@ -185,21 +185,113 @@ public final class MgtServerClient: @unchecked Sendable {
         ])
 
         let (data, response) = try await session.data(for: req)
-        let http = response as? HTTPURLResponse
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        if let status = http?.statusCode, status >= 200 && status < 300, (json["ok"] as? Bool) == true {
-            return (json["message"] as? String) ?? "İşlem tamamlandı."
+        guard let http = response as? HTTPURLResponse else {
+            throw MgtSaicError.network("Geçersiz sunucu yanıtı.")
         }
-        throw MgtSaicError.rejected((json["message"] as? String) ?? (json["error"] as? String) ?? "İşlem yapılamadı.")
+        let fallbackError = extractServerError(from: data)
+        if http.statusCode == 401 {
+            throw MgtSaicError.authFailed(fallbackError ?? "Sunucu oturumu geçersiz.")
+        }
+
+        let decoded = try? JSONDecoder().decode(MgtServerActionResponse.self, from: data)
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let isExplicitReject = http.statusCode == 409
+            || decoded?.rejected == true
+            || (json["rejected"] as? Bool) == true
+            || decoded?.error == "rejected_by_vehicle"
+            || (json["error"] as? String) == "rejected_by_vehicle"
+
+        if isExplicitReject {
+            let rejectMsg = decoded?.message
+                ?? (json["message"] as? String)
+                ?? fallbackError
+                ?? decoded?.reason
+                ?? (json["reason"] as? String)
+                ?? "Komut araç tarafından reddedildi."
+            return MgtServerActionResponse(
+                ok: false,
+                via: decoded?.via ?? (json["via"] as? String),
+                verified: decoded?.verified ?? (json["verified"] as? Bool),
+                rejected: true,
+                reason: decoded?.reason ?? (json["reason"] as? String),
+                error: decoded?.error ?? (json["error"] as? String) ?? "rejected_by_vehicle",
+                message: rejectMsg,
+                fallbackReason: decoded?.fallbackReason ?? (json["fallbackReason"] as? String),
+                verifyDelaysSec: decoded?.verifyDelaysSec,
+                requestId: decoded?.requestId ?? (json["requestId"] as? String),
+                liveState: decoded?.liveState
+            )
+        }
+
+        if (200..<300).contains(http.statusCode),
+           (decoded?.ok == true || (json["ok"] as? Bool) == true) {
+            if let decoded {
+                return decoded
+            }
+            return MgtServerActionResponse(
+                ok: true,
+                via: json["via"] as? String,
+                verified: json["verified"] as? Bool,
+                rejected: false,
+                reason: json["reason"] as? String,
+                error: json["error"] as? String,
+                message: (json["message"] as? String) ?? "İşlem tamamlandı.",
+                fallbackReason: json["fallbackReason"] as? String,
+                verifyDelaysSec: (json["verifyDelaysSec"] as? [NSNumber])?.map(\.doubleValue),
+                requestId: json["requestId"] as? String,
+                liveState: nil
+            )
+        }
+
+        throw MgtSaicError.rejected(
+            decoded?.message
+                ?? fallbackError
+                ?? (json["error"] as? String)
+                ?? "İşlem yapılamadı."
+        )
     }
 
-    public func sendCommand(vin: String, command: String, extra: [String: String] = [:]) async throws -> String {
+    public func callAction(action: String, payload: [String: String]) async throws -> String {
+        let res = try await callActionDetailed(action: action, payload: payload)
+        guard res.ok else {
+            throw MgtSaicError.rejected(res.message ?? res.reason ?? res.error ?? "İşlem yapılamadı.")
+        }
+        return res.message ?? "İşlem tamamlandı."
+    }
+
+    public func sendCommandDetailed(vin: String, command: String, extra: [String: String] = [:]) async throws -> MgtServerActionResponse {
         var payload = extra
         payload["vin"] = vin
         payload["command"] = command
         payload["inline"] = "1"
         payload["back"] = "/"
-        return try await callAction(action: "command", payload: payload)
+        return try await callActionDetailed(action: "command", payload: payload)
+    }
+
+    public func sendCommand(vin: String, command: String, extra: [String: String] = [:]) async throws -> String {
+        let res = try await sendCommandDetailed(vin: vin, command: command, extra: extra)
+        guard res.ok else {
+            throw MgtSaicError.rejected(res.message ?? res.reason ?? res.error ?? "İşlem yapılamadı.")
+        }
+        return res.message ?? "İşlem tamamlandı."
+    }
+
+    /// Builds `/api/v1/live/ws` URL using `ws`/`wss` scheme without putting tokens in the query string.
+    public func makeLiveWebSocketURL(vin: String? = nil) -> URL? {
+        guard !serverUrl.isEmpty,
+              var comps = URLComponents(string: "\(serverUrl)/api/v1/live/ws"),
+              let scheme = comps.scheme?.lowercased() else {
+            return nil
+        }
+        switch scheme {
+        case "https": comps.scheme = "wss"
+        case "http": comps.scheme = "ws"
+        default: return nil
+        }
+        if let vin = vin?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), !vin.isEmpty {
+            comps.queryItems = [URLQueryItem(name: "vin", value: vin)]
+        }
+        return comps.url
     }
 
     public func syncLatestSnapshot(vin: String? = nil) async throws -> MgtSaicTelemetry? {
