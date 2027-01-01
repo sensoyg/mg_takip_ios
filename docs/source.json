@@ -23,6 +23,16 @@
       ],
       "versions": [
         {
+          "version": "1.2.1",
+          "buildVersion": "21",
+          "date": "2027-01-01T22:48:14.766Z",
+          "localizedDescription": "v1.2.1 (build 21 · 4538375): fix: bin charge curves, switch charts to clipped linear marks and sanitize mislabelled battTempC (v1.2.1)",
+          "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.2.1-b21.ipa",
+          "size": 8724191,
+          "sha256": "b8f283bf130b1591c5961424be682ec4bc0192995da5f310df4e64e879cf154a",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.2.0",
           "buildVersion": "20",
           "date": "2027-01-01T21:21:56.410Z",
@@ -41,16 +51,6 @@
           "size": 8371961,
           "sha256": "299957c24f1da2b40b395ce9c3ed549539c790d0bfa6f932aae1127aac23ce06",
           "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.1.4",
-          "buildVersion": "18",
-          "date": "2027-01-01T08:05:18.405Z",
-          "localizedDescription": "v1.1.4 (build 18 · d3135df): fix: catch partial-null VHAL tyres and prevent stale open-door on locked cached samples (v1.1.4)",
-          "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.1.4-b18.ipa",
-          "size": 8348941,
-          "sha256": "6334d99eb89316fcf4f0859806c6cbd85a9f4240486a90b71fd4d4565fa00d63",
-          "minOSVersion": "17.0"
         }
       ],
       "appPermissions": {
@@ -61,13 +61,13 @@
           "NSLocationWhenInUseUsageDescription": "Haritada aracınıza olan mesafenizi ve yürüyüş yönünüzü göstermek için konumunuza erişilir."
         }
       },
-      "version": "1.2.0",
-      "buildVersion": "20",
-      "versionDate": "2027-01-01T21:21:56.410Z",
-      "versionDescription": "v1.2.0 (build 20 · 3f2f890): feat: add viewer-driven 1Hz MG4Control live stream, server-routed VHAL commands and live map tracking (v1.2.0)",
-      "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.2.0-b20.ipa",
-      "size": 8641007,
-      "sha256": "c1835979f13139711f0c889ed33aa5ee884ed8f9bcac80cbbf09844eb593ff7f"
+      "version": "1.2.1",
+      "buildVersion": "21",
+      "versionDate": "2027-01-01T22:48:14.766Z",
+      "versionDescription": "v1.2.1 (build 21 · 4538375): fix: bin charge curves, switch charts to clipped linear marks and sanitize mislabelled battTempC (v1.2.1)",
+      "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.2.1-b21.ipa",
+      "size": 8724191,
+      "sha256": "b8f283bf130b1591c5961424be682ec4bc0192995da5f310df4e64e879cf154a"
     }
   ],
   "news": []
