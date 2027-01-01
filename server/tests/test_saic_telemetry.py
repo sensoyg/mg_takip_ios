@@ -158,6 +158,36 @@ def test_decode_sample_cached_source_masks_body_fields() -> None:
     assert sample["steeringHeat"] == 1
 
 
+def test_decode_sample_cached_source_preserves_explicit_closed_body_fields() -> None:
+    status = {
+        "basicVehicleStatus": {
+            "driverDoor": 0,
+            "passengerDoor": 0,
+            "rearLeftDoor": 0,
+            "rearRightDoor": 0,
+            "driverWindow": 0,
+            "passengerWindow": 0,
+            "rearLeftWindow": 0,
+            "rearRightWindow": 0,
+            "bonnetStatus": 0,
+            "bootStatus": 0,
+            "sunroofStatus": 0,
+            "handBrake": 0,
+            "lockStatus": 1,
+        }
+    }
+    sample = decode_sample(vin=VIN, status=status, charging={}, source="cached", ts_ms=1_760_000_000_000.0)
+    assert sample["doorsOpen"] == 0
+    assert sample["doorsOpenMask"] == 0
+    assert sample["windowsOpen"] == 0
+    assert sample["windowsOpenMask"] == 0
+    assert sample["bonnetOpen"] == 0
+    assert sample["bootOpen"] == 0
+    assert sample["sunroofOpen"] == 0
+    assert sample["handbrake"] is None
+    assert sample["locked"] == 1
+
+
 def test_decode_sample_preserves_valid_temps_seats_tyres_and_enums() -> None:
     status = {
         "basicVehicleStatus": {

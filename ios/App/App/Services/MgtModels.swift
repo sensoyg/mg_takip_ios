@@ -350,8 +350,13 @@ struct MgtSample: Codable, Identifiable, Sendable {
         guard let prev = previous else { return self }
         var out = self
         if out.doorsOpen == nil {
-            out.doorsOpen = prev.doorsOpen
-            out.doorsOpenMask = prev.doorsOpenMask
+            if out.locked == 1 && prev.locked != 1 && (prev.doorsOpen ?? 0) > 0 {
+                out.doorsOpen = 0
+                out.doorsOpenMask = 0
+            } else {
+                out.doorsOpen = prev.doorsOpen
+                out.doorsOpenMask = prev.doorsOpenMask
+            }
         }
         if out.windowsOpen == nil {
             out.windowsOpen = prev.windowsOpen

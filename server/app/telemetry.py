@@ -115,13 +115,15 @@ def _is_vhal_placeholder_tyres(
     rr_temp: float | None,
     speed_kmh: float | None = None,
 ) -> bool:
-    if any(v is None for v in (fl_bar, fr_bar, rl_bar, rr_bar, fl_temp, fr_temp, rl_temp, rr_temp)):
+    if any(v is None for v in (fl_temp, fr_temp, rl_temp, rr_temp)):
         return False
     if speed_kmh is not None and float(speed_kmh) >= 2.0:
         return False
-    bars = (float(fl_bar), float(fr_bar), float(rl_bar), float(rr_bar))  # type: ignore[arg-type]
+    bars = (fl_bar, fr_bar, rl_bar, rr_bar)
     temps = (float(fl_temp), float(fr_temp), float(rl_temp), float(rr_temp))  # type: ignore[arg-type]
-    return all(abs(b - 2.20) <= 0.01 for b in bars) and all(abs(t - 30.0) <= 0.1 for t in temps)
+    return all(b is None or abs(float(b) - 2.20) <= 0.01 for b in bars) and all(
+        abs(t - 30.0) <= 0.1 for t in temps
+    )
 
 
 def normalize_point(raw: dict[str, Any]) -> dict[str, Any] | None:
@@ -1126,14 +1128,14 @@ def sanitize_vhal_placeholder_tyres(db: Database) -> dict[str, int]:
             UPDATE telemetry_1hz
             SET tyre_fl_bar = NULL, tyre_fr_bar = NULL, tyre_rl_bar = NULL, tyre_rr_bar = NULL,
                 tyre_fl_temp_c = NULL, tyre_fr_temp_c = NULL, tyre_rl_temp_c = NULL, tyre_rr_temp_c = NULL
-            WHERE tyre_fl_bar IS NOT NULL AND tyre_fr_bar IS NOT NULL
-              AND tyre_rl_bar IS NOT NULL AND tyre_rr_bar IS NOT NULL
-              AND tyre_fl_temp_c IS NOT NULL AND tyre_fr_temp_c IS NOT NULL
+            WHERE tyre_fl_temp_c IS NOT NULL AND tyre_fr_temp_c IS NOT NULL
               AND tyre_rl_temp_c IS NOT NULL AND tyre_rr_temp_c IS NOT NULL
-              AND ABS(tyre_fl_bar - 2.20) <= 0.01 AND ABS(tyre_fr_bar - 2.20) <= 0.01
-              AND ABS(tyre_rl_bar - 2.20) <= 0.01 AND ABS(tyre_rr_bar - 2.20) <= 0.01
               AND ABS(tyre_fl_temp_c - 30.0) <= 0.1 AND ABS(tyre_fr_temp_c - 30.0) <= 0.1
               AND ABS(tyre_rl_temp_c - 30.0) <= 0.1 AND ABS(tyre_rr_temp_c - 30.0) <= 0.1
+              AND (tyre_fl_bar IS NULL OR ABS(tyre_fl_bar - 2.20) <= 0.01)
+              AND (tyre_fr_bar IS NULL OR ABS(tyre_fr_bar - 2.20) <= 0.01)
+              AND (tyre_rl_bar IS NULL OR ABS(tyre_rl_bar - 2.20) <= 0.01)
+              AND (tyre_rr_bar IS NULL OR ABS(tyre_rr_bar - 2.20) <= 0.01)
               AND COALESCE(speed_kmh, 0) < 2.0
             """
         )

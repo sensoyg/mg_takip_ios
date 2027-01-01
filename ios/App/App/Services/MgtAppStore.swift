@@ -1617,7 +1617,15 @@ final class MgtAppStore {
     func clearLocalCache() {
         db.clearSamples()
         samplesByVin = [:]
+        serverOverview = nil
+        serverHealth = nil
+        serverTrips = []
+        serverCharges = []
+        lastServerSyncAttemptMs = 0
         refreshStorageMetrics()
+        if isServerMode && isSignedIn && !isDemo {
+            Task { await refreshNow(force: true) }
+        }
         showToast("Yerel önbellek temizlendi.")
     }
 

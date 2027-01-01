@@ -994,13 +994,17 @@ public final class MgtSaicClient: @unchecked Sendable {
         out.steeringHeat = strictFlag(num(basic?["steeringHeatLevel"]))
 
         if source == "cached" {
-            out.doorsOpen = nil
-            out.windowsOpen = nil
-            out.doorsOpenMask = nil
-            out.windowsOpenMask = nil
-            out.bonnetOpen = nil
-            out.bootOpen = nil
-            out.sunroofOpen = nil
+            if out.doorsOpen != 0 {
+                out.doorsOpen = nil
+                out.doorsOpenMask = nil
+            }
+            if out.windowsOpen != 0 {
+                out.windowsOpen = nil
+                out.windowsOpenMask = nil
+            }
+            if out.bonnetOpen != 0 { out.bonnetOpen = nil }
+            if out.bootOpen != 0 { out.bootOpen = nil }
+            if out.sunroofOpen != 0 { out.sunroofOpen = nil }
             out.handbrake = nil
         }
 

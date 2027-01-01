@@ -243,6 +243,26 @@ def test_vehicle_rename_paused_poller_saved_places_and_mobile_sync(tmp_path: Pat
         assert fake.last_cmd[2] is not None
         assert fake.last_cmd[2]["targetSoc"] == 80
 
+        # Cached locked sample with missing doorsOpen resolves to closed (0) so old open door cannot stick
+        client.app.state.db.upsert_sample(
+            {
+                "vin": VIN,
+                "ts": time.time() * 1000.0 + 10_000.0,
+                "source": "cached",
+                "locked": 1,
+                "doorsOpen": None,
+                "doorsOpenMask": None,
+                "soc": 65.0,
+            }
+        )
+        ov_after = client.get(f"/api/v1/overview?vin={VIN}", headers=auth).json()
+        assert ov_after["latestSample"]["doorsOpen"] == 0
+        assert ov_after["latestSample"]["doorsOpenMask"] == 0
+        sync_after = client.get("/api/mobile/sync?limit=10", headers=auth).json()
+        cached_item = next(s for s in sync_after["samples"] if s.get("source") == "cached")
+        assert cached_item["doorsOpen"] == 0
+        assert cached_item["doorsOpenMask"] == 0
+
 
 def test_startup_migrates_legacy_db_without_new_columns(tmp_path: Path) -> None:
     db_path = tmp_path / "mgtakip-server.sqlite"

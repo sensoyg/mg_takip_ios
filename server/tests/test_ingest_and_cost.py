@@ -458,8 +458,39 @@ def test_vhal_placeholder_tyres_filtered_on_ingest_and_sanitized_on_startup(tmp_
         assert abs(health_hot["tyres"]["fl"]["bar"] - 2.52) < 1e-3
         assert health_hot["tyres"]["fl"]["tempC"] == 30.0
 
-        # 4. Pre-existing polluted telemetry_1hz + samples rows are sanitized idempotently
+        # 4. Partial-null boot pressure row ([None, 2.2, 2.2, 2.2] + 30°C) must also be filtered on ingest
+        t_partial = t0 + 420_000.0
+        ingest_batch(
+            db,
+            cfg,
+            {
+                "vin": VIN,
+                "points": [
+                    {
+                        "ts": t_partial,
+                        "speedKmh": 0.0,
+                        "soc": 69.0,
+                        "tyreFlBar": None,
+                        "tyreFrBar": 2.20,
+                        "tyreRlBar": 2.20,
+                        "tyreRrBar": 2.20,
+                        "tyreFlTempC": 30.0,
+                        "tyreFrTempC": 30.0,
+                        "tyreRlTempC": 30.0,
+                        "tyreRrTempC": 30.0,
+                    }
+                ],
+            },
+        )
+        partial_sample = db.latest_sample(VIN)
+        assert partial_sample is not None
+        assert partial_sample["tyreFrBar"] is None
+        assert partial_sample["tyreFlTempC"] is None
+        assert abs(build_health_report(db, cfg, VIN)["tyres"]["fl"]["bar"] - 2.52) < 1e-3
+
+        # 5. Pre-existing polluted telemetry_1hz + samples rows (full & partial-null) are sanitized idempotently
         t_bogus = t0 + 480_000.0
+        t_bogus_partial = t0 + 540_000.0
         with db.transaction() as conn:
             conn.execute(
                 """
@@ -470,6 +501,16 @@ def test_vhal_placeholder_tyres_filtered_on_ingest_and_sanitized_on_startup(tmp_
                 ) VALUES (?, ?, 0.0, 68.0, 2.20, 2.20, 2.20, 2.20, 30.0, 30.0, 30.0, 30.0)
                 """,
                 (VIN, t_bogus),
+            )
+            conn.execute(
+                """
+                INSERT INTO telemetry_1hz (
+                  vin, ts, speed_kmh, soc,
+                  tyre_fl_bar, tyre_fr_bar, tyre_rl_bar, tyre_rr_bar,
+                  tyre_fl_temp_c, tyre_fr_temp_c, tyre_rl_temp_c, tyre_rr_temp_c
+                ) VALUES (?, ?, 0.0, 68.0, NULL, 2.20, 2.20, 2.20, 30.0, 30.0, 30.0, 30.0)
+                """,
+                (VIN, t_bogus_partial),
             )
             conn.execute(
                 "INSERT INTO samples (vin, ts, source, json) VALUES (?, ?, 'mg4control', ?)",
@@ -494,16 +535,39 @@ def test_vhal_placeholder_tyres_filtered_on_ingest_and_sanitized_on_startup(tmp_
                     ),
                 ),
             )
+            conn.execute(
+                "INSERT INTO samples (vin, ts, source, json) VALUES (?, ?, 'mg4control', ?)",
+                (
+                    VIN,
+                    t_bogus_partial,
+                    json.dumps(
+                        {
+                            "vin": VIN,
+                            "ts": t_bogus_partial,
+                            "source": "mg4control",
+                            "speedKmh": 0.0,
+                            "tyreFlBar": None,
+                            "tyreFrBar": 2.20,
+                            "tyreRlBar": 2.20,
+                            "tyreRrBar": 2.20,
+                            "tyreFlTempC": 30.0,
+                            "tyreFrTempC": 30.0,
+                            "tyreRlTempC": 30.0,
+                            "tyreRrTempC": 30.0,
+                        }
+                    ),
+                ),
+            )
 
         res1 = sanitize_vhal_placeholder_tyres(db)
-        assert res1 == {"sanitizedTyreRows": 1, "sanitizedTyreSamples": 1}
+        assert res1 == {"sanitizedTyreRows": 2, "sanitizedTyreSamples": 2}
 
         restored = build_health_report(db, cfg, VIN)
         assert abs(restored["tyres"]["fl"]["bar"] - 2.52) < 1e-3
 
         bogus_sample = db.latest_sample(VIN)
         assert bogus_sample is not None
-        assert bogus_sample["tyreFlBar"] is None
+        assert bogus_sample["tyreFrBar"] is None
         assert bogus_sample["tyreFlTempC"] is None
 
         res2 = sanitize_vhal_placeholder_tyres(db)

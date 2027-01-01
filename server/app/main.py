@@ -256,6 +256,17 @@ def _resolve_vin(db: Database, requested_vin: str | None) -> str | None:
     return None
 
 
+def _resolve_locked_cached_doors(sample: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(sample, dict):
+        return sample
+    if sample.get("source") == "cached" and sample.get("locked") == 1 and sample.get("doorsOpen") is None:
+        out = dict(sample)
+        out["doorsOpen"] = 0
+        out["doorsOpenMask"] = 0
+        return out
+    return sample
+
+
 def _seconds_until_next_backup(tz_name: str, target_hour: int = 4) -> float:
     try:
         tz = ZoneInfo(tz_name)
@@ -448,7 +459,8 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 since_ms = float(since.strip())
             except ValueError:
                 since_ms = None
-        samples = db.list_samples_since(since_ms, limit=limit)
+        raw_samples = db.list_samples_since(since_ms, limit=limit)
+        samples = [_resolve_locked_cached_doors(s) or s for s in raw_samples]
         vehicles = db.list_vehicles()
         active_vin = _resolve_vin(db, vin)
         latest_1hz_row = (
@@ -596,7 +608,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         settings = _get_settings_dict(db, cfg)
         active_window_ms = settings["mg4controlActiveWindowMin"] * 60_000.0
 
-        latest_sample = db.latest_sample(active_vin) if active_vin else None
+        latest_sample = _resolve_locked_cached_doors(db.latest_sample(active_vin)) if active_vin else None
         latest_1hz_row = (
             db.query_one("SELECT * FROM telemetry_1hz WHERE vin = ? ORDER BY ts DESC LIMIT 1", (active_vin,))
             if active_vin

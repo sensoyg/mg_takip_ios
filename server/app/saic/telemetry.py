@@ -253,6 +253,9 @@ def decode_sample(
     lat, lon, speed_kmh, heading = decode_gps(status)
     pm_raw = _num(basic.get("powerMode"))
     cached = source == "cached"
+    bonnet_open = _strict_flag(_num(basic.get("bonnetStatus")))
+    boot_open = _strict_flag(_num(basic.get("bootStatus")))
+    sunroof_open = _strict_flag(_num(basic.get("sunroofStatus")))
 
     return {
         "vin": vin.upper(),
@@ -270,13 +273,13 @@ def decode_sample(
         "tyreRlBar": _tyre_bar(_num(basic.get("rearLeftTyrePressure"))),
         "tyreRrBar": _tyre_bar(_num(basic.get("rearRightTyrePressure"))),
         "locked": _strict_flag(_num(basic.get("lockStatus"))),
-        "doorsOpen": None if cached else doors_open,
-        "windowsOpen": None if cached else windows_open,
-        "doorsOpenMask": None if cached else doors_mask,
-        "windowsOpenMask": None if cached else windows_mask,
-        "bonnetOpen": None if cached else _strict_flag(_num(basic.get("bonnetStatus"))),
-        "bootOpen": None if cached else _strict_flag(_num(basic.get("bootStatus"))),
-        "sunroofOpen": None if cached else _strict_flag(_num(basic.get("sunroofStatus"))),
+        "doorsOpen": (0 if doors_open == 0 else None) if cached else doors_open,
+        "windowsOpen": (0 if windows_open == 0 else None) if cached else windows_open,
+        "doorsOpenMask": (0 if doors_open == 0 else None) if cached else doors_mask,
+        "windowsOpenMask": (0 if windows_open == 0 else None) if cached else windows_mask,
+        "bonnetOpen": (0 if bonnet_open == 0 else None) if cached else bonnet_open,
+        "bootOpen": (0 if boot_open == 0 else None) if cached else boot_open,
+        "sunroofOpen": (0 if sunroof_open == 0 else None) if cached else sunroof_open,
         "handbrake": None if cached else _strict_flag(_num(basic.get("handBrake"))),
         "engineOn": _strict_flag(_num(basic.get("engineStatus"))),
         "powerMode": int(round(pm_raw)) if pm_raw is not None and not _is_no_value(pm_raw) else None,
