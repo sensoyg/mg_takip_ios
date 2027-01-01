@@ -446,6 +446,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
     async def mobile_sync(
         request: Request,
         since: str | None = Query(default=None),
+        order: str | None = Query(default=None),
         limit: int = Query(default=500, ge=1, le=2000),
         vin: str | None = Query(default=None),
         user: dict[str, Any] = Depends(require_user),
@@ -453,13 +454,20 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         db = _get_db(request)
         cfg = _get_cfg(request)
         poller = _get_poller(request)
-        since_ms: float | None = None
-        if since and since.strip():
+        if order == "revision":
             try:
-                since_ms = float(since.strip())
+                raw_samples, cursor, has_more = db.sync_page(since, limit)
+            except (ValueError, OverflowError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid sync cursor") from exc
+        else:
+            try:
+                since_ms = float(since) if since else None
             except ValueError:
                 since_ms = None
-        raw_samples = db.list_samples_since(since_ms, limit=limit)
+            raw_samples = db.list_samples_since(since_ms, limit=limit)
+            max_ts = max((float(s.get("ts") or 0) for s in raw_samples), default=since_ms or 0.0)
+            cursor = str(int(max_ts)) if max_ts > 0 else ""
+            has_more = len(raw_samples) >= limit
         samples = [_resolve_locked_cached_doors(s) or s for s in raw_samples]
         vehicles = db.list_vehicles()
         active_vin = _resolve_vin(db, vin)
@@ -468,11 +476,10 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             if active_vin
             else None
         )
-        max_ts = max((float(s.get("ts") or 0) for s in samples), default=since_ms or 0.0)
         return {
             "ok": True,
-            "cursor": str(int(max_ts)) if max_ts > 0 else "",
-            "hasMore": len(samples) >= limit,
+            "cursor": cursor,
+            "hasMore": has_more,
             "vehicles": vehicles,
             "samples": samples,
             "latest1hz": dict(latest_1hz_row) if latest_1hz_row else None,

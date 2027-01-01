@@ -135,7 +135,7 @@ private struct MgtCommandStatusBanner: View {
     private var accentColor: Color {
         switch status.state {
         case .sending, .verifying: return CarTheme.textPrimary
-        case .done, .demo: return CarTheme.charging
+        case .done: return CarTheme.charging
         case .failed, .unconfirmed: return CarTheme.warning
         }
     }
@@ -147,7 +147,7 @@ private struct MgtCommandStatusBanner: View {
                     ProgressView()
                         .controlSize(.small)
                         .tint(accentColor)
-                } else if status.state == .done || status.state == .demo {
+                } else if status.state == .done {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(accentColor)
@@ -178,7 +178,7 @@ private struct MgtCommandStatusBanner: View {
             cornerRadius: 22,
             strokeColor: status.state == .failed || status.state == .unconfirmed
                 ? CarTheme.warning.opacity(0.45)
-                : (status.state == .done || status.state == .demo ? CarTheme.charging.opacity(0.35) : CarTheme.hairlineStrong)
+                : (status.state == .done ? CarTheme.charging.opacity(0.35) : CarTheme.hairlineStrong)
         )
     }
 }

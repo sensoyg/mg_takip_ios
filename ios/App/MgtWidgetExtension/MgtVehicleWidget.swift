@@ -139,7 +139,7 @@ struct MgtVehicleProvider: TimelineProvider {
             }
             if let rem = s?.chargeRemainingMin, rem > 0 {
                 snap.chargeRemainingMin = rem
-                let eta = Date().addingTimeInterval(rem * 60)
+                let eta = Date(timeIntervalSince1970: sTs / 1000 + rem * 60)
                 let f = DateFormatter()
                 f.dateFormat = "HH:mm"
                 snap.etaLabel = f.string(from: eta)
@@ -154,7 +154,7 @@ struct MgtVehicleProvider: TimelineProvider {
             snap.driving = speed > 1.0
         }
         let newestTs = max(sTs, hzTs)
-        snap.updatedAt = newestTs > 0 ? newestTs : (Date().timeIntervalSince1970 * 1000.0)
+        if newestTs > 0 { snap.updatedAt = newestTs }
         return snap
     }
 
@@ -364,16 +364,6 @@ private struct MgtVehicleWidgetView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(CarTheme.textPrimary)
                                 .lineLimit(1)
-                            if snap.demo == true {
-                                Text("DEMO")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .tracking(0.5)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(CarTheme.surface, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
-                                    .foregroundStyle(CarTheme.textSecondary)
-                            }
                         }
 
                         HStack(alignment: .firstTextBaseline, spacing: 5) {

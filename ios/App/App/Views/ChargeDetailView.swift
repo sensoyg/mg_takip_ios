@@ -337,7 +337,10 @@ struct ChargeDetailView: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Toplam (₺)").font(.caption2).foregroundStyle(CarTheme.textSecondary)
-                    TextField("Örn. 245,50", text: $costDraft)
+                    TextField("Örn. 245,50", text: Binding(
+                        get: { costDraft },
+                        set: { costDraft = $0; if !$0.isEmpty { unitPriceDraft = "" } }
+                    ))
                         .keyboardType(.decimalPad)
                         .monospacedDigit()
                         .foregroundStyle(CarTheme.textPrimary)
@@ -346,7 +349,10 @@ struct ChargeDetailView: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Birim (₺/kWh)").font(.caption2).foregroundStyle(CarTheme.textSecondary)
-                    TextField("Örn. 10,50", text: $unitPriceDraft)
+                    TextField("Örn. 10,50", text: Binding(
+                        get: { unitPriceDraft },
+                        set: { unitPriceDraft = $0; if !$0.isEmpty { costDraft = "" } }
+                    ))
                         .keyboardType(.decimalPad)
                         .monospacedDigit()
                         .foregroundStyle(CarTheme.textPrimary)

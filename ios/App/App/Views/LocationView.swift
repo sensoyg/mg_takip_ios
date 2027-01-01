@@ -236,7 +236,7 @@ struct LocationView: View {
         }
         .task(id: location.map { "\($0.lat)-\($0.lon)" }) {
             guard let location else {
-                if let vin = store.currentVehicle?.vin, autoFetchedVin != vin, store.profile.mode == "local" || store.isDemo {
+                if let vin = store.currentVehicle?.vin, autoFetchedVin != vin, store.profile.mode == "local" {
                     autoFetchedVin = vin
                     await store.refreshLocation()
                 }

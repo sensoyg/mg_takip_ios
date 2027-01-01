@@ -694,7 +694,6 @@ struct SettingsView: View {
     }
 
     private var modeLabel: String {
-        if store.isDemo { return "Demo" }
         return store.isServerMode ? "Öz-Sunucu" : "Telefon-yerel (iSmart)"
     }
 

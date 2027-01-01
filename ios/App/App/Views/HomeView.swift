@@ -17,12 +17,6 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                if store.isDemo {
-                    demoStrip
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 8)
-                }
-
                 // 1. Üst Durum Alanı
                 topStatusHeader
                     .padding(.horizontal, 20)
@@ -84,25 +78,6 @@ struct HomeView: View {
             }
             Button("Vazgeç", role: .cancel) {}
         }
-    }
-
-    // MARK: - Demo Notice
-
-    private var demoStrip: some View {
-        HStack {
-            Text("Demo modu · örnek veriler")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(CarTheme.textSecondary)
-            Spacer()
-            Button("Çık") {
-                store.exitDemoMode()
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(CarTheme.textPrimary)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .carSurface(cornerRadius: 10)
     }
 
     // MARK: - Layer 1: Top Status

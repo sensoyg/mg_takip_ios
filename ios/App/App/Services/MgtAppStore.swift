@@ -96,18 +96,15 @@ final class MgtAppStore {
     private var hasSyncedPlacesFromServer = false
 
     // MARK: - Computed Properties
-    var isDemo: Bool { settings.demo }
-
     var currentServerUrl: String {
         MgtServerClient.normalizeServerUrl(serverUrl) ?? MgtServerClient.defaultServerUrl
     }
 
     var isServerMode: Bool {
-        !isDemo && profile.mode == "server" && !MgtKeychain.get("account_token").isEmpty
+        profile.mode == "server" && !MgtKeychain.get("account_token").isEmpty
     }
 
     var isSignedIn: Bool {
-        if isDemo { return true }
         if profile.ismart != nil { return true }
         if profile.mode == "server", !MgtKeychain.get("account_token").isEmpty { return true }
         return false
@@ -115,7 +112,7 @@ final class MgtAppStore {
 
     var visibleVehicles: [MgtVehicle] {
         vehicles
-            .filter { ($0.active ?? 1) == 1 && (isDemo ? $0.isDemo : !$0.isDemo) }
+            .filter { ($0.active ?? 1) == 1 && !$0.isDemo }
             .map { applyCustomName(to: $0) }
     }
 
@@ -388,11 +385,8 @@ final class MgtAppStore {
         syncSharedBridgeAndWidget()
         startForegroundLoop()
         isBooting = false
-        if isSignedIn && !isDemo {
+        if isSignedIn {
             await refreshNow(force: false)
-            if isServerMode {
-                await refreshServerData()
-            }
         }
     }
 
@@ -412,7 +406,7 @@ final class MgtAppStore {
         }
         if let raw = db.getKv("local.vehicles"), let data = raw.data(using: .utf8),
            let decoded = try? decoder.decode([MgtVehicle].self, from: data) {
-            vehicles = decoded
+            vehicles = decoded.filter { !$0.isDemo }
         }
         if let raw = db.getKv("local.settings"), let data = raw.data(using: .utf8),
            let decoded = try? decoder.decode(MgtPollSettings.self, from: data) {
@@ -488,6 +482,7 @@ final class MgtAppStore {
         for json in db.loadSamplesJson() {
             if let data = json.data(using: .utf8),
                let sample = try? decoder.decode(MgtSample.self, from: data) {
+                if sample.source == "demo" || sample.vin.uppercased().hasPrefix("DEMO") { continue }
                 grouped[sample.vin, default: []].append(sample)
             }
         }
@@ -496,7 +491,18 @@ final class MgtAppStore {
         }
         samplesByVin = grouped
 
-        if selectedVin.isEmpty, let first = visibleVehicles.first {
+        // Require sign-in instead of silently switching from a demo to a real car.
+        if settings.demo || profile.userId == "local-demo" {
+            settings.demo = false
+            profile = MgtProfile()
+            selectedVin = ""
+            vehicles = []
+            persistSettings()
+            persistProfile()
+            shared.clearSession()
+            _ = shared.drainUpdates()
+        }
+        if !visibleVehicles.contains(where: { $0.vin == selectedVin }), let first = visibleVehicles.first {
             selectedVin = first.vin
         }
         if let vin = currentVehicle?.vin,
@@ -559,7 +565,7 @@ final class MgtAppStore {
         }
 
         var stored = sample
-        if !settings.saveLocations && !isDemo {
+        if !settings.saveLocations {
             stored.lat = nil
             stored.lon = nil
         }
@@ -579,6 +585,7 @@ final class MgtAppStore {
     }
 
     private func saveLocation(vin: String, loc: MgtVehicleLocation) {
+        guard loc.ts >= (locationsByVin[vin]?.ts ?? 0) else { return }
         locationsByVin[vin] = loc
         if let data = try? encoder.encode(loc),
            let obj = try? JSONSerialization.jsonObject(with: data) {
@@ -658,7 +665,7 @@ final class MgtAppStore {
         )
         settings.demo = false
 
-        var mapped = vehicles.filter { $0.isDemo }
+        var mapped: [MgtVehicle] = []
         for info in list {
             mapped.append(
                 MgtVehicle(
@@ -787,46 +794,10 @@ final class MgtAppStore {
         return false
     }
 
-    func startDemoMode() {
-        CarHaptics.light()
-        settings.demo = true
-        for dv in MgtDemoFactory.demoVehicles {
-            if !vehicles.contains(where: { $0.vin == dv.vin }) {
-                vehicles.append(dv)
-            }
-            if (samplesByVin[dv.vin] ?? []).count < 10 {
-                let generated = MgtDemoFactory.generateSamples(vin: dv.vin, days: 21)
-                samplesByVin[dv.vin] = generated
-                let rows = generated.compactMap { s -> (String, Int64, String)? in
-                    guard let data = try? encoder.encode(s), let str = String(data: data, encoding: .utf8) else { return nil }
-                    return (s.vin, Int64(s.ts), str)
-                }
-                db.upsertSamples(rows)
-                if let last = generated.last, let lat = last.lat, let lon = last.lon {
-                    saveLocation(vin: dv.vin, loc: MgtVehicleLocation(lat: lat, lon: lon, ts: last.ts, heading: last.heading, speedKmh: last.speedKmh, source: "demo"))
-                }
-            }
-        }
-        selectedVin = MgtDemoFactory.demoVehicles[0].vin
-        meta["selectedVin"] = selectedVin
-        persistVehicles()
-        persistSettings()
-        persistMeta()
-        navigationPath = []
-        lastPollAt = currentSample?.ts
-        syncSharedBridgeAndWidget()
-    }
-
-    func exitDemoMode() {
-        settings.demo = false
-        persistSettings()
-        selectedVin = visibleVehicles.first?.vin ?? ""
-        navigationPath = []
-        syncSharedBridgeAndWidget()
-    }
-
     func logout() {
         CarHaptics.warning()
+        verifyTasksByFamily.values.forEach { $0.cancel() }
+        verifyTasksByFamily.removeAll()
         pollTask?.cancel()
         pollTask = nil
         MgtKeychain.clearAll()
@@ -874,17 +845,6 @@ final class MgtAppStore {
         isRefreshing = true
         defer { isRefreshing = false }
 
-        if isDemo {
-            if let vin = currentVehicle?.vin {
-                let latest = MgtDemoFactory.generateSamples(vin: vin, days: 0).last
-                if let latest {
-                    saveSample(latest, persistLocation: true)
-                    lastPollAt = latest.ts
-                }
-            }
-            syncSharedBridgeAndWidget()
-            return
-        }
 
         if profile.mode == "server" {
             await syncServer()
@@ -1093,12 +1053,13 @@ final class MgtAppStore {
                         nextPollAt = decoded.paused ? nil : decoded.nextPollAt
                     }
                 }
-                if let samplesArr = json["samples"],
-                   let sData = try? JSONSerialization.data(withJSONObject: samplesArr),
-                   let decoded = try? decoder.decode([MgtSample].self, from: sData) {
-                    for s in decoded {
-                        saveSample(s, persistLocation: true)
-                    }
+                guard let samplesArr = json["samples"] as? [Any] else {
+                    throw URLError(.cannotParseResponse)
+                }
+                let sData = try JSONSerialization.data(withJSONObject: samplesArr)
+                let decoded = try decoder.decode([MgtSample].self, from: sData)
+                for s in decoded {
+                    saveSample(s, persistLocation: true)
                 }
                 let nextCursor = (json["cursor"] as? String) ?? ""
                 let hasMore = (json["hasMore"] as? Bool) ?? false
@@ -1132,17 +1093,6 @@ final class MgtAppStore {
         guard let vehicle = currentVehicle, !isLocationRefreshing else { return }
         isLocationRefreshing = true
         defer { isLocationRefreshing = false }
-
-        if isDemo {
-            let nowMs = Date().timeIntervalSince1970 * 1000.0
-            let sample = MgtDemoFactory.generateSamples(vin: vehicle.vin, days: 0, nowMs: nowMs).last
-            if let sample, let lat = sample.lat, let lon = sample.lon {
-                saveLocation(vin: vehicle.vin, loc: MgtVehicleLocation(lat: lat, lon: lon, ts: nowMs, heading: sample.heading, speedKmh: sample.speedKmh, source: "demo"))
-                CarHaptics.success()
-                showToast("Araç konumu güncellendi.")
-            }
-            return
-        }
 
         if profile.mode == "server" {
             await syncServer()
@@ -1222,7 +1172,7 @@ final class MgtAppStore {
         }
 
         let nowMs = Date().timeIntervalSince1970 * 1000.0
-        if !isDemo && rateLimitUntilMs > nowMs {
+        if rateLimitUntilMs > nowMs {
             let mins = max(1, Int(((rateLimitUntilMs - nowMs) / 60_000.0).rounded(.up)))
             let msg = "iSmart hız sınırı nedeniyle \(mins) dk beklemelisiniz."
             commandStatus = MgtCommandStatus(command: command, label: commandLabel(command), state: .failed, message: msg)
@@ -1235,13 +1185,8 @@ final class MgtAppStore {
         verifyTasksByFamily[family]?.cancel()
         verifyTasksByFamily.removeValue(forKey: family)
 
-        let baselineRealTs = max(
-            (samplesByVin[vehicle.vin] ?? [])
-                .filter { $0.source != "optimistic" }
-                .map(\.ts)
-                .max() ?? 0,
-            serverOverview?.latestSample?.ts ?? 0
-        )
+        let baselineRealTs = max(nowMs, samplesByVin[vehicle.vin]?.last?.ts ?? 0)
+        let changingSetpoint = command == "climate_on" && currentSample?.climateOn == 1
 
         let effectiveSlot = slot ?? command
         let label = commandLabel(command)
@@ -1263,27 +1208,6 @@ final class MgtAppStore {
         let resolvedSeatRight = seatRearRight ?? seatRight
         let knownTargetSoc = currentSample?.targetSoc.map { Int($0.rounded()) }
         let knownCurrentLimitA = currentSample?.chargeCurrentLimitA
-
-        if isDemo {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            applyOptimisticState(
-                vin: vehicle.vin,
-                command: command,
-                targetSoc: targetSoc,
-                currentLimitA: currentLimitA,
-                seatLeft: resolvedSeatLeft,
-                seatRight: resolvedSeatRight,
-                steeringHeat: steeringHeat
-            )
-            CarHaptics.success()
-            withAnimation(CarTheme.spring) {
-                commandStatus = MgtCommandStatus(command: command, label: label, state: .demo, message: "Demo: \(label) uygulandı.")
-            }
-            scheduleCommandDismiss(afterSeconds: 2.5)
-            showToast("Demo: \(label) uygulandı.")
-            syncSharedBridgeAndWidget()
-            return
-        }
 
         do {
             let msg: String
@@ -1352,8 +1276,7 @@ final class MgtAppStore {
             }
 
             recordApiUsage(bytes: msg.utf8.count + 256, isError: false)
-            CarHaptics.success()
-            showToast(msg)
+            if !shouldVerifyCommand(command) { showToast(msg) }
 
             if shouldVerifyCommand(command) {
                 withAnimation(CarTheme.spring) {
@@ -1379,14 +1302,19 @@ final class MgtAppStore {
                                 _ = try? await self.makeServerClient().requestServerPoll(vin: vinCopy)
                             }
                             await self.syncServer()
-                            await self.refreshServerData(notifyOnError: false)
                         } else {
                             await self.pollLocalIsmart(force: false)
                         }
-                        let realSamples = (self.samplesByVin[vinCopy] ?? []).filter { $0.source != "optimistic" }
-                        let newestRealTs = max(realSamples.map(\.ts).max() ?? 0, self.serverOverview?.latestSample?.ts ?? 0)
-                        if newestRealTs > baselineRealTs,
-                           let latest = self.currentSample,
+                        guard !Task.isCancelled, self.currentVehicle?.vin == vinCopy else { return }
+                        // Never verify from a coalesced snapshot. A new GPS point can carry an old lock.
+                        if let latest = self.samplesByVin[vinCopy]?.last(where: {
+                            $0.ts > baselineRealTs && $0.source == "live"
+                        }),
+                           (latest.statusTs.map { ($0 < 1e12 ? $0 * 1000 : $0) >= nowMs - 1000 } ?? true),
+                           (!changingSetpoint || temperatureC == nil ||
+                            self.samplesByVin[vinCopy]?.last(where: {
+                                $0.ts > baselineRealTs && $0.source == "mg4control" && $0.hvacSetpointC != nil
+                            })?.hvacSetpointC == temperatureC.map({ Double($0) })),
                            self.commandMatchesSample(
                                command,
                                sample: latest,
@@ -1437,45 +1365,6 @@ final class MgtAppStore {
             showToast(friendly, isError: true)
             postCommandFailureNotification(command: command, detail: friendly)
         }
-    }
-
-    private func applyOptimisticState(
-        vin: String,
-        command: String,
-        targetSoc: Int?,
-        currentLimitA: Int?,
-        seatLeft: Int?,
-        seatRight: Int?,
-        steeringHeat: Int?
-    ) {
-        guard var sample = samplesByVin[vin]?.last else { return }
-        sample.ts = Date().timeIntervalSince1970 * 1000.0
-        sample.source = "optimistic"
-        switch command {
-        case "lock": sample.locked = 1
-        case "unlock": sample.locked = 0
-        case "climate_on", "defrost": sample.climateOn = 1
-        case "climate_off": sample.climateOn = 0
-        case "charge_start": sample.charging = 1
-        case "charge_stop": sample.charging = 0; sample.chargingPowerKw = nil
-        case "target_soc": if let targetSoc { sample.targetSoc = Double(targetSoc) }
-        case "charge_current": if let currentLimitA { sample.chargeCurrentLimitA = currentLimitA }
-        case "battery_heat_on": sample.batteryHeat = 1
-        case "battery_heat_off": sample.batteryHeat = 0
-        case "heated_seats":
-            if let seatLeft { sample.seatHeatLeft = seatLeft }
-            if let seatRight { sample.seatHeatRight = seatRight }
-        case "steering_wheel_heat":
-            if let val = steeringHeat ?? seatLeft { sample.steeringHeat = val > 0 ? 1 : 0 }
-        case "windows_close":
-            sample.windowsOpen = 0
-            sample.windowsOpenMask = 0
-        case "windows_open", "windows_ventilate":
-            sample.windowsOpen = 4
-            sample.windowsOpenMask = 15
-        default: break
-        }
-        saveSample(sample, persistLocation: false)
     }
 
     // MARK: - Automations & Quick Action
@@ -1532,7 +1421,7 @@ final class MgtAppStore {
     func updateSettings(_ mutate: (inout MgtPollSettings) -> Void) {
         mutate(&settings)
         persistSettings()
-        if !isDemo && profile.mode == "local" {
+        if profile.mode == "local" {
             nextPollAt = MgtPollPlanner.nextPollTimestamp(
                 nowMs: Date().timeIntervalSince1970 * 1000.0,
                 settings: settings,
@@ -1616,6 +1505,8 @@ final class MgtAppStore {
 
     func clearLocalCache() {
         db.clearSamples()
+        profile.serverCursor = nil
+        persistProfile()
         samplesByVin = [:]
         serverOverview = nil
         serverHealth = nil
@@ -1623,7 +1514,7 @@ final class MgtAppStore {
         serverCharges = []
         lastServerSyncAttemptMs = 0
         refreshStorageMetrics()
-        if isServerMode && isSignedIn && !isDemo {
+        if isServerMode && isSignedIn {
             Task { await refreshNow(force: true) }
         }
         showToast("Yerel önbellek temizlendi.")
@@ -1637,7 +1528,7 @@ final class MgtAppStore {
     func onAppBecameActive() async {
         drainNativeUpdates()
         await refreshSystemStatus()
-        if isSignedIn && !isDemo {
+        if isSignedIn {
             let nowMs = Date().timeIntervalSince1970 * 1000.0
             if isServerMode {
                 if (nowMs - lastServerSyncAttemptMs) > 10_000.0 {
@@ -2164,8 +2055,7 @@ final class MgtAppStore {
                 profile.ismart?.tokenExpiresAt = u.tokenExpiresAt
                 persistProfile()
             } else if u.kind == "telemetry", let vin = u.vin {
-                var s = samplesByVin[vin]?.last ?? MgtSample(vin: vin, ts: u.ts, source: "live")
-                s.ts = u.ts
+                var s = MgtSample(vin: vin, ts: u.ts, source: "background")
                 if let v = u.soc { s.soc = v }
                 if let v = u.rangeKm { s.rangeKm = v }
                 if let v = u.locked { s.locked = v }
@@ -2189,7 +2079,8 @@ final class MgtAppStore {
 
         let etaLabel: String? = {
             guard sample.isCharging, let min = sample.chargeRemainingMin, min > 0 else { return nil }
-            let target = Date(timeIntervalSinceNow: min * 60.0)
+            let measured = currentSamples.last(where: { $0.chargeRemainingMin != nil })?.ts ?? sample.ts
+            let target = Date(timeIntervalSince1970: measured / 1000 + min * 60.0)
             return CarFormatters.timeHHmm.string(from: target)
         }()
 
@@ -2212,7 +2103,7 @@ final class MgtAppStore {
             isDc: sample.isDcCharge,
             etaLabel: etaLabel,
             updatedAt: sample.ts,
-            demo: isDemo,
+            demo: false,
             profileMode: profile.mode,
             lockCommand: sample.locked == 1 ? "unlock" : "lock",
             lockLabel: sample.locked == 1 ? "Kilidi aç" : "Kilitle",
@@ -2238,7 +2129,7 @@ final class MgtAppStore {
                 colourHex: "#000000",
                 allowWrite: settings.allowWrite,
                 allowSensitive: settings.allowSensitive,
-                demo: isDemo,
+                demo: false,
                 targetSoc: sample.targetSoc,
                 baseUri: region.baseUri,
                 regionCode: region.regionCode,
@@ -2264,7 +2155,7 @@ final class MgtAppStore {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
-                guard let self, !Task.isCancelled, self.isSignedIn, !self.isDemo else { continue }
+                guard let self, !Task.isCancelled, self.isSignedIn else { continue }
                 let nowMs = Date().timeIntervalSince1970 * 1000.0
                 if self.profile.mode == "server" {
                     if (nowMs - self.lastServerSyncAttemptMs) < 30_000.0 {

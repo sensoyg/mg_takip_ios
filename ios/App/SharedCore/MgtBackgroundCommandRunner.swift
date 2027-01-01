@@ -41,7 +41,7 @@ public enum MgtBackgroundCommandRunner {
         slot: String? = nil
     ) async -> (ok: Bool, message: String) {
         let store = MgtSharedStore.shared
-        var snapshot = store.loadSnapshot()
+        let snapshot = store.loadSnapshot()
         let session = store.loadSession()
         let targetVin = (vin?.isEmpty == false ? vin : nil) ?? session?.vin ?? snapshot.vin ?? ""
 
@@ -56,20 +56,10 @@ public enum MgtBackgroundCommandRunner {
             }
         }
 
-        let isDemo = session?.demo ?? snapshot.demo ?? false
-        if isDemo {
-            applyOptimisticState(&snapshot, command: command)
-            snapshot.updatedAt = Date().timeIntervalSince1970 * 1000.0
-            store.saveSnapshot(snapshot)
-            MgtLiveActivityManager.sync(with: snapshot)
-            WidgetCenter.shared.reloadAllTimelines()
-            return (true, "Demo: \(commandLabel(command)) uygulandı.")
-        }
-
         guard let session else {
             return (false, "Oturum bulunamadı. Lütfen MG Takip uygulamasını açın.")
         }
-        guard !targetVin.isEmpty else {
+        guard !targetVin.isEmpty, !targetVin.uppercased().hasPrefix("DEMO"), targetVin == session.vin else {
             return (false, "Bağlı araç bulunamadı.")
         }
         guard session.allowWrite else {
@@ -87,7 +77,6 @@ public enum MgtBackgroundCommandRunner {
         let effectiveTemp = min(33, max(17, temperatureC ?? session.targetClimateTemp ?? 22))
 
         do {
-            let msg: String
             if session.mode == "server" {
                 let server = MgtServerClient(serverUrl: session.serverUrl, token: session.accountToken)
                 var extra: [String: String] = [:]
@@ -109,7 +98,7 @@ public enum MgtBackgroundCommandRunner {
                 if command == "charge_current" {
                     extra["currentLimitA"] = String(currentLimitA)
                 }
-                msg = try await server.sendCommand(vin: targetVin, command: command, extra: extra)
+                _ = try await server.sendCommand(vin: targetVin, command: command, extra: extra)
             } else {
                 let client = MgtSaicClient(config: session)
                 client.onTokenUpdated = { newToken, expiresAt in
@@ -125,7 +114,7 @@ public enum MgtBackgroundCommandRunner {
                         tokenExpiresAt: expiresAt
                     ))
                 }
-                msg = try await client.executeCommand(
+                _ = try await client.executeCommand(
                     vin: targetVin,
                     command: command,
                     temperatureC: effectiveTemp,
@@ -137,10 +126,8 @@ public enum MgtBackgroundCommandRunner {
                 )
             }
 
-            applyOptimisticState(&snapshot, command: command)
-            snapshot.updatedAt = Date().timeIntervalSince1970 * 1000.0
-            store.saveSnapshot(snapshot)
-            MgtLiveActivityManager.sync(with: snapshot)
+            // Acknowledgement is not a vehicle measurement. Keep the last observed state.
+            let receipt = "\(commandLabel(command)) gönderildi. Araçtan henüz doğrulanmadı."
             WidgetCenter.shared.reloadAllTimelines()
             store.enqueueUpdate(NativeSyncUpdate(
                 id: UUID().uuidString,
@@ -149,9 +136,9 @@ public enum MgtBackgroundCommandRunner {
                 vin: targetVin,
                 command: command,
                 ok: true,
-                message: msg
+                message: receipt
             ))
-            return (true, msg)
+            return (true, receipt)
         } catch {
             let msg = MgtSaicClient.friendlyErrorMessage(error.localizedDescription)
             store.enqueueUpdate(NativeSyncUpdate(
@@ -179,6 +166,7 @@ public enum MgtBackgroundCommandRunner {
 
         do {
             let telemetry: MgtSaicTelemetry?
+            var measuredAt: Double?
             if session.mode == "server" {
                 let server = MgtServerClient(serverUrl: session.effectiveServerUrl, token: session.accountToken)
                 if let ov = try? await server.fetchOverviewQuick(vin: session.vin, timeoutSeconds: 10) {
@@ -187,6 +175,7 @@ public enum MgtBackgroundCommandRunner {
                     let sTs = s?.ts ?? 0
                     let hzTs = hz?.ts ?? 0
                     let hzNewer = hzTs > sTs
+                    measuredAt = max(sTs, hzTs)
                     let chgInt = hzNewer ? (hz?.charging ?? s?.charging) : (s?.charging ?? hz?.charging)
                     let isCharging: Bool? = (chgInt == 0 || chgInt == 1) ? (chgInt == 1) : nil
                     let isDc: Bool = {
@@ -219,6 +208,7 @@ public enum MgtBackgroundCommandRunner {
                     telemetry = t
                 } else {
                     telemetry = try await server.syncLatestSnapshot(vin: session.vin)
+                    measuredAt = telemetry?.statusTs
                 }
             } else {
                 let client = MgtSaicClient(config: session)
@@ -240,6 +230,13 @@ public enum MgtBackgroundCommandRunner {
 
             if let t = telemetry {
                 let nowMs = Date().timeIntervalSince1970 * 1000.0
+                if session.mode != "server", let ts = t.statusTs, ts > 0 {
+                    measuredAt = ts < 1e12 ? ts * 1000 : ts
+                }
+                let sampleMs = measuredAt ?? (session.mode == "server" ? 0 : nowMs)
+                guard sampleMs > 0, sampleMs >= (snapshot.updatedAt ?? 0) else {
+                    return (false, readStatusSummary())
+                }
                 if let soc = t.soc { snapshot.soc = soc }
                 if let range = t.rangeKm { snapshot.rangeKm = range }
                 if let locked = t.locked {
@@ -261,34 +258,37 @@ public enum MgtBackgroundCommandRunner {
                 if let kw = t.chargingPowerKw { snapshot.chargingPowerKw = kw }
                 if let min = t.chargeRemainingMin {
                     snapshot.chargeRemainingMin = min
-                    snapshot.etaLabel = formatEta(minutes: min)
+                    snapshot.etaLabel = formatEta(minutes: min, measuredAt: sampleMs)
                 } else if t.charging == false {
                     snapshot.etaLabel = nil
                 }
                 if let target = t.targetSoc { snapshot.targetSoc = target }
                 snapshot.isDc = t.isDc
-                snapshot.updatedAt = nowMs
+                snapshot.updatedAt = sampleMs
 
                 store.saveSnapshot(snapshot)
                 store.setLastBackgroundRefreshAt(nowMs)
                 MgtLiveActivityManager.sync(with: snapshot)
                 WidgetCenter.shared.reloadAllTimelines()
 
-                store.enqueueUpdate(NativeSyncUpdate(
-                    id: UUID().uuidString,
-                    ts: nowMs,
-                    kind: "telemetry",
-                    vin: session.vin,
-                    soc: t.soc,
-                    rangeKm: t.rangeKm,
-                    locked: t.locked,
-                    climateOn: t.climateOn,
-                    charging: t.charging,
-                    gunConnected: t.gunConnected,
-                    chargingPowerKw: t.chargingPowerKw,
-                    chargeRemainingMin: t.chargeRemainingMin,
-                    targetSoc: t.targetSoc
-                ))
+                // The server sync delivers raw samples. Do not insert a synthetic duplicate.
+                if session.mode != "server" {
+                    store.enqueueUpdate(NativeSyncUpdate(
+                        id: UUID().uuidString,
+                        ts: sampleMs,
+                        kind: "telemetry",
+                        vin: session.vin,
+                        soc: t.soc,
+                        rangeKm: t.rangeKm,
+                        locked: t.locked,
+                        climateOn: t.climateOn,
+                        charging: t.charging,
+                        gunConnected: t.gunConnected,
+                        chargingPowerKw: t.chargingPowerKw,
+                        chargeRemainingMin: t.chargeRemainingMin,
+                        targetSoc: t.targetSoc
+                    ))
+                }
 
                 checkBackgroundNotifications(
                     title: snapshot.title ?? "MG Takip",
@@ -302,38 +302,6 @@ public enum MgtBackgroundCommandRunner {
             return (true, readStatusSummary())
         } catch {
             return (false, error.localizedDescription)
-        }
-    }
-
-    private static func applyOptimisticState(_ snapshot: inout WidgetSnapshot, command: String) {
-        switch command {
-        case "lock":
-            snapshot.locked = 1
-            snapshot.lockCommand = "unlock"
-            snapshot.lockLabel = "Kilidi aç"
-        case "unlock":
-            snapshot.locked = 0
-            snapshot.lockCommand = "lock"
-            snapshot.lockLabel = "Kilitle"
-        case "climate_on", "defrost":
-            snapshot.climateOn = 1
-            snapshot.climateCommand = "climate_off"
-            snapshot.climateLabel = "Klima kapat"
-        case "climate_off":
-            snapshot.climateOn = 0
-            snapshot.climateCommand = "climate_on"
-            snapshot.climateLabel = "Klima aç"
-        case "charge_start":
-            snapshot.charging = true
-            snapshot.chargeCommand = "charge_stop"
-            snapshot.chargeLabel = "Şarjı durdur"
-        case "charge_stop":
-            snapshot.charging = false
-            snapshot.chargeCommand = "charge_start"
-            snapshot.chargeLabel = "Şarjı başlat"
-            snapshot.etaLabel = nil
-        default:
-            break
         }
     }
 
@@ -352,8 +320,8 @@ public enum MgtBackgroundCommandRunner {
         }
     }
 
-    private static func formatEta(minutes: Double) -> String {
-        let eta = Date().addingTimeInterval(minutes * 60)
+    private static func formatEta(minutes: Double, measuredAt: Double) -> String {
+        let eta = Date(timeIntervalSince1970: measuredAt / 1000 + minutes * 60)
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
         return f.string(from: eta)

@@ -141,9 +141,11 @@ public final class MgtServerClient: @unchecked Sendable {
             throw MgtSaicError.authFailed("Sunucu oturumu yok.")
         }
         var comps = URLComponents(string: "\(serverUrl)/api/mobile/sync")
+        var items = [URLQueryItem(name: "order", value: "revision")]
         if let cursor, !cursor.isEmpty {
-            comps?.queryItems = [URLQueryItem(name: "since", value: cursor)]
+            items.append(URLQueryItem(name: "since", value: cursor))
         }
+        comps?.queryItems = items
         guard let url = comps?.url else {
             throw MgtSaicError.network("Geçersiz senkron adresi.")
         }
@@ -220,7 +222,7 @@ public final class MgtServerClient: @unchecked Sendable {
         let scoped: [[String: Any]]
         if !targetVin.isEmpty {
             let matching = samples.filter { (($0["vin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? "") == targetVin }
-            scoped = matching.isEmpty ? samples : matching
+            scoped = matching
         } else {
             scoped = samples
         }
@@ -241,6 +243,7 @@ public final class MgtServerClient: @unchecked Sendable {
             targetSoc: (latest["targetSoc"] as? NSNumber)?.doubleValue,
             isDc: chargeCode == 10 || chargeCode == 11 || chargeCode == 12
         )
+        telemetry.statusTs = (latest["ts"] as? NSNumber)?.doubleValue
         telemetry.lat = (latest["lat"] as? NSNumber)?.doubleValue
         telemetry.lon = (latest["lon"] as? NSNumber)?.doubleValue
         return telemetry

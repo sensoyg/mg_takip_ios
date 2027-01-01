@@ -11,6 +11,7 @@ from app.config import load_config  # noqa: E402
 from app.cost import apply_charge_cost, compute_weighted_energy_price  # noqa: E402
 from app.db import Database  # noqa: E402
 from app.telemetry import (  # noqa: E402
+    reconcile_fragmented_sessions,
     build_charge_comparison,
     build_health_report,
     export_charge_csv,
@@ -576,3 +577,84 @@ def test_vhal_placeholder_tyres_filtered_on_ingest_and_sanitized_on_startup(tmp_
         db.close()
 
 
+
+
+def test_revision_pages_include_late_and_replaced_points(tmp_path: Path) -> None:
+    db, cfg = _make_db(tmp_path)
+    try:
+        t = 1_800_000_000_000
+        db.upsert_sample({"vin": VIN, "ts": t, "soc": 80})
+        _, cursor, _ = db.sync_page(None, 1)
+        db.upsert_sample({"vin": VIN, "ts": t - 60000, "soc": 81})
+        db.upsert_sample({"vin": VIN, "ts": t, "soc": 79})
+        page, cursor, more = db.sync_page(cursor, 1)
+        assert more and page[0]["soc"] == 81
+        page, cursor, more = db.sync_page(cursor, 1)
+        assert not more and page[0]["soc"] == 79
+        assert db.sync_page(cursor, 1) == ([], cursor, False)
+    finally:
+        db.close()
+
+
+def test_ready_id_change_without_exit_marker(tmp_path: Path) -> None:
+    db, cfg = _make_db(tmp_path)
+    try:
+        t = 1_800_000_000_000
+        ingest_batch(db, cfg, {"vin": VIN, "points": [
+            {"ts": t + i * 60000, "ready": 1, "readySessionId": sid}
+            for i, sid in enumerate(["A", "A", "B", "B"])
+        ]})
+        reconcile_fragmented_sessions(db, cfg)
+        assert len(db.query_all("SELECT id FROM trips")) == 2
+    finally:
+        db.close()
+
+
+def test_history_cannot_replace_invoice_or_raw_summary(tmp_path: Path) -> None:
+    db, cfg = _make_db(tmp_path)
+    try:
+        t = 1_800_000_000_000
+        ingest_batch(db, cfg, {"vin": VIN, "points": [
+            {"ts": t + i * 60000, "charging": 1, "powerKw": 7} for i in range(5)
+        ]})
+        cid = db.query_one("SELECT id FROM charges")["id"]
+        apply_charge_cost(db, cfg, cid, cost_try=99)
+        ingest_batch(db, cfg, {"vin": VIN, "charges": [
+            {"startTs": t, "endTs": t + 240000, "energyKwh": 7, "costTry": 28}
+        ]})
+        assert tuple(db.query_one("SELECT cost_try, point_count, peak_kw FROM charges")) == (99, 5, 7)
+    finally:
+        db.close()
+
+
+def test_free_charge_and_future_charge_price(tmp_path: Path) -> None:
+    db, cfg = _make_db(tmp_path)
+    try:
+        t = 1_800_000_000_000
+        ingest_batch(db, cfg, {"vin": VIN, "charges": [
+            {"startTs": t, "endTs": t + 60000, "energyKwh": 7, "costTry": 28}
+        ], "trips": [{"startTs": t + 120000, "netKwh": 10}]})
+        ingest_batch(db, cfg, {"vin": VIN, "charges": [
+            {"startTs": t + 3600000, "energyKwh": 7, "costTry": 84}
+        ]})
+        assert db.query_one("SELECT cost_try FROM trips")[0] == 40
+        assert compute_weighted_energy_price(db, cfg, VIN) == 8
+        cid = db.query_one("SELECT id FROM charges ORDER BY start_ts DESC")[0]
+        apply_charge_cost(db, cfg, cid, cost_try=0)
+        assert compute_weighted_energy_price(db, cfg, VIN) == 2
+        assert db.query_one("SELECT cost_try FROM trips")[0] == 40
+    finally:
+        db.close()
+
+
+def test_sleep_gap_does_not_imply_full_power(tmp_path: Path) -> None:
+    db, cfg = _make_db(tmp_path)
+    try:
+        t = 1_800_000_000_000
+        ingest_batch(db, cfg, {"vin": VIN, "points": [
+            {"ts": t, "charging": 1, "powerKw": 7, "soc": 50},
+            {"ts": t + 5400000, "charging": 1, "powerKw": 7, "soc": 52},
+        ]})
+        assert db.query_one("SELECT energy_kwh FROM charges")[0] == 1.234
+    finally:
+        db.close()

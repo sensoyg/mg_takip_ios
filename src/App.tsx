@@ -13,7 +13,6 @@ import { BillingScreen } from './BillingScreen';
 import { MembershipScreen } from './MembershipScreen';
 import { PrivacyScreen } from './PrivacyScreen';
 import { AccountDeleteScreen } from './AccountDeleteScreen';
-import { DemoBanner } from './DemoBanner';
 import { RegisterBriefing } from './RegisterBriefing';
 import type { AdminSyncData, BillingMember } from './local/admin-types';
 import {
@@ -39,7 +38,6 @@ import {
 import { runLocalAction } from './local/actions';
 import { setBackgroundPolling, startLocalEngine, syncNow } from './local/engine';
 import { pollLocalNow } from './local/ismart';
-import { startLocalDemo } from './local/demo';
 import { rememberSelectedVehicle } from './local/repo';
 import { saveServerSession, syncServerNow } from './local/server-sync';
 import { runVoiceCommand } from './local/voice';
@@ -152,7 +150,6 @@ function lastLocalDataStamp(): number | null {
 
 function LoginScreen({
   onLoggedIn,
-  onDemo,
   onLocal,
 }: {
   onLoggedIn: (
@@ -162,13 +159,11 @@ function LoginScreen({
     isAdmin: boolean,
     frozen: boolean,
   ) => Promise<void> | void;
-  onDemo: () => Promise<void> | void;
   onLocal: () => Promise<void> | void;
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [pending, setPending] = useState(false);
-  const [pendingDemo, setPendingDemo] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [registering, setRegistering] = useState(false);
 
@@ -255,26 +250,6 @@ function LoginScreen({
               Hesabın yok mu? Kayıt ol
             </button>
           </form>
-          <div className="auth-demo-form">
-            <button
-              className="btn secondary"
-              type="button"
-              disabled={pending || pendingDemo}
-              onClick={async () => {
-                setPendingDemo(true);
-                setError(null);
-                try {
-                  await onDemo();
-                } catch (err) {
-                  setError(err instanceof Error ? err.message : 'Demo açılamadı.');
-                } finally {
-                  setPendingDemo(false);
-                }
-              }}
-            >
-              {pendingDemo ? 'Demo hazırlanıyor…' : 'Kayıt olmadan demoyu gör'}
-            </button>
-          </div>
           <div
             className="auth-local-form"
             style={{
@@ -631,7 +606,6 @@ export function App() {
   const online = useOnline();
   const state = getLocalState();
   const profile = state.profile;
-  const isLocalDemo = profile.mode === 'local' && state.settings.demo;
 
   useEffect(() => {
     if (ready) return;
@@ -642,13 +616,11 @@ export function App() {
       setReady(true);
       startLocalEngine();
       const profileNow = getLocalState().profile;
-      const settingsNow = getLocalState().settings;
       if (
         profileNow.mode === 'local' &&
-        ((profileNow.ismart &&
+          profileNow.ismart &&
           !profileNow.ismart.connecting &&
-          getLocalSecret('ismart_password')) ||
-          settingsNow.demo)
+          getLocalSecret('ismart_password')
       ) {
         void syncNow(true);
       } else if (
@@ -669,10 +641,9 @@ export function App() {
     const hasVehicleData =
       Boolean(profile.ismart && !profile.ismart.connecting) ||
       (profile.mode === 'server' && profile.serverSyncedAt !== null);
-    void setBackgroundPolling(!isLocalDemo && hasVehicleData && !profile.frozen);
+    void setBackgroundPolling(hasVehicleData && !profile.frozen);
   }, [
     ready,
-    isLocalDemo,
     profile.ismart?.connecting,
     profile.mode,
     profile.serverSyncedAt,
@@ -837,9 +808,7 @@ export function App() {
       if (path === '/setup') {
         const stateNow = getLocalState();
         const prof = stateNow.profile;
-        const isDemo = prof.mode === 'local' && stateNow.settings.demo;
         const readyNow =
-          isDemo ||
           Boolean(prof.ismart && !prof.ismart.connecting) ||
           (prof.mode === 'server' && prof.serverSyncedAt !== null);
         if (!readyNow) return false;
@@ -1028,53 +997,6 @@ export function App() {
     setRoute(parseRoute());
   };
 
-  const startServerDemo = async () => {
-    const token = getLocalSecret('account_token');
-    if (!token) throw new Error('Demo için MG Takip hesabıyla giriş gerekli.');
-    await callAction(token, 'demo_start', new FormData());
-    const synced = await syncServerNow();
-    if (!synced.ok) throw new Error(synced.error ?? 'Demo başlatılamadı.');
-    saveProfile({ mode: 'server' });
-  };
-
-  const exitServerDemo = async () => {
-    const token = getLocalSecret('account_token');
-    if (!token) throw new Error('Sunucu oturumu bulunamadı.');
-    await callAction(token, 'demo_exit', new FormData());
-    const synced = await syncServerNow();
-    if (!synced.ok) throw new Error(synced.error ?? 'Demo modundan çıkılamadı.');
-    saveProfile({ mode: 'server' });
-  };
-
-  const startDemoFromSetup = async (mode: 'local' | 'server') => {
-    if (mode === 'server' && getLocalSecret('account_token')) {
-      await startServerDemo();
-    } else {
-      await startLocalDemo(true);
-    }
-    window.history.replaceState({}, '', '/');
-    setRoute(parseRoute());
-  };
-
-  const openUsageMode = () => {
-    window.history.pushState({}, '', '/setup');
-    setRoute(parseRoute());
-    window.scrollTo(0, 0);
-  };
-
-  const anonymousDemo =
-    isLocalDemo &&
-    (profile.userId === 'local-demo' ||
-      profile.email === 'demo@mgtakip.local' ||
-      !profile.email);
-  const demoBanner = isLocalDemo ? (
-    <DemoBanner
-      anonymous={anonymousDemo}
-      onLogin={logout}
-      onUsageMode={openUsageMode}
-    />
-  ) : undefined;
-
   const currentAdminData = () => {
     if (profile.mode !== 'server') return null;
     return getLocalState().meta['admin.data'] ?? null;
@@ -1091,14 +1013,9 @@ export function App() {
 
   if (!ready) return <BootScreen />;
 
-  if (!profile.email && !profile.ismart && !isLocalDemo && !profile.localOnly) {
+  if (!profile.email && !profile.ismart && !profile.localOnly) {
     return (
       <LoginScreen
-        onDemo={async () => {
-          await startLocalDemo();
-          window.history.replaceState({}, '', '/');
-          setRoute(parseRoute());
-        }}
         onLocal={() => {
           saveProfile({
             mode: 'local',
@@ -1149,7 +1066,6 @@ export function App() {
   }
 
   const mainReady =
-    isLocalDemo ||
     Boolean(profile.ismart && !profile.ismart.connecting) ||
     (profile.mode === 'server' && profile.serverSyncedAt !== null);
 
@@ -1168,8 +1084,6 @@ export function App() {
         onServerMode={connectServerMode}
         onServerLogin={connectServerWithLogin}
         onServerConnectIsmart={connectServerIsmart}
-        onServerDemoExit={exitServerDemo}
-        onDemo={startDemoFromSetup}
         onLogout={logout}
       />
     );
@@ -1187,7 +1101,6 @@ export function App() {
         membershipDetails={
           (getLocalState().meta['membership.data'] as BillingMember | undefined) ?? null
         }
-        anonymousDemo={anonymousDemo}
         onAction={handleAction}
         onLogout={logout}
         onClearCache={() => {
@@ -1218,8 +1131,6 @@ export function App() {
         onServerMode={connectServerMode}
         onServerLogin={connectServerWithLogin}
         onServerConnectIsmart={connectServerIsmart}
-        onServerDemoExit={exitServerDemo}
-        onDemo={startDemoFromSetup}
         onLogout={logout}
         onBack={() => {
           window.history.replaceState({}, '', '/');
@@ -1317,7 +1228,6 @@ export function App() {
     <TeslaApp
       {...data}
       demoPreview={false}
-      demoBanner={route.screen === 'home' ? demoBanner : undefined}
       exitDemoAction={async () => undefined}
       quickAction={runAction('quick')}
       stopWatchAction={async () => undefined}

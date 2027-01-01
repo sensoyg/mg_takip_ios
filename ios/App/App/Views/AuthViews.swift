@@ -61,28 +61,6 @@ struct AuthEntryView: View {
 
                     primarySubmitButton
 
-                    VStack(spacing: 12) {
-                        CarHairline()
-
-                        Button {
-                            store.startDemoMode()
-                            if isModal { dismiss() }
-                        } label: {
-                            HStack {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 14, weight: .medium))
-                                Text("Hesapsız demo aracını dene")
-                                    .font(.subheadline.weight(.medium))
-                            }
-                            .foregroundStyle(CarTheme.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .carSurface(cornerRadius: 14)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.top, 4)
-
                     Text("Bağımsız istemci · Bilgileriniz iOS Keychain içinde şifreli tutulur.")
                         .font(.caption)
                         .foregroundStyle(CarTheme.textTertiary)

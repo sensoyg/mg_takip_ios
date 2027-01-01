@@ -2,7 +2,6 @@ import { describeError, SaicAuthError, SaicClient, type VinInfo } from '../core/
 import { COMMAND_LABELS, executeCommand, type CommandKind } from '../core/saic/commands';
 import { REGIONS, regionByKey, type RegionKey } from '../core/saic/regions';
 import { buildSample, isValidGpsCoordinate, sanitizeSample } from '../core/metrics';
-import { demoSampleAt } from '../core/demo';
 import { WATCHDOG_MINUTES, intervalMinutes, nextPollAt } from '../core/plan';
 import { climateRangeFor, vehicleTitle, type Sample, type VehicleRow } from '../core/types';
 import {
@@ -252,10 +251,7 @@ let polling = false;
 export async function pollLocalNow(): Promise<{ ok: boolean; error?: string; polled: number }> {
   if (polling) return { ok: false, error: 'Zaten güncelleniyor.', polled: 0 };
   const localState = getLocalState();
-  if (localState.settings.demo) {
-    const { pollLocalDemo } = await import('./demo');
-    return pollLocalDemo();
-  }
+  if (localState.settings.demo) return { ok: false, error: 'Tekrar giriş yapın.', polled: 0 };
   const account = getLocalState().profile.ismart;
   if (!account) return { ok: false, error: 'iSmart hesabı bağlı değil.', polled: 0 };
   if (getSettings().dataPaused) {
@@ -502,23 +498,7 @@ export async function fetchVehicleLocation(vin: string): Promise<{
 }> {
   if (!vin) return { ok: false, error: 'Araç seçili değil.' };
 
-  if (getSettings().demo || isDemoVin(vin)) {
-    const sample = demoSampleAt(vin, Date.now());
-    if (!isValidGpsCoordinate(sample.lat, sample.lon)) {
-      return { ok: false, error: 'Demo konum verisi alınamadı.' };
-    }
-    const location: VehicleLocationSnapshot = {
-      lat: sample.lat as number,
-      lon: sample.lon as number,
-      ts: sample.ts,
-      heading: null,
-      speedKmh: sample.speedKmh ?? null,
-      source: 'demo',
-    };
-    saveVehicleLocation(vin, location);
-    notifyLocalStore();
-    return { ok: true, location };
-  }
+  if (getSettings().demo || isDemoVin(vin)) return { ok: false, error: 'Geçersiz araç.' };
 
   const account = getLocalState().profile.ismart;
   if (!account) {

@@ -392,20 +392,10 @@ export async function runLocalQueue(now = Date.now()): Promise<void> {
         });
         continue;
       }
-      if (settings.demo) {
-        updateJob(next.id, { status: 'running', startedAt: Date.now(), message: 'Gönderiliyor…' });
-        const { applyLocalDemoCommand } = await import('./demo');
-        const payload = parseCommandPayload(next.payload) as Record<string, unknown>;
-        const message = applyLocalDemoCommand(next.vin, command, payload);
-        // Keep the demo command visibly "sending" long enough to read the feedback.
-        await new Promise((resolve) => window.setTimeout(resolve, 800));
-        updateJob(next.id, {
-          status: 'demo',
-          message,
-          finishedAt: Date.now(),
-        });
-        continue;
-      }
+    if (settings.demo || /^DEMO/i.test(next.vin)) {
+      updateJob(next.id, { status: 'failed', message: 'Geçersiz araç.', finishedAt: Date.now() });
+      continue;
+    }
 
       const cooldownUntil = metaGet<number>(COOLDOWN_KEY, 0);
       if (cooldownUntil > Date.now()) {

@@ -207,6 +207,14 @@ class Database:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_t1hz_ready_session ON telemetry_1hz (vin, ready_session_id)"
         )
+        # Measurement time is not insertion order: the car can upload old points offline.
+        sample_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(samples)")}
+        with self.transaction() as conn:
+            if "revision" not in sample_cols:
+                conn.execute("ALTER TABLE samples ADD COLUMN revision INTEGER")
+                conn.execute("UPDATE samples SET revision = rowid")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_samples_revision ON samples(revision)")
+
 
     def close(self) -> None:
         with self._lock:
@@ -484,9 +492,25 @@ class Database:
         sample["source"] = source
         payload = json.dumps(sample, ensure_ascii=False)
         self.execute(
-            "INSERT OR REPLACE INTO samples (vin, ts, source, json) VALUES (?, ?, ?, ?)",
+            """INSERT OR REPLACE INTO samples (vin, ts, source, json, revision)
+               VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(revision), 0) + 1 FROM samples))""",
             (vin, ts, source, payload),
         )
+
+    def sync_page(self, cursor: str | None, limit: int) -> tuple[list[dict[str, Any]], str, bool]:
+        # Seed a new client with the most recent measurements, then stream writes.
+        if not cursor or not cursor.startswith("r:"):
+            with self._lock:
+                top = self.query_one("SELECT COALESCE(MAX(revision), 0) AS rev FROM samples")
+                return self.list_samples_since(limit=limit), f"r:{top['rev']}", False
+        rev = int(cursor[2:])
+        rows = self.query_all(
+            "SELECT revision, json FROM samples WHERE revision > ? ORDER BY revision LIMIT ?",
+            (rev, limit + 1),
+        )
+        page = rows[:limit]
+        return ([json.loads(row["json"]) for row in page],
+                f"r:{page[-1]['revision'] if page else rev}", len(rows) > limit)
 
     def list_samples_since(self, since_ms: float | None = None, limit: int = 500) -> list[dict[str, Any]]:
         if since_ms is not None and since_ms > 0:

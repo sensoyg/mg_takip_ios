@@ -30,8 +30,6 @@ export function SetupScreen({
   onServerMode,
   onServerLogin,
   onServerConnectIsmart,
-  onServerDemoExit,
-  onDemo,
   onLogout,
   onBack,
 }: {
@@ -49,8 +47,6 @@ export function SetupScreen({
     usernameIsEmail: boolean;
     phoneCountryCode: string | null;
   }) => Promise<void>;
-  onServerDemoExit: () => Promise<void> | void;
-  onDemo: (mode: 'local' | 'server') => Promise<void> | void;
   onLogout: () => void;
   onBack?: () => void;
 }) {
@@ -70,12 +66,8 @@ export function SetupScreen({
   const looksLikeEmail = username.includes('@');
   const localState = getLocalState();
   const currentIsmart = localState.profile.ismart;
-  const demoActive = localState.settings.demo;
-  const localDemoActive = localState.profile.mode === 'local' && demoActive;
   const serverConnected =
     localState.profile.mode === 'server' && localState.profile.serverSyncedAt !== null;
-  const serverDemoActive = localState.profile.mode === 'server' && demoActive;
-  const demoHidden = mode === 'local' ? localDemoActive : serverDemoActive;
   const hasAccount = Boolean(
     localState.profile.email &&
       localState.profile.userId &&
@@ -153,33 +145,6 @@ export function SetupScreen({
     } catch (err) {
       setStatus(null);
       setError(err instanceof Error ? err.message : 'iSmart hesabı bağlanamadı.');
-    } finally {
-      setPending(null);
-    }
-  };
-
-  const exitServerDemo = async () => {
-    setPending('server-demo-exit');
-    setError(null);
-    setStatus('Demo modundan çıkılıyor…');
-    try {
-      await onServerDemoExit();
-      setStatus(null);
-    } catch (err) {
-      setStatus(null);
-      setError(err instanceof Error ? err.message : 'Demo modundan çıkılamadı.');
-    } finally {
-      setPending(null);
-    }
-  };
-
-  const startDemo = async () => {
-    setPending('demo');
-    setError(null);
-    try {
-      await onDemo(mode);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Demo başlatılamadı.');
     } finally {
       setPending(null);
     }
@@ -425,23 +390,6 @@ export function SetupScreen({
                     {pending === 'server' ? 'Bağlanıyor…' : 'Giriş yap ve bağlan'}
                   </button>
                 </form>
-              ) : serverDemoActive ? (
-                <>
-                  <div className="write-access-title">Demo modu etkin</div>
-                  <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                    Sunucu hesabınızda kişisel demo verileri gösteriliyor. Gerçek araç verilerine
-                    dönmek için demo modundan çıkın.
-                  </div>
-                  {status ? <div className="alert">{status}</div> : null}
-                  <button
-                    className="btn secondary"
-                    type="button"
-                    disabled={pending !== null}
-                    onClick={() => void exitServerDemo()}
-                  >
-                    {pending === 'server-demo-exit' ? 'Çıkılıyor…' : 'Demo modundan çık'}
-                  </button>
-                </>
               ) : (
                 <>
                   {!serverConnected ? (
@@ -534,37 +482,6 @@ export function SetupScreen({
                   </form>
                 </>
               )}
-            </div>
-          </section>
-        ) : null}
-
-        {!demoHidden ? (
-          <section className="card" style={{ marginTop: 16 }}>
-            <div className="form-stack">
-              <div className="write-access-title">
-                {mode === 'server' && hasServerSession
-                  ? 'iSmart bağlamadan demo hesabı'
-                  : 'Demoyu dene'}
-              </div>
-              <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                {mode === 'server' && hasServerSession
-                  ? 'Sunucudaki MG Takip hesabınızda, iSmart bağlamadan kişisel demo verilerini açın. Hesabınız korunur.'
-                  : hasAccount
-                    ? 'Giriş yaptığınız MG Takip hesabıyla, iSmart bağlamadan örnek MG4 verileriyle deneyin. Ayrı bir hesap oluşturmaz; hesabınız korunur.'
-                    : 'Kayıt olmadan örnek MG4 verileriyle deneyin. Veriler geçicidir; komutlar gerçek bir araca gönderilmez.'}
-              </div>
-              <button
-                className="btn secondary"
-                type="button"
-                disabled={pending !== null}
-                onClick={() => void startDemo()}
-              >
-                {pending === 'demo'
-                  ? 'Demo hazırlanıyor…'
-                  : mode === 'server' && hasServerSession
-                    ? 'Demo hesabını kullan'
-                    : 'Demoyu başlat'}
-              </button>
             </div>
           </section>
         ) : null}

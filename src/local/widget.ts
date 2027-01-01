@@ -70,9 +70,9 @@ function formatEta(minutes: number | null | undefined, nowMs = Date.now()): stri
 export function buildWidgetSnapshot(preferredVin?: string | null): WidgetSnapshot {
   const state = getLocalState();
   const profile = state.profile;
-  const isLocalDemo = profile.mode === 'local' && state.settings.demo;
+  if (state.settings.demo) return { empty: true };
   if (
-    (!profile.email && !profile.ismart && !isLocalDemo) ||
+    (!profile.email && !profile.ismart) ||
     (profile.mode === 'server' && profile.frozen)
   ) {
     return { empty: true };
@@ -82,7 +82,7 @@ export function buildWidgetSnapshot(preferredVin?: string | null): WidgetSnapsho
     return {
       empty: true,
       title: 'MG Takip',
-      message: isLocalDemo ? 'Demo aracı yok' : 'Araç bağlı değil',
+      message: 'Araç bağlı değil',
     };
   }
 
@@ -129,7 +129,7 @@ export function buildWidgetSnapshot(preferredVin?: string | null): WidgetSnapsho
     etaLabel: charging ? formatEta(chargeRemainingMin) : null,
     updatedAt:
       sample?.ts ?? profile.ismart?.lastLoginAt ?? profile.serverSyncedAt ?? null,
-    demo: isLocalDemo,
+    demo: false,
     profileMode: profile.mode,
     lockCommand,
     lockLabel: locked === 1 ? 'Kilidi aç' : 'Kilitle',
@@ -279,7 +279,7 @@ export function syncBackgroundSession(preferredVin?: string | null): void {
   const state = getLocalState();
   const profile = state.profile;
   const settings = getSettings();
-  const isLocalDemo = profile.mode === 'local' && settings.demo;
+  if (settings.demo) return;
   const vehicles = visibleVehicles();
   const savedVin = preferredVin || selectedVehicleVin() || metaGet<string>('widget.vin', '');
   const vehicle = vehicles.find((item) => item.vin === savedVin) ?? vehicles[0] ?? null;
@@ -295,7 +295,7 @@ export function syncBackgroundSession(preferredVin?: string | null): void {
     colourHex: vehicle ? resolveVehicleColorHex(vehicle.vin, vehicle.colour) : '#9aa7b4',
     allowWrite: settings.allowWrite,
     allowSensitive: settings.allowSensitive,
-    demo: isLocalDemo,
+    demo: false,
     targetSoc: sample?.targetSoc ?? null,
     baseUri: region?.baseUri ?? '',
     regionCode: region?.regionCode ?? 'tr',

@@ -259,6 +259,16 @@ export async function initLocalStore(): Promise<void> {
       vehicleImages:
         parsedVehicleImages && typeof parsedVehicleImages === 'object' ? parsedVehicleImages : {},
     };
+    state.vehicles = state.vehicles.filter(v => !/^DEMO/i.test(v.vin));
+    if (state.settings.demo || state.profile.userId === 'local-demo') {
+      state.profile = defaults.profile;
+      state.settings.demo = false;
+      state.vehicles = [];
+      state.commandJobs = [];
+      await dbSetKv(KV_KEYS.profile, JSON.stringify(state.profile));
+      await dbSetKv(KV_KEYS.settings, JSON.stringify(state.settings));
+      await dbSetKv(KV_KEYS.jobs, '[]');
+    }
     if (state.profile.serverSettings) {
       // Server mode keeps its own account settings; the local iSmart settings are separate.
     }

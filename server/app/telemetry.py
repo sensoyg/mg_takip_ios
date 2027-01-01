@@ -230,12 +230,17 @@ def _recompute_charge_summary(conn: Any, db: Database, cfg: ServerConfig, charge
     sohs = [float(r["soh_pct"]) for r in rows if r["soh_pct"] is not None]
     is_dc = 1 if any(int(r["is_dc"] or 0) == 1 for r in rows) or (powers and max(powers) > 22.0) else 0
 
-    # Trapezoidal integration of kW over dt (hours), allowing up to 2.1h sleep gaps within a merged session
+    # A long sleep gap can belong to one session without implying continuous power.
     energy_kwh = 0.0
     if len(rows) >= 2:
         for prev, curr in zip(rows, rows[1:]):
             dt_h = (float(curr["ts"]) - float(prev["ts"])) / 3_600_000.0
-            if 0 < dt_h <= 2.1:
+            if dt_h > 5 / 60:
+                if prev["soc"] is not None and curr["soc"] is not None:
+                    delta = max(0.0, float(curr["soc"]) - float(prev["soc"]))
+                    energy_kwh += delta * _vehicle_battery_capacity_kwh(conn, vin) / 100.0
+                continue
+            if dt_h > 0:
                 p0 = abs(float(prev["power_kw"])) if prev["power_kw"] is not None else 0.0
                 p1 = abs(float(curr["power_kw"])) if curr["power_kw"] is not None else 0.0
                 energy_kwh += ((p0 + p1) / 2.0) * dt_h
@@ -366,7 +371,7 @@ def _recompute_trip_summary(conn: Any, db: Database, cfg: ServerConfig, trip_id:
         unit_price = existing["unit_price_try"]
         cost_source = str(existing["cost_source"])
     else:
-        unit_price = compute_weighted_energy_price(db, cfg, vin)
+        unit_price = compute_weighted_energy_price(db, cfg, vin, at_ms=start_ts)
         cost_try = round(net_kwh * unit_price, 2) if net_kwh > 0 else 0.0
         cost_source = "weighted_avg"
 
@@ -599,6 +604,12 @@ def _find_or_create_trip_session(
     ).fetchall()
 
     for row in rows:
+        if ready_session_id and conn.execute(
+            """SELECT 1 FROM telemetry_1hz WHERE trip_id = ?
+               AND ready_session_id IS NOT NULL AND ready_session_id != ? LIMIT 1""",
+            (row["id"], ready_session_id),
+        ).fetchone():
+            continue
         cur_start = float(row["start_ts"])
         cur_end = float(row["end_ts"] if row["end_ts"] is not None else cur_start)
         if ts > cur_end and _trip_boundary_broken(conn, vin, cur_end, ts):
@@ -764,9 +775,14 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
                 continue
             end_ts = _normalize_ts_ms(_pick(raw_c, "endTs", "end_ts")) or start_ts
             existing = conn.execute(
-                "SELECT id FROM charges WHERE vin = ? AND ABS(start_ts - ?) <= 60000 LIMIT 1",
-                (raw_vin, start_ts),
+                """SELECT id, cost_override, source, point_count FROM charges
+                   WHERE vin = ? AND ABS(start_ts - ?) <= 60000
+                   ORDER BY ABS(start_ts - ?) LIMIT 1""",
+                (raw_vin, start_ts, start_ts),
             ).fetchone()
+            if existing and (existing["cost_override"] or existing["source"] == "mg4control"
+                             or existing["id"] in touched_charges or existing["point_count"]):
+                continue
             cid = str(existing["id"]) if existing else f"chg_{raw_vin[-6:]}_{int(start_ts)}"
             is_dc = int(_opt_int(_pick(raw_c, "isDc", "is_dc")) or 0)
             energy_kwh = _opt_float(_pick(raw_c, "energyKwh", "energy_kwh"))
@@ -854,7 +870,7 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
                 cost_source = "mg4control"
                 unit_val = round(cost_val / net_kwh, 4) if net_kwh and net_kwh > 0 else None
             else:
-                unit_val = compute_weighted_energy_price(db, cfg, raw_vin)
+                unit_val = compute_weighted_energy_price(db, cfg, raw_vin, at_ms=start_ts)
                 cost_val = round(net_kwh * unit_val, 2) if net_kwh and net_kwh > 0 else None
                 cost_source = "weighted_avg"
 
@@ -901,8 +917,14 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
         for tid in touched_trips:
             _recompute_trip_summary(conn, db, cfg, tid, raw_vin)
 
-    if touched_charges or imported_charges:
+    if imported_charges:
         recalculate_weighted_trips(db, cfg, raw_vin)
+    elif touched_charges:
+        # In-order charging cannot affect the thousands of trips that preceded it.
+        starts = [db.query_one("SELECT start_ts FROM charges WHERE id = ?", (cid,))
+                  for cid in touched_charges]
+        recalculate_weighted_trips(db, cfg, raw_vin,
+                                   since_ms=min(float(row["start_ts"]) for row in starts if row))
 
     # Emit 1-minute unified MgtSample records into `samples` so /api/mobile/sync sees live MG4Control data
     if latest_point is not None:
@@ -984,6 +1006,8 @@ def reconcile_fragmented_sessions(db: Database, cfg: ServerConfig) -> dict[str, 
                 cur = dict(r)
                 if (
                     prev_chg is not None
+                    and not prev_chg["cost_override"]
+                    and not cur["cost_override"]
                     and int(prev_chg.get("is_dc") or 0) == 0
                     and int(cur.get("is_dc") or 0) == 0
                 ):
@@ -1165,7 +1189,8 @@ def sanitize_vhal_placeholder_tyres(db: Database) -> dict[str, int]:
                 for key in tyre_keys:
                     payload[key] = None
                 conn.execute(
-                    "UPDATE samples SET json = ? WHERE vin = ? AND ts = ?",
+                    """UPDATE samples SET json = ?, revision = (SELECT MAX(revision) + 1 FROM samples)
+                       WHERE vin = ? AND ts = ?""",
                     (json.dumps(payload, ensure_ascii=False), row["vin"], row["ts"]),
                 )
                 sanitized_samples += 1

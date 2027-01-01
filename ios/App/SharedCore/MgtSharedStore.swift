@@ -277,7 +277,7 @@ public final class MgtSharedStore: @unchecked Sendable {
                   let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else {
                 return .placeholder
             }
-            return snap
+            return snap.demo == true ? .placeholder : snap
         }
     }
 
@@ -416,7 +416,7 @@ public final class MgtSharedStore: @unchecked Sendable {
                   let config = try? JSONDecoder().decode(BackgroundSessionConfig.self, from: plain) else {
                 return nil
             }
-            return config
+            return config.demo || config.vin.uppercased().hasPrefix("DEMO") ? nil : config
         }
     }
 

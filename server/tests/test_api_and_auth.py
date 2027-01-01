@@ -480,3 +480,24 @@ def test_startup_migrates_legacy_db_without_new_columns(tmp_path: Path) -> None:
     assert "ready_session_id" in t1hz_cols
     assert "idx_t1hz_ready_session" in idx_names
     assert chg_count == 1
+
+
+def test_revision_sync_opt_in_preserves_legacy_clients(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        login = client.post("/api/mobile/login", json={"email": "owner@example.com", "password": "strong-test-password"})
+        auth = {"Authorization": f"Bearer {login.json()['token']}"}
+        db = client.app.state.db
+        db.upsert_vehicle({"vin": VIN})
+        t = 1_800_000_000_000
+        db.upsert_sample({"vin": VIN, "ts": t, "soc": 50})
+        url = "/api/mobile/sync"
+        old = client.get(url, headers=auth).json()
+        assert old["cursor"] == str(t)
+        args = {"order": "revision", "since": old["cursor"]}
+        first = client.get(url, params=args, headers=auth).json()
+        assert first["cursor"].startswith("r:")
+        db.upsert_sample({"vin": VIN, "ts": t - 1000, "soc": 51})
+        args["since"] = first["cursor"]
+        late = client.get(url, params=args, headers=auth).json()
+        assert [s["soc"] for s in late["samples"]] == [51]
+        assert not late["hasMore"]

@@ -92,10 +92,9 @@ describe('vehicle location parsing and persistence', () => {
     expect(sentinel.lon).toBeNull();
   });
 
-  it('persists latest vehicle location even when saveLocations is false and reads demo coordinates', async () => {
+  it('persists latest vehicle location even when saveLocations is false and isolates vehicles', async () => {
     const store = await import('../src/local/store');
     const repo = await import('../src/local/repo');
-    const demo = await import('../src/local/demo');
 
     store.saveSettings({ saveLocations: false });
     repo.saveVehicleLocation('REALVIN000000001', {
@@ -113,9 +112,7 @@ describe('vehicle location parsing and persistence', () => {
     expect(latest?.lon).toBeCloseTo(29.0275, 4);
     expect(latest?.heading).toBe(180);
 
-    await demo.startLocalDemo();
-    const demoLoc = repo.latestVehicleLocation('DEMOMG4000000001');
-    expect(demoLoc).not.toBeNull();
-    expect(isValidGpsCoordinate(demoLoc?.lat, demoLoc?.lon)).toBe(true);
+    expect(repo.latestVehicleLocation('UNRELATED')).toBeNull();
+    expect(isValidGpsCoordinate(latest?.lat, latest?.lon)).toBe(true);
   });
 });
