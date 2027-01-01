@@ -1,5 +1,18 @@
 # MG Takip
 
+## 1.2.1 · Sunucu ve iOS (21) / MG4Control 2.7.3.1 (30)
+
+- AC şarj detayında SoC ve zaman görünümleri ayrıldı. SoC gruplarında aktif gücün medyanı kullanılıyor. iOS grafiklerinde aynı zaman damgasındaki örnekler birleştiriliyor ve çizgiler grafik alanıyla sınırlanıyor.
+- Sunucuda LTTB örnekleme sınırları düzeltildi. Araç ünitesi uyurken oluşan şarj boşlukları, 120 saniyelik yakınlık eşiğiyle uygun iSmart kayıtlarından tamamlanıyor.
+- `0x2160f43c` AC giriş akımıdır. MG4Control artık bu değeri batarya sıcaklığı olarak göndermiyor. Sunucu eski sürümlerin (≤ 2.7.3.0) hatalı alanını HTTP ve WebSocket üzerinden süzüyor. İlk açılışta sunucu ve iOS hatalı geçmiş değerleri temizliyor. Eksik sıcaklık arayüzde gizleniyor.
+- Önce [yedekli sunucu güncellemesini](../AI_HANDOFF.md#8-oracle-cloud-sunucu-operasyon-rehberi) uygulayın. Ardından SideStore ve araç OTA güncellemelerini kontrol edin.
+
+### Açık gözlem · Widget ve şarj canlı etkinliği
+
+Uygulamayı açmadan değerlerin eski kaldığı bildirildi. WidgetKit şarjda 5, diğer durumlarda 15 dakika sonrasını talep ediyor. Oturuma erişemezse veya 8 saniye zaman aşımlı istek başarısız olursa önceki kayıt kalıyor. Arka plan görevi en erken 15 dakika sonrasına planlanıyor. iOS çalışma zamanını belirliyor. Canlı etkinlik `pushType: nil` ile başlıyor. 30 dakikalık `staleDate` yeni veri çekmiyor.
+
+Cihazda sunucu ölçüm zamanını, son başarılı arka plan yenilemesini ve kart değerlerini karşılaştırın. Paylaşılan oturum erişimi ve ağ hatalarını kişisel veri kaydetmeden kontrol edin. Kesin neden henüz doğrulanmadı.
+
 ## 1.2.0 · Sunucu ve iOS / MG4Control 2.7.3.0 (29)
 
 - İsteğe bağlı (izleyici odaklı) 1 Hz canlı akış eklendi: araç `WS /api/ingest/mg4control/ws` (`X-Device-Key`, yalnızca `online` flavor'da `okhttp:4.12.0`), iOS/web ise `WS /api/v1/live/ws` (Bearer token) üzerinden bağlanır. En az 1 izleyici varken araç saniyede bir bellek içi `live_hub`'a canlı `live_frame` gönderir (SQLite saniyede bir yazılmaz); izleyici yokken mevcut SQLite kuyruğu ve 15–30 sn HTTP toplu yükleme sürer.

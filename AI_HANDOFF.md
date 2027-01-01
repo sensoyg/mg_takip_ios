@@ -1,6 +1,6 @@
 # MG Takip — Yapay Zeka Devir Teslim ve Proje El Kitabı (`AI_HANDOFF.md`)
 
-> **Son Güncelleme:** 2027-01-01 (`sensoyg/mg_takip_ios` `bce1dcb` / iOS `v1.2.1` build 21 · `sensoyg/MG4Control_modified` `ec07850a` / `v2.7.3.1` versionCode 30)
+> **Son Güncelleme:** 2027-01-02 (`sensoyg/mg_takip_ios` `bce1dcb` / iOS `v1.2.1` build 21 · `sensoyg/MG4Control_modified` `ec07850a` / `v2.7.3.1` versionCode 30)
 > **Durum:** Tek doğruluk kaynağı (Single Source of Truth). Eski [ARCHITECTURE.md](ARCHITECTURE.md) hibrit/Capacitor döneminden kalmadır; güncel mimari ve operasyon detayları için **bu dosyayı** esas alın.
 
 ---
@@ -249,14 +249,15 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
   ```powershell
   ssh -o ServerAliveInterval=30 -i "$env:USERPROFILE\Downloads\mg.key" opc@<SUNUCU_IP>
   ```
-- **2. Adım — VM İçinde Güncelleme (SELinux etiketi dâhil):**
+- **2. Adım — Çalışan sunucuda yedekli güncelleme** (ilk kurulum için kullanılmaz)
+
+  WAL modunda yalnız ana dosyayı kopyalamak son kayıtları atlayabilir. Aşağıdaki komut çalışan API konteynerinde SQLite Backup API ile tutarlı bir kopya oluşturur. Kaynak açılamazsa, yedekleme veya bütünlük denetimi başarısız olursa güncelleme durur.
+
   ```bash
-  cd ~/mg_takip_ios && git pull origin main && cd server && sudo chcon -Rt container_file_t data Caddyfile && docker compose up -d --build
+  cd ~/mg_takip_ios/server && sudo chcon -Rt container_file_t data Caddyfile && docker compose exec -T api python -c 'import sqlite3,tempfile,os,sys; src=sqlite3.connect("file:/data/mgtakip-server.sqlite?mode=ro",uri=True); src.execute("SELECT 1 FROM users LIMIT 1"); fd,path=tempfile.mkstemp(dir="/data/backups",prefix="pre-update-",suffix=".sqlite"); os.close(fd); dst=sqlite3.connect(path); src.backup(dst); src.close(); result=dst.execute("PRAGMA integrity_check").fetchall(); dst.close(); result==[("ok",)] or sys.exit(1); print("OK",path)' && git pull --ff-only origin main && sudo chcon -Rt container_file_t data Caddyfile && docker compose up -d --build && docker compose logs --tail=25 api
   ```
-- **Alternatif — PowerShell Tek Komutla Güncelleme:**
-  ```powershell
-  ssh -o ServerAliveInterval=30 -i "$env:USERPROFILE\Downloads\mg.key" opc@<SUNUCU_IP> "cd ~/mg_takip_ios && git pull origin main && cd server && sudo chcon -Rt container_file_t data Caddyfile && docker compose up -d --build"
-  ```
+
+  Yalnızca `OK` ile yazdırılan yolu kullanın. VM'deki `server/data/backups/pre-update-*.sqlite` dosyası sıkıştırılmamıştır. Aşağıdaki `gunzip` işlemi sadece günlük gzip yedekleri içindir. Manuel kopyalar otomatik silinmez. Disk alanını kontrol edin ve yedeği güvenli bir yerde saklayın.
 - **Sağlık & Log Kontrolü:**
   ```bash
   cd ~/mg_takip_ios/server && docker compose ps && docker compose logs --tail=40 api && curl -s https://<YOUR-DOMAIN>/healthz
@@ -377,13 +378,16 @@ PY
   - **Doğrulama:** `pytest server/tests -v` **89 passed**, `node --check server/app/web/app.js` OK, `npm run typecheck && npm test` **5 dosya, 16 passed**, araç PNG RGBA/alpha **4/4**, Swift parantez dengesi **8/8**, `check-permissions.sh` OK, offline Gradle `BUILD SUCCESSFUL`.
   - **CI doğrulama (5/5 yeşil):** `Server Checks` (`53210827587`), `Build MG Takip iOS IPA` (`53210827665`, 7m32s, `MG-Takip-iOS-1.2.1-b21.ipa` 8.724.191 B HTTP/2 200), `MG4Control` `Security` (`53210502542`), `Tests` (`53210502579`, 12m35s), `Release v2.7.3.1` (`53210502641`, `MG4Control-online-2.7.3.1.apk` 9.712.441 B & `MG4Control-secure-2.7.3.1-offline.apk` 9.327.511 B, HTTP/2 200, v1+v2+v3 `c8a2e9bccf...`).
 
+- **2027-01-02 (belge güncellemesi):** Bölüm 8 ve 13’te WAL uyumlu çevrimiçi yedek ve bütünlük denetimi eklendi. [Kararlılık notları](docs/STABILITY.md) güncellendi. Uygulama sürümleri değişmedi.
+
 ---
 
 ## 13. Sonraki Adımlar / Açık Bekleyen İşler
 
 1. **Yükseltme Sırası ve Saha Doğrulaması:**
-   - **1) Oracle Cloud Sunucusu (Önce Yedek!):** Bölüm 8'deki PowerShell SSH komutuyla bağlanıp `cp data/mgtakip-server.sqlite "data/mgtakip-server.sqlite.bak-$(date +%F-%H%M)"` yedeğini alın, ardından `git pull origin main && cd server && sudo chcon -Rt container_file_t data Caddyfile && docker compose up -d --build` ile `v1.2.1`'e güncelleyin (ilk açılışta hatalı `battTempC` değerleri otomatik temizlenir).
+   - **1) Oracle Cloud Sunucusu:** Bölüm 8’deki yedekli güncelleme akışını kullanın. İlk açılışta hatalı sıcaklık kayıtları temizlenir.
    - **2) iPhone (`v1.2.1` build 21):** SideStore kaynağını yenileyip `v1.2.1` kurun; `AC Şarj Detayı` üzerinde `SoC | Zaman` eğrisinin düzgün çizildiğini ve boş batarya sıcaklığı kart/satırlarının gizlendiğini doğrulayın.
    - **3) Araç (`MG4Control v2.7.3.1`, `versionCode = 30`):** Araç içi OTA ile güncelleyin; artık `0x2160f43c` (AC giriş akımı) batarya sıcaklığı olarak gönderilmez.
-2. **İleri Dönem Fikir (Başlanmadı):**
+2. **Widget ve şarj canlı etkinliği:** Uygulama açılana kadar eski veri gösterildiği bildirildi. [Cihazda doğrulama adımları](docs/STABILITY.md) bekliyor. Widget zamanlaması ve arka plan görevleri fırsatçı çalışır. Canlı etkinlik için APNs güncellemesi yapılandırılmamış.
+3. **İleri Dönem Fikir (Başlanmadı):**
    - BLE dijital anahtar (önce SAIC/MG4 BLE protokolü ve iOS arka plan kısıtları açısından fizibilite değerlendirmesi gerekir).

@@ -105,10 +105,4 @@ docker compose start api
 
 ## 6. Güncelleme
 
-```bash
-cd mg_takip_ios
-git pull origin main
-cd server
-docker compose up -d --build
-```
-`./data` klasörü korunduğu için kayıtlarınız, ayarlarınız ve cihaz anahtarlarınız kaybolmaz.
+Çalışan sunucu için [Bölüm 8’deki yedekli güncelleme komutunu](../AI_HANDOFF.md#8-oracle-cloud-sunucu-operasyon-rehberi) kullanın. WAL modunda açık veritabanını tek dosya olarak kopyalamayın. Komut SQLite Backup API ile yedek alır ve bütünlük denetimi başarısız olursa güncellemeyi durdurur. Manuel `pre-update-*.sqlite` kopyaları sıkıştırılmamıştır ve günlük yedeklerin saklama sınırına dahil değildir.
