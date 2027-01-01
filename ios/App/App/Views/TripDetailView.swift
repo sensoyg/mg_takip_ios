@@ -390,7 +390,7 @@ struct TripDetailView: View {
                         endPoint: .bottom
                     )
                 )
-                .interpolationMethod(.monotone)
+                .interpolationMethod(.linear)
             }
 
             ForEach(seriesData) { item in
@@ -401,7 +401,7 @@ struct TripDetailView: View {
                 )
                 .foregroundStyle(item.metric.color)
                 .lineStyle(StrokeStyle(lineWidth: item.metric == primaryMetric ? 2.5 : 2.0, lineJoin: .round))
-                .interpolationMethod(.monotone)
+                .interpolationMethod(.linear)
             }
 
             if let pt = scrubbedPoint {
@@ -453,6 +453,9 @@ struct TripDetailView: View {
                     .foregroundStyle(CarTheme.textTertiary)
             }
         }
+        .chartPlotStyle { plotArea in
+            plotArea.clipped()
+        }
         .chartOverlay { proxy in
             GeometryReader { geo in
                 Rectangle()
@@ -483,6 +486,7 @@ struct TripDetailView: View {
             }
         }
         .frame(height: 220)
+        .clipped()
         .padding(.vertical, 8)
         .padding(.horizontal, 6)
         .carSurface(cornerRadius: 16)
@@ -490,9 +494,10 @@ struct TripDetailView: View {
 
     private var metricPillsBar: some View {
         let available = availableMetrics
+        let shownMetrics = TripChartMetric.allCases.filter { $0 != .battTemp || available.contains(.battTemp) }
         return ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                ForEach(TripChartMetric.allCases) { metric in
+                ForEach(shownMetrics) { metric in
                     let isActive = activeMetrics.contains(metric)
                     let hasData = available.contains(metric)
                     Button {

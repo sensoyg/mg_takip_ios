@@ -436,39 +436,44 @@ struct HistoryPoint: Identifiable, Equatable {
 
     static func deduplicateMonotonic(_ raw: [HistoryPoint]) -> [HistoryPoint] {
         guard !raw.isEmpty else { return [] }
-        let sorted = raw.sorted { $0.ts < $1.ts }
+        let sorted = raw.filter { $0.ts.isFinite && $0.ts > 0 }.sorted { $0.ts < $1.ts }
         var out: [HistoryPoint] = []
         out.reserveCapacity(sorted.count)
-        var lastId: Int64 = Int64.min
-        var lastDateMs: Double = -Double.greatestFiniteMagnitude
         for pt in sorted {
-            guard pt.ts.isFinite, pt.ts > 0 else { continue }
-            var adjustedMs = pt.ts
-            if adjustedMs <= lastDateMs {
-                adjustedMs = lastDateMs + 1.0
-            }
-            var adjustedId = Int64(adjustedMs.rounded())
-            if adjustedId <= lastId {
-                adjustedId = lastId + 1
-            }
-            lastDateMs = adjustedMs
-            lastId = adjustedId
-            out.append(
-                HistoryPoint(
-                    id: adjustedId,
-                    ts: adjustedMs,
-                    date: Date(timeIntervalSince1970: adjustedMs / 1000.0),
-                    lat: pt.lat,
-                    lon: pt.lon,
-                    heading: pt.heading,
-                    altitudeM: pt.altitudeM,
-                    speedKmh: pt.speedKmh,
-                    powerKw: pt.powerKw,
-                    soc: pt.soc,
-                    battTempC: pt.battTempC,
-                    outsideTempC: pt.outsideTempC
+            let bucketId = Int64(pt.ts.rounded())
+            if let prev = out.last, prev.id == bucketId {
+                out[out.count - 1] = HistoryPoint(
+                    id: bucketId,
+                    ts: pt.ts,
+                    date: Date(timeIntervalSince1970: pt.ts / 1000.0),
+                    lat: pt.lat ?? prev.lat,
+                    lon: pt.lon ?? prev.lon,
+                    heading: pt.heading ?? prev.heading,
+                    altitudeM: pt.altitudeM ?? prev.altitudeM,
+                    speedKmh: pt.speedKmh ?? prev.speedKmh,
+                    powerKw: pt.powerKw ?? prev.powerKw,
+                    soc: pt.soc ?? prev.soc,
+                    battTempC: pt.battTempC ?? prev.battTempC,
+                    outsideTempC: pt.outsideTempC ?? prev.outsideTempC
                 )
-            )
+            } else {
+                out.append(
+                    HistoryPoint(
+                        id: bucketId,
+                        ts: pt.ts,
+                        date: Date(timeIntervalSince1970: pt.ts / 1000.0),
+                        lat: pt.lat,
+                        lon: pt.lon,
+                        heading: pt.heading,
+                        altitudeM: pt.altitudeM,
+                        speedKmh: pt.speedKmh,
+                        powerKw: pt.powerKw,
+                        soc: pt.soc,
+                        battTempC: pt.battTempC,
+                        outsideTempC: pt.outsideTempC
+                    )
+                )
+            }
         }
         return out
     }

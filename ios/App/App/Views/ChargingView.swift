@@ -516,12 +516,14 @@ struct ChargingView: View {
                             y: .value("kW", kw)
                         )
                         .foregroundStyle(CarTheme.charging)
-                        .interpolationMethod(.monotone)
+                        .interpolationMethod(.linear)
                     }
                 }
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
+                .chartPlotStyle { $0.clipped() }
                 .frame(height: 36)
+                .clipped()
             }
 
             HStack(spacing: 8) {
@@ -689,7 +691,7 @@ private struct ChargeCompareSheet: View {
                                 )
                                 .foregroundStyle(by: .value("Oturum", pt.series))
                                 .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
-                                .interpolationMethod(.monotone)
+                                .interpolationMethod(.linear)
                             }
                             .chartForegroundStyleScale([
                                 "Şarj A": CarTheme.charging,
@@ -723,7 +725,9 @@ private struct ChargeCompareSheet: View {
                                 }
                             }
                             .chartLegend(position: .bottom, spacing: 12)
+                            .chartPlotStyle { $0.clipped() }
                             .frame(height: 240)
+                            .clipped()
                         }
                     }
                     .padding(16)
@@ -762,11 +766,13 @@ private struct ChargeCompareSheet: View {
                                 a.avgKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—",
                                 b.avgKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—"
                             )
-                            compareRow(
-                                "Bat. Sıc. Maks",
-                                a.battTempMaxC.map { "\(CarFormatters.decimal($0, digits: 1))°C" } ?? "—",
-                                b.battTempMaxC.map { "\(CarFormatters.decimal($0, digits: 1))°C" } ?? "—"
-                            )
+                            if a.battTempMaxC != nil || b.battTempMaxC != nil {
+                                compareRow(
+                                    "Bat. Sıc. Maks",
+                                    a.battTempMaxC.map { "\(CarFormatters.decimal($0, digits: 1))°C" } ?? "—",
+                                    b.battTempMaxC.map { "\(CarFormatters.decimal($0, digits: 1))°C" } ?? "—"
+                                )
+                            }
                             compareRow(
                                 "Maliyet",
                                 HistoryFormatters.tryText(a.costTry),

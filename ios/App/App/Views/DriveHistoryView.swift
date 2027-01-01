@@ -158,12 +158,14 @@ struct DriveHistoryView: View {
                             y: .value("km/s", speed)
                         )
                         .foregroundStyle(CarTheme.textPrimary.opacity(0.75))
-                        .interpolationMethod(.monotone)
+                        .interpolationMethod(.linear)
                     }
                 }
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
+                .chartPlotStyle { $0.clipped() }
                 .frame(height: 30)
+                .clipped()
             }
         }
         .padding(14)

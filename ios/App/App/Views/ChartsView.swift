@@ -337,6 +337,10 @@ struct ChartsView: View {
         store.currentSamples.contains { ($0.fuelPct ?? 0) > 0 || ($0.fuelRangeKm ?? 0) > 0 }
     }
 
+    private var hasBattTempData: Bool {
+        store.currentSamples.contains { $0.battTempC != nil }
+    }
+
     private var activeScrubTs: Double? {
         guard let scrubDate else { return nil }
         let targetMs = scrubDate.timeIntervalSince1970 * 1000.0
@@ -350,6 +354,9 @@ struct ChartsView: View {
             if metric == .fuelPct || metric == .fuelRangeKm {
                 return hasFuelData
             }
+            if metric == .battTempC && !hasBattTempData {
+                return false
+            }
             if metric == .windowsOpen && isComfort {
                 return false
             }
@@ -362,9 +369,20 @@ struct ChartsView: View {
 
     private var filteredSamples: [MgtSample] {
         let cutoff = Date().timeIntervalSince1970 * 1000.0 - Double(selectedRange.rawValue) * 86_400_000.0
-        return store.currentSamples
-            .filter { $0.ts >= cutoff }
+        let sorted = store.currentSamples
+            .filter { $0.ts >= cutoff && $0.ts.isFinite }
             .sorted { $0.ts < $1.ts }
+        var out: [MgtSample] = []
+        out.reserveCapacity(sorted.count)
+        for sample in sorted {
+            let bucket = Int64(sample.ts.rounded())
+            if let last = out.last, Int64(last.ts.rounded()) == bucket {
+                out[out.count - 1] = sample
+            } else {
+                out.append(sample)
+            }
+        }
+        return out
     }
 
     private var isNormalized: Bool {
@@ -599,7 +617,7 @@ struct ChartsView: View {
                 )
                 .foregroundStyle(by: .value("Seri", pt.series))
                 .lineStyle(StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
-                .interpolationMethod(.monotone)
+                .interpolationMethod(.linear)
             }
 
             if let selectedTs {
@@ -630,13 +648,18 @@ struct ChartsView: View {
                 }
             }
         }
+        .chartPlotStyle { plotArea in
+            plotArea.clipped()
+        }
 
         if zoomFactor > 1.0 {
             base
                 .chartScrollableAxes(.horizontal)
                 .chartXVisibleDomain(length: visibleDomainLength)
+                .clipped()
         } else {
             base
+                .clipped()
         }
     }
 

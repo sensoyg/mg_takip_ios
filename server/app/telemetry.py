@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import bisect
 import csv
 import io
 import json
 import logging
 import math
+import re
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -735,7 +737,31 @@ def _find_or_create_trip_session(
     return session_id
 
 
-def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound_vin: str | None = None) -> dict[str, Any]:
+_VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)$", re.IGNORECASE)
+LEGACY_BATT_TEMP_MAX_VERSION = (2, 7, 3, 0)
+
+
+def _is_legacy_batt_temp_version(version: Any) -> bool:
+    if not isinstance(version, str):
+        return False
+    raw = version.strip()
+    if not raw:
+        return False
+    match = _VERSION_RE.fullmatch(raw)
+    if not match:
+        return False
+    parts = tuple(int(p) for p in match.group(1).split("."))
+    return bool(parts) and parts <= LEGACY_BATT_TEMP_MAX_VERSION
+
+
+def ingest_batch(
+    db: Database,
+    cfg: ServerConfig,
+    payload: dict[str, Any],
+    bound_vin: str | None = None,
+    *,
+    strip_batt_temp: bool = False,
+) -> dict[str, Any]:
     raw_vin = str(payload.get("vin") or bound_vin or "").strip().upper()
     if not raw_vin:
         raise ValueError("VIN is required")
@@ -751,6 +777,9 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
 
     raw_points = payload.get("points") if isinstance(payload.get("points"), list) else []
     points = [p for raw in raw_points if isinstance(raw, dict) and (p := normalize_point(raw)) is not None]
+    if strip_batt_temp or _is_legacy_batt_temp_version(payload.get("appVersion") or payload.get("version")):
+        for p in points:
+            p["batt_temp_c"] = None
     points.sort(key=lambda p: p["ts"])
 
     touched_trips: set[str] = set()
@@ -1334,6 +1363,102 @@ def sanitize_vhal_placeholder_tyres(db: Database) -> dict[str, int]:
     return {"sanitizedTyreRows": sanitized_rows, "sanitizedTyreSamples": sanitized_samples}
 
 
+def sanitize_mislabelled_batt_temp(db: Database) -> dict[str, int]:
+    """One-time cleanup for MG4Control <= 2.7.3.0 reading AC input amps (0x2160f43c) as battTempC."""
+    if db.get_kv("migration.sanitize_mislabelled_batt_temp_v1") == "1":
+        return {"telemetryRows": 0, "charges": 0, "trips": 0, "rollups": 0, "samples": 0}
+
+    telemetry_rows = 0
+    charges_rows = 0
+    trips_rows = 0
+    rollups_rows = 0
+    samples_rows = 0
+
+    with db.transaction() as conn:
+        cur = conn.execute("UPDATE telemetry_1hz SET batt_temp_c = NULL WHERE batt_temp_c IS NOT NULL")
+        telemetry_rows = max(0, int(cur.rowcount or 0))
+
+        cur = conn.execute(
+            """
+            UPDATE charges
+            SET batt_temp_start_c = NULL, batt_temp_end_c = NULL, batt_temp_max_c = NULL
+            WHERE batt_temp_start_c IS NOT NULL OR batt_temp_end_c IS NOT NULL OR batt_temp_max_c IS NOT NULL
+            """
+        )
+        charges_rows = max(0, int(cur.rowcount or 0))
+
+        cur = conn.execute("UPDATE trips SET batt_temp_avg_c = NULL WHERE batt_temp_avg_c IS NOT NULL")
+        trips_rows = max(0, int(cur.rowcount or 0))
+
+        rollup_records = conn.execute(
+            "SELECT id, state FROM session_rollups WHERE state LIKE '%batt_temp_c%'"
+        ).fetchall()
+        for row in rollup_records:
+            try:
+                state = json.loads(str(row["state"]))
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(state, dict):
+                continue
+            changed = False
+            for section in ("first", "last", "sums", "counts", "maxima"):
+                bucket = state.get(section)
+                if isinstance(bucket, dict) and "batt_temp_c" in bucket:
+                    bucket.pop("batt_temp_c", None)
+                    changed = True
+            if changed:
+                conn.execute(
+                    "UPDATE session_rollups SET state = ? WHERE id = ?",
+                    (json.dumps(state), row["id"]),
+                )
+                rollups_rows += 1
+
+        sample_records = conn.execute(
+            "SELECT vin, ts, json FROM samples WHERE source = 'mg4control' AND json LIKE '%battTempC%'"
+        ).fetchall()
+        for row in sample_records:
+            try:
+                payload = json.loads(str(row["json"]))
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            sensor_ts = payload.get("sensorTs")
+            has_ts = isinstance(sensor_ts, dict) and "battTempC" in sensor_ts
+            if payload.get("battTempC") is not None or has_ts:
+                payload["battTempC"] = None
+                if has_ts:
+                    sensor_ts.pop("battTempC", None)
+                conn.execute(
+                    """UPDATE samples SET json = ?, revision = (SELECT COALESCE(MAX(revision), 0) + 1 FROM samples)
+                       WHERE vin = ? AND ts = ?""",
+                    (json.dumps(payload, ensure_ascii=False), row["vin"], row["ts"]),
+                )
+                samples_rows += 1
+
+        conn.execute(
+            "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+            ("migration.sanitize_mislabelled_batt_temp_v1", "1"),
+        )
+
+    if any((telemetry_rows, charges_rows, trips_rows, rollups_rows, samples_rows)):
+        logger.info(
+            "Sanitized mislabelled batt_temp readings: telemetry_1hz=%d charges=%d trips=%d rollups=%d samples=%d",
+            telemetry_rows,
+            charges_rows,
+            trips_rows,
+            rollups_rows,
+            samples_rows,
+        )
+    return {
+        "telemetryRows": telemetry_rows,
+        "charges": charges_rows,
+        "trips": trips_rows,
+        "rollups": rollups_rows,
+        "samples": samples_rows,
+    }
+
+
 def downsample_lttb(points: list[dict[str, Any]], value_key: str, threshold: int = 300) -> list[dict[str, Any]]:
     n = len(points)
     if threshold >= n or threshold <= 2:
@@ -1342,11 +1467,14 @@ def downsample_lttb(points: list[dict[str, Any]], value_key: str, threshold: int
     bucket_size = (n - 2) / (threshold - 2)
     a = 0
     for i in range(threshold - 2):
-        start = int(math.floor((i + 1) * bucket_size)) + 1
-        end = int(math.floor((i + 2) * bucket_size)) + 1
-        end = min(end, n)
+        start = int(math.floor(i * bucket_size)) + 1
+        end = min(int(math.floor((i + 1) * bucket_size)) + 1, n - 1)
+        if start >= end:
+            continue
         avg_start = end
-        avg_end = min(int(math.floor((i + 3) * bucket_size)) + 1, n)
+        avg_end = min(int(math.floor((i + 2) * bucket_size)) + 1, n)
+        if avg_start >= avg_end:
+            avg_start, avg_end = n - 1, n
         avg_x = avg_y = 0.0
         avg_len = max(1, avg_end - avg_start)
         for j in range(avg_start, avg_end):
@@ -1528,6 +1656,52 @@ def get_charge_detail(db: Database, charge_id: str, max_points: int = 360) -> di
         }
         for r in raw_rows
     ]
+    existing_ts = sorted(float(p["ts"]) for p in pts if p.get("ts") is not None)
+    start_ts = float(row["start_ts"])
+    end_ts = float(row["end_ts"] if row["end_ts"] is not None else start_ts)
+    sample_rows = db.query_all(
+        """
+        SELECT ts, json FROM samples
+        WHERE vin = ? AND ts >= ? AND ts <= ? AND source != 'mg4control'
+        ORDER BY ts ASC
+        """,
+        (row["vin"], start_ts, end_ts),
+    )
+    if sample_rows:
+        for sr in sample_rows:
+            s_ts = float(sr["ts"])
+            if existing_ts:
+                idx = bisect.bisect_left(existing_ts, s_ts)
+                near_prev = idx > 0 and (s_ts - existing_ts[idx - 1]) <= 120_000.0
+                near_next = idx < len(existing_ts) and (existing_ts[idx] - s_ts) <= 120_000.0
+                if near_prev or near_next:
+                    continue
+            try:
+                payload = json.loads(str(sr["json"]))
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if _strict_flag_01(payload.get("charging")) != 1:
+                continue
+            soc = _opt_float(payload.get("soc"))
+            power_kw = _opt_float(payload.get("chargingPowerKw"))
+            if soc is None or not (0.0 <= soc <= 100.0):
+                continue
+            if power_kw is None or abs(power_kw) <= 0.05:
+                continue
+            pts.append(
+                {
+                    "ts": s_ts,
+                    "soc": soc,
+                    "powerKw": abs(power_kw),
+                    "voltageV": _opt_float(payload.get("chargingVoltageV")),
+                    "currentA": _opt_float(payload.get("chargingCurrentA")),
+                    "battTempC": _opt_float(payload.get("battTempC")),
+                    "outsideTempC": _opt_float(payload.get("extTempC")),
+                }
+            )
+        pts.sort(key=lambda p: float(p["ts"]))
     return {"charge": _charge_dict(row), "points": downsample_lttb(pts, "powerKw", max_points)}
 
 

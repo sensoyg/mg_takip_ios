@@ -562,13 +562,16 @@
     $("btn-charge-csv").disabled = false;
 
     const strip = $("charge-metrics");
-    strip.replaceChildren(
+    const metrics = [
       metricCell("Enerji", fmtNum(c.energyKwh, 2, "kWh")),
       metricCell("Tepe / Ort.", `${fmtNum(c.peakKw, 1)} / ${fmtNum(c.avgKw, 1, "kW")}`),
       metricCell("SoC", `%${Math.round(c.startSoc ?? 0)} → %${Math.round(c.endSoc ?? 0)}`),
-      metricCell("Batarya °C", `${fmtNum(c.battTempStartC, 0)} → ${fmtNum(c.battTempMaxC, 0, "°C")}`),
-      metricCell("Maliyet", `${fmtNum(c.costTry, 2, "TL")} (${fmtNum(c.unitPriceTry, 2)})`)
-    );
+    ];
+    if (c.battTempStartC !== null && c.battTempStartC !== undefined || c.battTempMaxC !== null && c.battTempMaxC !== undefined) {
+      metrics.push(metricCell("Batarya °C", `${fmtNum(c.battTempStartC, 0)} → ${fmtNum(c.battTempMaxC, 0, "°C")}`));
+    }
+    metrics.push(metricCell("Maliyet", `${fmtNum(c.costTry, 2, "TL")} (${fmtNum(c.unitPriceTry, 2)})`));
+    strip.replaceChildren(...metrics);
 
     if (state.compareChargeId && state.compareChargeId !== chargeId) {
       const comp = await api(`/api/v1/charges/compare?a=${encodeURIComponent(chargeId)}&b=${encodeURIComponent(state.compareChargeId)}`);
@@ -587,10 +590,50 @@
     ]);
   }
 
+  function _median(vals) {
+    const s = [...vals].sort((a, b) => a - b);
+    const mid = Math.floor(s.length / 2);
+    return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+  }
+
+  function binChargePointsBySoc(rawPoints) {
+    const buckets = new Map();
+    for (const p of rawPoints) {
+      if (p.soc === null || p.soc === undefined || !Number.isFinite(p.soc)) continue;
+      if (p.powerKw === null || p.powerKw === undefined || !Number.isFinite(p.powerKw) || p.powerKw < 0) continue;
+      const socBin = Math.max(0, Math.min(100, Math.round(p.soc)));
+      let b = buckets.get(socBin);
+      if (!b) {
+        b = { soc: socBin, kw: [], temps: [], ts: [] };
+        buckets.set(socBin, b);
+      }
+      b.kw.push(p.powerKw);
+      if (p.battTempC !== null && p.battTempC !== undefined && Number.isFinite(p.battTempC)) {
+        b.temps.push(p.battTempC);
+      }
+      if (p.ts !== null && p.ts !== undefined && Number.isFinite(p.ts)) {
+        b.ts.push(p.ts);
+      }
+    }
+    return [...buckets.values()]
+      .sort((a, b) => a.soc - b.soc)
+      .map((b) => {
+        const activeKw = b.kw.filter((v) => v > 0.2);
+        const usedKw = activeKw.length ? activeKw : b.kw;
+        const sortedTs = [...b.ts].sort((a, c) => a - c);
+        return {
+          soc: b.soc,
+          powerKw: _median(usedKw),
+          battTempC: b.temps.length ? b.temps.reduce((sum, v) => sum + v, 0) / b.temps.length : null,
+          ts: sortedTs.length ? sortedTs[Math.floor(sortedTs.length / 2)] : null,
+        };
+      });
+  }
+
   function renderChargeSingleChart(points) {
     const box = $("charge-chart");
     box.replaceChildren();
-    const valid = points.filter((p) => p.soc !== null && p.powerKw !== null);
+    const valid = binChargePointsBySoc(points);
     if (valid.length < 2) {
       box.append(el("div", { class: "empty-state", text: "Eğri çizmek için yeterli SoC/kW verisi yok." }));
       return;
@@ -653,7 +696,14 @@
       cursorLine.setAttribute("x1", sx(best.soc).toFixed(1));
       cursorLine.setAttribute("x2", sx(best.soc).toFixed(1));
       cursorLine.setAttribute("visibility", "visible");
-      $("charge-readout").textContent = `SoC: %${fmtNum(best.soc, 1)} · Güç: ${fmtNum(best.powerKw, 1, "kW")} · Batarya: ${fmtNum(best.battTempC, 1, "°C")} · ${fmtDate(best.ts)}`;
+      const parts = [`SoC: %${fmtNum(best.soc, 1)}`, `Güç: ${fmtNum(best.powerKw, 1, "kW")}`];
+      if (best.battTempC !== null && best.battTempC !== undefined) {
+        parts.push(`Batarya: ${fmtNum(best.battTempC, 1, "°C")}`);
+      }
+      if (best.ts !== null && best.ts !== undefined) {
+        parts.push(fmtDate(best.ts));
+      }
+      $("charge-readout").textContent = parts.join(" · ");
     });
     svg.addEventListener("mouseleave", () => cursorLine.setAttribute("visibility", "hidden"));
     box.append(svg);

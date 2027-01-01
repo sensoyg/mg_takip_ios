@@ -594,6 +594,12 @@ class LiveHub:
         conn = self._vehicles.get(vin.strip().upper())
         return conn.last_seen_ms if conn else None
 
+    def get_vehicle_version(self, vin: str | None) -> str | None:
+        if not vin:
+            return None
+        conn = self._vehicles.get(vin.strip().upper())
+        return conn.version if conn else None
+
     def get_latest_frame(self, vin: str | None) -> dict[str, Any] | None:
         if not vin:
             return None

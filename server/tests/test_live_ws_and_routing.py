@@ -65,7 +65,7 @@ def test_healthz_version_and_ws_auth_isolation(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         hz = client.get("/healthz").json()
         assert hz["ok"] is True
-        assert hz["version"] == "1.2.0"
+        assert hz["version"] == "1.2.1"
 
         token, auth = _login(client)
         key_id, dev_key = _create_device_key(client, auth, vin=VIN)
@@ -1341,5 +1341,80 @@ def test_max_clearing_stale_merge_and_label_only() -> None:
         await hub.close_all()
 
     asyncio.run(run_hub())
+
+
+def test_legacy_mg4control_batt_temp_stripped_on_ws_and_batch(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        _token, auth = _login(client)
+        _key_id, dev_key = _create_device_key(client, auth, vin=VIN)
+        dev_headers = {"X-Device-Key": dev_key}
+
+        with client.websocket_connect(f"/api/v1/live/ws?vin={VIN}", headers=auth) as cws:
+            _ = cws.receive_json()  # initial status
+            with client.websocket_connect(f"/api/ingest/mg4control/ws?vin={VIN}", headers=dev_headers) as vws:
+                _ = vws.receive_json()  # stream=false
+                vws.send_json({"type": "hello", "vin": VIN, "version": "2.7.3.0", "allowRemoteCommands": True})
+                _ = vws.receive_json()  # stream=true
+                _ = cws.receive_json()  # status connected=true
+
+                # Legacy 2.7.3.0 live frame has battTempC stripped
+                vws.send_json(
+                    {
+                        "type": "live_frame",
+                        "vin": VIN,
+                        "ts": 1_800_000_001_000.0,
+                        "data": {"ts": 1_800_000_001_000.0, "soc": 62.0, "battTempC": 5.6, "extTempC": 19.0},
+                    }
+                )
+                msg = cws.receive_json()
+                assert msg["type"] == "live_frame"
+                assert msg["data"]["soc"] == 62.0
+                assert msg["data"].get("battTempC") is None
+                assert msg["data"]["extTempC"] == 19.0
+
+                # HTTP batch while 2.7.3.0 is connected also strips battTempC
+                r_old = client.post(
+                    "/api/ingest/mg4control/batch",
+                    headers=dev_headers,
+                    json={
+                        "vin": VIN,
+                        "points": [
+                            {"ts": 1_800_000_002_000.0, "charging": 1, "soc": 62.0, "powerKw": -7.0, "battTempC": 5.6}
+                        ],
+                    },
+                )
+                assert r_old.status_code == 200
+                db = client.app.state.db  # type: ignore[attr-defined]
+                row_old = db.query_one("SELECT batt_temp_c FROM telemetry_1hz WHERE ts = ?", (1_800_000_002_000.0,))
+                assert row_old["batt_temp_c"] is None
+
+                # Updated 2.7.3.1 (or future OBD2) preserves valid battTempC
+                vws.send_json({"type": "hello", "vin": VIN, "version": "2.7.3.1", "allowRemoteCommands": True})
+                _ = vws.receive_json()  # stream=true
+                vws.send_json(
+                    {
+                        "type": "live_frame",
+                        "vin": VIN,
+                        "ts": 1_800_000_003_000.0,
+                        "data": {"ts": 1_800_000_003_000.0, "soc": 63.0, "battTempC": 21.5},
+                    }
+                )
+                msg_new = cws.receive_json()
+                assert msg_new["type"] == "live_frame"
+                assert msg_new["data"]["battTempC"] == 21.5
+
+                r_new = client.post(
+                    "/api/ingest/mg4control/batch",
+                    headers=dev_headers,
+                    json={
+                        "vin": VIN,
+                        "points": [
+                            {"ts": 1_800_000_004_000.0, "charging": 1, "soc": 63.0, "powerKw": -7.0, "battTempC": 22.0}
+                        ],
+                    },
+                )
+                assert r_new.status_code == 200
+                row_new = db.query_one("SELECT batt_temp_c FROM telemetry_1hz WHERE ts = ?", (1_800_000_004_000.0,))
+                assert row_new["batt_temp_c"] == 22.0
 
 

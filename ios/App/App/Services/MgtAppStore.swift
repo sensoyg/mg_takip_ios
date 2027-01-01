@@ -1022,13 +1022,32 @@ final class MgtAppStore {
         }
 
         // Load samples grouped by VIN
+        let needsBattTempSanitize = db.getKv("migration.sanitize_mislabelled_batt_temp_v1") != "1"
+        var sanitizedRows: [(vin: String, ts: Int64, json: String)] = []
         var grouped: [String: [MgtSample]] = [:]
         for json in db.loadSamplesJson() {
             if let data = json.data(using: .utf8),
-               let sample = try? decoder.decode(MgtSample.self, from: data) {
+               var sample = try? decoder.decode(MgtSample.self, from: data) {
                 if sample.source == "demo" || sample.vin.uppercased().hasPrefix("DEMO") { continue }
+                if needsBattTempSanitize && sample.source == "mg4control" {
+                    let hadTs = sample.sensorTs?["battTempC"] != nil
+                    if sample.battTempC != nil || hadTs {
+                        sample.battTempC = nil
+                        sample.sensorTs?.removeValue(forKey: "battTempC")
+                        if let encoded = try? encoder.encode(sample),
+                           let str = String(data: encoded, encoding: .utf8) {
+                            sanitizedRows.append((vin: sample.vin, ts: Int64(sample.ts), json: str))
+                        }
+                    }
+                }
                 grouped[sample.vin, default: []].append(sample)
             }
+        }
+        if needsBattTempSanitize {
+            if !sanitizedRows.isEmpty {
+                db.upsertSamples(sanitizedRows)
+            }
+            db.setKv("migration.sanitize_mislabelled_batt_temp_v1", value: "1")
         }
         for key in grouped.keys {
             grouped[key]?.sort { $0.ts < $1.ts }

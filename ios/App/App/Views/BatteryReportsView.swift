@@ -55,7 +55,9 @@ struct BatteryReportsView: View {
                 switch selectedTab {
                 case .overview:
                     sohCard
-                    batteryTempCard
+                    if health?.batteryTemp != nil {
+                        batteryTempCard
+                    }
                     monthlyReportsCard
                 case .telemetry:
                     ChartsView(embedded: true)
@@ -148,7 +150,7 @@ struct BatteryReportsView: View {
                             )
                             .foregroundStyle(by: .value("Tür", pt.series))
                             .lineStyle(StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
-                            .interpolationMethod(.monotone)
+                            .interpolationMethod(.linear)
                         }
                     }
                     .chartForegroundStyleScale([
@@ -175,7 +177,9 @@ struct BatteryReportsView: View {
                             }
                         }
                     }
+                    .chartPlotStyle { $0.clipped() }
                     .frame(height: 210)
+                    .clipped()
                 }
             }
             .padding(16)
@@ -281,18 +285,33 @@ struct BatteryReportsView: View {
                     .foregroundStyle(health?.latestSohPct != nil ? CarTheme.charging : CarTheme.textSecondary)
             }
 
-            if let trend = health?.sohTrend, trend.count >= 2 {
-                Chart(trend) { pt in
-                    LineMark(
-                        x: .value("Tarih", Date(timeIntervalSince1970: pt.ts / 1000.0)),
-                        y: .value("SoH", pt.sohPct)
-                    )
-                    .foregroundStyle(CarTheme.charging)
-                    .lineStyle(StrokeStyle(lineWidth: 2.2))
-                    .interpolationMethod(.monotone)
+            if let rawTrend = health?.sohTrend, rawTrend.count >= 2 {
+                let trend = rawTrend
+                    .filter { $0.ts.isFinite && $0.sohPct.isFinite }
+                    .sorted { $0.ts < $1.ts }
+                    .reduce(into: Array(rawTrend.prefix(0))) { acc, pt in
+                        let bucket = Int64(pt.ts.rounded())
+                        if let last = acc.last, Int64(last.ts.rounded()) == bucket {
+                            acc[acc.count - 1] = pt
+                        } else {
+                            acc.append(pt)
+                        }
+                    }
+                if trend.count >= 2 {
+                    Chart(trend) { pt in
+                        LineMark(
+                            x: .value("Tarih", Date(timeIntervalSince1970: pt.ts / 1000.0)),
+                            y: .value("SoH", pt.sohPct)
+                        )
+                        .foregroundStyle(CarTheme.charging)
+                        .lineStyle(StrokeStyle(lineWidth: 2.2))
+                        .interpolationMethod(.linear)
+                    }
+                    .chartYScale(domain: .automatic(includesZero: false))
+                    .chartPlotStyle { $0.clipped() }
+                    .frame(height: 120)
+                    .clipped()
                 }
-                .chartYScale(domain: .automatic(includesZero: false))
-                .frame(height: 120)
             }
         }
         .padding(16)
@@ -385,7 +404,9 @@ struct BatteryReportsView: View {
                     .foregroundStyle(selectedMonthlyMetric == .cost ? CarTheme.charging : HistoryPalette.tripBlue)
                     .cornerRadius(6)
                 }
+                .chartPlotStyle { $0.clipped() }
                 .frame(height: 170)
+                .clipped()
 
                 VStack(spacing: 0) {
                     ForEach(Array(months.reversed().enumerated()), id: \.element.id) { idx, m in

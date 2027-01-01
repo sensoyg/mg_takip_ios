@@ -5,10 +5,17 @@ struct ChargeDetailView: View {
     @Environment(MgtAppStore.self) private var store
     @State private var currentCharge: HistoryChargeItem
 
+    private enum ChargeChartAxis: String, CaseIterable, Identifiable {
+        case soc = "SoC"
+        case time = "Zaman"
+        var id: String { rawValue }
+    }
+
     @State private var points: [HistoryChargePoint] = []
     @State private var isLoading = true
     @State private var errorText: String?
     @State private var showBattTempOverlay = true
+    @State private var chartAxis: ChargeChartAxis = .soc
     @State private var scrubIndex: Int?
     @State private var placeTitle: String?
 
@@ -20,23 +27,123 @@ struct ChargeDetailView: View {
         _currentCharge = State(initialValue: charge)
     }
 
+    private static func median(_ vals: [Double]) -> Double {
+        let sorted = vals.sorted()
+        let mid = sorted.count / 2
+        if sorted.count % 2 == 1 {
+            return sorted[mid]
+        }
+        return (sorted[mid - 1] + sorted[mid]) * 0.5
+    }
+
+    private var socCurvePoints: [HistoryChargePoint] {
+        let valid = points.filter { pt in
+            guard let soc = pt.soc, soc.isFinite, soc >= 0, soc <= 100,
+                  let kw = pt.powerKw, kw.isFinite, kw >= 0 else {
+                return false
+            }
+            return true
+        }
+        guard !valid.isEmpty else { return [] }
+        let socs = valid.compactMap(\.soc)
+        let span = (socs.max() ?? 0) - (socs.min() ?? 0)
+        let hasFractional = socs.contains { abs($0 - $0.rounded()) > 0.05 }
+        let step: Double = (span <= 10.0 && hasFractional) ? 0.5 : 1.0
+
+        var buckets: [Double: [HistoryChargePoint]] = [:]
+        for pt in valid {
+            guard let soc = pt.soc else { continue }
+            let bin = min(100.0, max(0.0, (soc / step).rounded() * step))
+            buckets[bin, default: []].append(pt)
+        }
+
+        return buckets.keys.sorted().enumerated().compactMap { idx, binSoc in
+            guard let group = buckets[binSoc], !group.isEmpty else { return nil }
+            let allKw = group.compactMap(\.powerKw).filter(\.isFinite)
+            guard !allKw.isEmpty else { return nil }
+            let activeKw = allKw.filter { $0 > 0.2 }
+            let kw = Self.median(activeKw.isEmpty ? allKw : activeKw)
+
+            let volts = group.compactMap(\.voltageV).filter(\.isFinite)
+            let amps = group.compactMap(\.currentA).filter(\.isFinite).map(abs)
+            let bts = group.compactMap(\.battTempC).filter(\.isFinite)
+            let ots = group.compactMap(\.outsideTempC).filter(\.isFinite)
+            let tsList = group.map(\.ts).filter(\.isFinite).sorted()
+            guard let medTs = tsList.isEmpty ? nil : tsList[tsList.count / 2] else { return nil }
+
+            return HistoryChargePoint(
+                id: idx,
+                ts: medTs,
+                date: Date(timeIntervalSince1970: medTs / 1000.0),
+                soc: binSoc,
+                powerKw: kw,
+                voltageV: volts.isEmpty ? nil : volts.reduce(0, +) / Double(volts.count),
+                currentA: amps.isEmpty ? nil : amps.reduce(0, +) / Double(amps.count),
+                battTempC: bts.isEmpty ? nil : bts.reduce(0, +) / Double(bts.count),
+                outsideTempC: ots.isEmpty ? nil : ots.reduce(0, +) / Double(ots.count)
+            )
+        }
+    }
+
+    private var timeCurvePoints: [HistoryChargePoint] {
+        let sorted = points.filter { $0.ts.isFinite && $0.ts > 0 }.sorted { $0.ts < $1.ts }
+        var merged: [HistoryChargePoint] = []
+        merged.reserveCapacity(sorted.count)
+        for pt in sorted {
+            let absAmp = pt.currentA.map(abs)
+            let keyTs = Int64(pt.ts.rounded())
+            if let prev = merged.last, Int64(prev.ts.rounded()) == keyTs {
+                merged[merged.count - 1] = HistoryChargePoint(
+                    id: prev.id,
+                    ts: pt.ts,
+                    date: Date(timeIntervalSince1970: pt.ts / 1000.0),
+                    soc: pt.soc ?? prev.soc,
+                    powerKw: pt.powerKw ?? prev.powerKw,
+                    voltageV: pt.voltageV ?? prev.voltageV,
+                    currentA: absAmp ?? prev.currentA,
+                    battTempC: pt.battTempC ?? prev.battTempC,
+                    outsideTempC: pt.outsideTempC ?? prev.outsideTempC
+                )
+            } else {
+                merged.append(
+                    HistoryChargePoint(
+                        id: merged.count,
+                        ts: pt.ts,
+                        date: Date(timeIntervalSince1970: pt.ts / 1000.0),
+                        soc: pt.soc,
+                        powerKw: pt.powerKw,
+                        voltageV: pt.voltageV,
+                        currentA: absAmp,
+                        battTempC: pt.battTempC,
+                        outsideTempC: pt.outsideTempC
+                    )
+                )
+            }
+        }
+        return merged
+    }
+
+    private var plottedPoints: [HistoryChargePoint] {
+        chartAxis == .soc ? socCurvePoints : timeCurvePoints
+    }
+
     private var hasTempSeries: Bool {
-        points.contains(where: { $0.battTempC != nil })
+        plottedPoints.contains(where: { $0.battTempC != nil })
     }
 
     private var maxPowerKw: Double {
-        max(1.0, points.compactMap(\.powerKw).max() ?? currentCharge.peakKw ?? 10.0)
+        max(1.0, plottedPoints.compactMap(\.powerKw).max() ?? currentCharge.peakKw ?? 10.0)
     }
 
     private var tempBounds: (min: Double, max: Double)? {
-        let vals = points.compactMap(\.battTempC).filter(\.isFinite)
+        let vals = plottedPoints.compactMap(\.battTempC).filter(\.isFinite)
         guard let lo = vals.min(), let hi = vals.max() else { return nil }
         return (lo, hi)
     }
 
     private var scrubbedPoint: HistoryChargePoint? {
-        guard let idx = scrubIndex, points.indices.contains(idx) else { return nil }
-        return points[idx]
+        guard let idx = scrubIndex, plottedPoints.indices.contains(idx) else { return nil }
+        return plottedPoints[idx]
     }
 
     var body: some View {
@@ -44,13 +151,25 @@ struct ChargeDetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 headerCard
 
-                // SoC (%) -> kW Charging Curve
+                // Charging Curve Card
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("Şarj Eğrisi (SoC → kW)")
+                    HStack(spacing: 8) {
+                        Text("Şarj Eğrisi")
                             .font(.headline)
                             .foregroundStyle(CarTheme.textPrimary)
                         Spacer()
+                        if points.count >= 2 {
+                            Picker("Eksen", selection: $chartAxis) {
+                                ForEach(ChargeChartAxis.allCases) { axis in
+                                    Text(axis.rawValue).tag(axis)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 132)
+                            .onChange(of: chartAxis) { _, _ in
+                                scrubIndex = nil
+                            }
+                        }
                         if hasTempSeries {
                             Button {
                                 CarHaptics.selection()
@@ -85,14 +204,18 @@ struct ChargeDetailView: View {
                             .font(.footnote)
                             .foregroundStyle(CarTheme.warning)
                             .padding(.vertical, 24)
-                    } else if points.count < 2 {
-                        Text("Bu şarj oturumu için yeterli eğri verisi yok.")
+                    } else if plottedPoints.count < 2 {
+                        Text(
+                            points.count >= 2 && chartAxis == .soc
+                                ? "SoC aralığı dar; Zaman görünümünü seçebilirsiniz."
+                                : "Bu şarj oturumu için yeterli eğri verisi yok."
+                        )
                             .font(.subheadline)
                             .foregroundStyle(CarTheme.textSecondary)
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 36)
                     } else {
-                        if let pt = scrubbedPoint ?? points.first {
+                        if let pt = scrubbedPoint ?? plottedPoints.first {
                             HStack(spacing: 12) {
                                 Text(CarFormatters.timeHHmm.string(from: pt.date))
                                     .font(.caption.weight(.semibold))
@@ -111,7 +234,7 @@ struct ChargeDetailView: View {
                                         .foregroundStyle(CarTheme.charging)
                                 }
                                 if let v = pt.voltageV, let a = pt.currentA {
-                                    Text("\(Int(v.rounded()))V · \(CarFormatters.decimal(a, digits: 0))A")
+                                    Text("\(Int(v.rounded()))V · \(CarFormatters.decimal(abs(a), digits: 0))A")
                                         .font(.caption2)
                                         .monospacedDigit()
                                         .foregroundStyle(CarTheme.textTertiary)
@@ -126,7 +249,11 @@ struct ChargeDetailView: View {
                             }
                         }
 
-                        curveChart
+                        if chartAxis == .soc {
+                            socCurveChart
+                        } else {
+                            timeCurveChart
+                        }
                     }
                 }
                 .padding(16)
@@ -193,16 +320,25 @@ struct ChargeDetailView: View {
         .carSurface(cornerRadius: 16)
     }
 
-    private var curveChart: some View {
+    @ViewBuilder
+    private var socCurveChart: some View {
+        let curve = socCurvePoints
         let maxKw = maxPowerKw * 1.1
         let tBounds = tempBounds
+        let rawMinSoc = curve.compactMap(\.soc).min() ?? 0.0
+        let rawMaxSoc = curve.compactMap(\.soc).max() ?? 100.0
+        let baseMin = max(0.0, floor(rawMinSoc) - 2.0)
+        let baseMax = min(100.0, ceil(rawMaxSoc) + 2.0)
+        let domainMin = (baseMax - baseMin < 5.0) ? max(0.0, min(baseMin, baseMax - 5.0)) : baseMin
+        let domainMax = (baseMax - domainMin < 5.0) ? min(100.0, domainMin + 5.0) : baseMax
 
-        return Chart {
-            ForEach(points) { pt in
+        Chart {
+            ForEach(curve) { pt in
                 if let soc = pt.soc, let kw = pt.powerKw {
                     AreaMark(
                         x: .value("SoC", soc),
-                        y: .value("Güç", kw)
+                        yStart: .value("Alt", 0.0),
+                        yEnd: .value("Güç", kw)
                     )
                     .foregroundStyle(
                         LinearGradient(
@@ -211,7 +347,7 @@ struct ChargeDetailView: View {
                             endPoint: .bottom
                         )
                     )
-                    .interpolationMethod(.monotone)
+                    .interpolationMethod(.linear)
 
                     LineMark(
                         x: .value("SoC", soc),
@@ -219,8 +355,8 @@ struct ChargeDetailView: View {
                         series: .value("Seri", "kW")
                     )
                     .foregroundStyle(CarTheme.charging)
-                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineJoin: .round))
-                    .interpolationMethod(.monotone)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    .interpolationMethod(.linear)
                 }
 
                 if showBattTempOverlay, let tb = tBounds, let soc = pt.soc, let temp = pt.battTempC {
@@ -233,7 +369,7 @@ struct ChargeDetailView: View {
                     )
                     .foregroundStyle(CarTheme.heating)
                     .lineStyle(StrokeStyle(lineWidth: 1.8, dash: [4, 3]))
-                    .interpolationMethod(.monotone)
+                    .interpolationMethod(.linear)
                 }
             }
 
@@ -248,9 +384,27 @@ struct ChargeDetailView: View {
                 }
             }
         }
+        .chartXScale(domain: domainMin...domainMax)
         .chartYScale(domain: 0...maxKw)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                    .foregroundStyle(CarTheme.hairline)
+                AxisValueLabel {
+                    if let v = value.as(Double.self) {
+                        Text("%\(Int(v.rounded()))")
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.textTertiary)
+                    }
+                }
+            }
+        }
         .chartXAxisLabel("Batarya (%)", position: .bottom, alignment: .trailing)
         .chartYAxisLabel("kW", position: .leading)
+        .chartPlotStyle { plotArea in
+            plotArea.clipped()
+        }
         .chartOverlay { proxy in
             GeometryReader { geo in
                 Rectangle()
@@ -264,7 +418,7 @@ struct ChargeDetailView: View {
                                 let xPos = value.location.x - frame.origin.x
                                 guard xPos >= 0, xPos <= frame.width,
                                       let socVal: Double = proxy.value(atX: xPos) else { return }
-                                if let nearest = points.enumerated().min(by: {
+                                if let nearest = curve.enumerated().min(by: {
                                     abs(($0.element.soc ?? -999) - socVal) < abs(($1.element.soc ?? -999) - socVal)
                                 })?.offset {
                                     scrubIndex = nearest
@@ -274,10 +428,112 @@ struct ChargeDetailView: View {
             }
         }
         .frame(height: 220)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private var timeCurveChart: some View {
+        let curve = timeCurvePoints
+        let maxKw = maxPowerKw * 1.1
+        let tBounds = tempBounds
+
+        Chart {
+            ForEach(curve) { pt in
+                if let kw = pt.powerKw {
+                    AreaMark(
+                        x: .value("Saat", pt.date),
+                        yStart: .value("Alt", 0.0),
+                        yEnd: .value("Güç", kw)
+                    )
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [CarTheme.charging.opacity(0.28), CarTheme.charging.opacity(0.02)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .interpolationMethod(.linear)
+
+                    LineMark(
+                        x: .value("Saat", pt.date),
+                        y: .value("Güç", kw),
+                        series: .value("Seri", "kW")
+                    )
+                    .foregroundStyle(CarTheme.charging)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    .interpolationMethod(.linear)
+                }
+
+                if showBattTempOverlay, let tb = tBounds, let temp = pt.battTempC {
+                    let span = max(1.0, tb.max - tb.min)
+                    let scaledTemp = ((temp - tb.min) / span) * (maxKw * 0.72) + (maxKw * 0.14)
+                    LineMark(
+                        x: .value("Saat", pt.date),
+                        y: .value("Güç", scaledTemp),
+                        series: .value("Seri", "temp")
+                    )
+                    .foregroundStyle(CarTheme.heating)
+                    .lineStyle(StrokeStyle(lineWidth: 1.8, dash: [4, 3]))
+                    .interpolationMethod(.linear)
+                }
+            }
+
+            if let pt = scrubbedPoint {
+                RuleMark(x: .value("Seçili", pt.date))
+                    .foregroundStyle(Color.white.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                if let kw = pt.powerKw {
+                    PointMark(x: .value("Saat", pt.date), y: .value("Güç", kw))
+                        .foregroundStyle(CarTheme.charging)
+                        .symbolSize(48)
+                }
+            }
+        }
+        .chartYScale(domain: 0...maxKw)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                    .foregroundStyle(CarTheme.hairline)
+                AxisValueLabel(format: .dateTime.hour().minute())
+                    .font(.caption2)
+                    .foregroundStyle(CarTheme.textTertiary)
+            }
+        }
+        .chartXAxisLabel("Saat", position: .bottom, alignment: .trailing)
+        .chartYAxisLabel("kW", position: .leading)
+        .chartPlotStyle { plotArea in
+            plotArea.clipped()
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard let plotFrame = proxy.plotFrame else { return }
+                                let frame = geo[plotFrame]
+                                let xPos = value.location.x - frame.origin.x
+                                guard xPos >= 0, xPos <= frame.width,
+                                      let targetDate: Date = proxy.value(atX: xPos) else { return }
+                                let targetMs = targetDate.timeIntervalSince1970 * 1000.0
+                                if let nearest = curve.enumerated().min(by: {
+                                    abs($0.element.ts - targetMs) < abs($1.element.ts - targetMs)
+                                })?.offset {
+                                    scrubIndex = nearest
+                                }
+                            }
+                    )
+            }
+        }
+        .frame(height: 220)
+        .clipped()
     }
 
     private var summaryGrid: some View {
-        VStack(spacing: 10) {
+        let hasBattTemp = currentCharge.battTempStartC != nil || currentCharge.battTempMaxC != nil
+        return VStack(spacing: 10) {
             HStack(spacing: 10) {
                 statTile("Maks Güç", currentCharge.peakKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—")
                 statTile("Ort. Güç", currentCharge.avgKw.map { "\(CarFormatters.decimal($0, digits: 1)) kW" } ?? "—")
@@ -286,10 +542,14 @@ struct ChargeDetailView: View {
                 statTile("Süre", CarFormatters.durationMinutes(currentCharge.durationMinutes))
                 statTile("Maliyet", HistoryFormatters.tryText(currentCharge.costTry))
             }
-            if currentCharge.battTempStartC != nil || currentCharge.battTempMaxC != nil || currentCharge.outsideTempC != nil {
+            if hasBattTemp || currentCharge.outsideTempC != nil {
                 HStack(spacing: 10) {
-                    statTile("Batarya Sıc.", tempRangeText)
-                    statTile("Dış Sıcaklık", currentCharge.outsideTempC.map { "\(CarFormatters.decimal($0, digits: 1))°C" } ?? "—")
+                    if hasBattTemp {
+                        statTile("Batarya Sıc.", tempRangeText)
+                    }
+                    if let outT = currentCharge.outsideTempC {
+                        statTile("Dış Sıcaklık", "\(CarFormatters.decimal(outT, digits: 1))°C")
+                    }
                 }
             }
         }
@@ -397,6 +657,7 @@ struct ChargeDetailView: View {
     private func loadDetail() async {
         isLoading = true
         errorText = nil
+        scrubIndex = nil
         defer { isLoading = false }
 
         if let lat = currentCharge.lat, let lon = currentCharge.lon {

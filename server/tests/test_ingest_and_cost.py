@@ -707,3 +707,118 @@ def test_rollup_equivalence_across_batches_and_replays(tmp_path):
             assert summary() == corrected
         finally:
             db.close()
+
+
+def test_sanitize_mislabelled_batt_temp_is_one_time_and_preserves_post_migration(tmp_path: Path) -> None:
+    import json
+    from app.telemetry import sanitize_mislabelled_batt_temp
+
+    db, cfg = _make_db(tmp_path / "batt_temp_san")
+    try:
+        base_ts = 1_800_000_000_000.0
+        ingest_batch(
+            db,
+            cfg,
+            {
+                "vin": VIN,
+                "points": [
+                    {"ts": base_ts, "charging": 1, "soc": 50.0, "powerKw": -7.0, "battTempC": 5.6, "outsideTempC": 20.0},
+                    {"ts": base_ts + 60_000.0, "charging": 1, "soc": 52.0, "powerKw": -7.0, "battTempC": 0.0, "outsideTempC": 20.5},
+                    {"ts": base_ts + 3_600_000.0, "ready": 1, "speedKmh": 40.0, "soc": 52.0, "powerKw": 10.0, "battTempC": 0.0},
+                ],
+            },
+        )
+        assert db.query_one("SELECT batt_temp_start_c, batt_temp_max_c FROM charges")["batt_temp_start_c"] == 5.6
+        assert db.query_one("SELECT batt_temp_avg_c FROM trips")["batt_temp_avg_c"] == 0.0
+        rev_before = int(db.query_one("SELECT MAX(revision) AS r FROM samples")["r"])
+
+        res1 = sanitize_mislabelled_batt_temp(db)
+        assert res1["telemetryRows"] == 3
+        assert res1["charges"] == 1
+        assert res1["trips"] == 1
+        assert res1["rollups"] >= 1
+        assert res1["samples"] >= 1
+
+        assert db.query_one("SELECT COUNT(*) AS c FROM telemetry_1hz WHERE batt_temp_c IS NOT NULL")["c"] == 0
+        chg = db.query_one("SELECT batt_temp_start_c, batt_temp_end_c, batt_temp_max_c FROM charges")
+        assert chg["batt_temp_start_c"] is None and chg["batt_temp_end_c"] is None and chg["batt_temp_max_c"] is None
+        assert db.query_one("SELECT batt_temp_avg_c FROM trips")["batt_temp_avg_c"] is None
+        rev_after = int(db.query_one("SELECT MAX(revision) AS r FROM samples")["r"])
+        assert rev_after > rev_before
+        for srow in db.query_all("SELECT json FROM samples WHERE source = 'mg4control'"):
+            p = json.loads(srow["json"])
+            assert p.get("battTempC") is None
+            assert "battTempC" not in (p.get("sensorTs") or {})
+        for rrow in db.query_all("SELECT state FROM session_rollups"):
+            st = json.loads(rrow["state"])
+            for sec in ("first", "last", "sums", "counts", "maxima"):
+                assert "batt_temp_c" not in (st.get(sec) or {})
+
+        # New data ingested after migration marker is NOT wiped by repeated call
+        ingest_batch(
+            db,
+            cfg,
+            {
+                "vin": VIN,
+                "points": [{"ts": base_ts + 7_200_000.0, "charging": 1, "soc": 55.0, "powerKw": -7.0, "battTempC": 21.5}],
+            },
+        )
+        res2 = sanitize_mislabelled_batt_temp(db)
+        assert res2 == {"telemetryRows": 0, "charges": 0, "trips": 0, "rollups": 0, "samples": 0}
+        assert db.query_one("SELECT batt_temp_c FROM telemetry_1hz WHERE ts = ?", (base_ts + 7_200_000.0,))["batt_temp_c"] == 21.5
+    finally:
+        db.close()
+
+
+def test_downsample_lttb_bucket_bounds_and_no_duplicates() -> None:
+    from app.telemetry import downsample_lttb
+
+    # Spike in the very first interior bucket (index 2) must be visible and timestamps strictly increasing.
+    points = [{"ts": float(i * 1000), "powerKw": 100.0 if i == 2 else float(i % 5)} for i in range(50)]
+    out = downsample_lttb(points, "powerKw", threshold=10)
+    assert len(out) == 10
+    ts_list = [p["ts"] for p in out]
+    assert ts_list == sorted(set(ts_list))
+    assert out[0]["ts"] == points[0]["ts"]
+    assert out[-1]["ts"] == points[-1]["ts"]
+    assert any(p["ts"] == 2000.0 for p in out)
+
+
+def test_get_charge_detail_splices_ismart_sleep_gap_samples(tmp_path: Path) -> None:
+    db, cfg = _make_db(tmp_path / "charge_gap")
+    try:
+        t0 = 1_800_000_000_000.0
+        # 1 Hz points at start (t0..t0+60s) and end (t0+60min..t0+61min)
+        pts = [
+            {"ts": t0, "charging": 1, "isDc": 0, "soc": 46.0, "powerKw": -3.0},
+            {"ts": t0 + 60_000.0, "charging": 1, "isDc": 0, "soc": 47.0, "powerKw": -9.5},
+            {"ts": t0 + 3_600_000.0, "charging": 1, "isDc": 0, "soc": 76.0, "powerKw": -9.0},
+            {"ts": t0 + 3_660_000.0, "charging": 1, "isDc": 0, "soc": 77.0, "powerKw": -8.8},
+        ]
+        ingest_batch(db, cfg, {"vin": VIN, "points": pts})
+        # iSmart samples: one overlapping t0+90s (within 120s -> ignored), two inside sleep gap (kept), one not charging (ignored)
+        db.upsert_sample(
+            {"vin": VIN, "ts": t0 + 90_000.0, "source": "live", "charging": 1, "soc": 47.5, "chargingPowerKw": 5.0}
+        )
+        db.upsert_sample(
+            {"vin": VIN, "ts": t0 + 1_200_000.0, "source": "live", "charging": 1, "soc": 56.0, "chargingPowerKw": 9.6, "chargingVoltageV": 395.0, "chargingCurrentA": 24.3, "extTempC": 19.0}
+        )
+        db.upsert_sample(
+            {"vin": VIN, "ts": t0 + 2_400_000.0, "source": "live", "charging": 1, "soc": 66.0, "chargingPowerKw": 9.4}
+        )
+        db.upsert_sample(
+            {"vin": VIN, "ts": t0 + 1_800_000.0, "source": "live", "charging": 0, "soc": 61.0, "chargingPowerKw": 9.4}
+        )
+        chg = db.query_one("SELECT id FROM charges")
+        detail = get_charge_detail(db, str(chg["id"]), max_points=360)
+        assert detail is not None
+        out_ts = [p["ts"] for p in detail["points"]]
+        assert out_ts == sorted(out_ts)
+        assert t0 + 90_000.0 not in out_ts
+        assert t0 + 1_800_000.0 not in out_ts
+        assert t0 + 1_200_000.0 in out_ts
+        assert t0 + 2_400_000.0 in out_ts
+        assert len(detail["points"]) == 6
+    finally:
+        db.close()
+

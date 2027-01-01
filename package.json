@@ -1,6 +1,6 @@
 {
   "name": "mgtakip-ios",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "MG Takip iOS uygulaması (Capacitor + Swift + WidgetKit)",
   "scripts": {

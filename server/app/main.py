@@ -46,8 +46,10 @@ from .telemetry import (
     export_trip_gpx,
     get_charge_detail,
     get_trip_detail,
+    _is_legacy_batt_temp_version,
     ingest_batch,
     reconcile_fragmented_sessions,
+    sanitize_mislabelled_batt_temp,
     sanitize_vhal_placeholder_tyres,
 )
 
@@ -629,6 +631,12 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 logger.info("Sanitized placeholder tyre readings on startup: %s", san)
         except Exception as exc:
             logger.exception("Tyre placeholder sanitization failed on startup: %s", exc)
+        try:
+            bt_san = sanitize_mislabelled_batt_temp(db)
+            if any(bt_san.values()):
+                logger.info("Sanitized mislabelled batt_temp readings on startup: %s", bt_san)
+        except Exception as exc:
+            logger.exception("Mislabelled batt_temp sanitization failed on startup: %s", exc)
         box = SecretBox(load_or_create_secret_key(cfg.secret_key, cfg.secret_key_path))
         db.ensure_admin_user(cfg.admin_email, cfg.admin_password)
         live_hub = LiveHub()
@@ -673,7 +681,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             await poller.stop()
             db.close()
 
-    app = FastAPI(title="MG Takip Self-Hosted", version="1.2.0", lifespan=lifespan)
+    app = FastAPI(title="MG Takip Self-Hosted", version="1.2.1", lifespan=lifespan)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -724,7 +732,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "status": "healthy", "version": "1.2.0", "serverTime": time.time() * 1000.0}
+        return {"ok": True, "status": "healthy", "version": "1.2.1", "serverTime": time.time() * 1000.0}
 
     # --- Mobile / Web Auth ---
 
@@ -1025,8 +1033,17 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         dk: dict[str, Any] = Depends(require_device_key),
     ) -> JSONResponse:
         payload = await _read_json_maybe_gzip(request)
+        req_vin = str(payload.get("vin") or dk["vin"] or "").strip().upper()
+        live_hub = getattr(request.app.state, "live_hub", None)
+        veh_ver = live_hub.get_vehicle_version(req_vin) if live_hub is not None and req_vin else None
         try:
-            result = ingest_batch(_get_db(request), _get_cfg(request), payload, bound_vin=dk["vin"])
+            result = ingest_batch(
+                _get_db(request),
+                _get_cfg(request),
+                payload,
+                bound_vin=dk["vin"],
+                strip_batt_temp=_is_legacy_batt_temp_version(veh_ver),
+            )
         except ValueError as exc:
             status = 403 if "different VIN" in str(exc) else 400
             return JSONResponse(status_code=status, content={"ok": False, "error": str(exc)})
@@ -1127,6 +1144,14 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                     if conn is not None and frame_vin == conn.vin:
                         data = msg.get("data")
                         if isinstance(data, dict):
+                            if _is_legacy_batt_temp_version(conn.version) and any(
+                                k in data for k in ("battTempC", "batt_temp_c", "batteryTempC")
+                            ):
+                                data = {
+                                    k: v
+                                    for k, v in data.items()
+                                    if k not in ("battTempC", "batt_temp_c", "batteryTempC")
+                                }
                             await live_hub.on_live_frame(
                                 conn.vin,
                                 data,
