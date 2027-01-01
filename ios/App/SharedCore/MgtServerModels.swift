@@ -217,6 +217,7 @@ public struct MgtServerVehiclePatchResponse: Codable, Sendable, Equatable {
 }
 
 public struct MgtServerLatestSample: Codable, Sendable, Equatable {
+    public var sensorTs: [String: Double]?
     public var vin: String?
     public var ts: Double?
     public var source: String?
@@ -274,6 +275,7 @@ public struct MgtServerLatestSample: Codable, Sendable, Equatable {
         ts = decodeLossyDouble(c, forKey: .ts)
         source = try? c.decodeIfPresent(String.self, forKey: .source)
         statusTs = decodeLossyDouble(c, forKey: .statusTs)
+        sensorTs = try? c.decodeIfPresent([String: Double].self, forKey: .sensorTs)
         soc = decodeLossyDouble(c, forKey: .soc)
         rangeKm = decodeLossyDouble(c, forKey: .rangeKm)
         odometerKm = decodeLossyDouble(c, forKey: .odometerKm)
@@ -710,11 +712,13 @@ public struct MgtServerTripPoint: Codable, Identifiable, Sendable, Equatable {
 public struct MgtServerTripsResponse: Codable, Sendable, Equatable {
     public var ok: Bool
     public var trips: [MgtServerTrip]
+    public var nextCursor: String?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ok = decodeLossyBool(c, forKey: .ok) ?? false
-        trips = (try? c.decodeIfPresent([MgtServerTrip].self, forKey: .trips)) ?? []
+        trips = try c.decode([MgtServerTrip].self, forKey: .trips)
+        nextCursor = try c.decodeIfPresent(String.self, forKey: .nextCursor)
     }
 }
 
@@ -818,11 +822,13 @@ public struct MgtServerChargePoint: Codable, Identifiable, Sendable, Equatable {
 public struct MgtServerChargesResponse: Codable, Sendable, Equatable {
     public var ok: Bool
     public var charges: [MgtServerCharge]
+    public var nextCursor: String?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ok = decodeLossyBool(c, forKey: .ok) ?? false
-        charges = (try? c.decodeIfPresent([MgtServerCharge].self, forKey: .charges)) ?? []
+        charges = try c.decode([MgtServerCharge].self, forKey: .charges)
+        nextCursor = try c.decodeIfPresent(String.self, forKey: .nextCursor)
     }
 }
 

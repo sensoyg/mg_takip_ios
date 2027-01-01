@@ -338,7 +338,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             await poller.stop()
             db.close()
 
-    app = FastAPI(title="MG Takip Self-Hosted", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="MG Takip Self-Hosted", version="1.1.5", lifespan=lifespan)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -386,7 +386,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "status": "healthy", "version": "1.0.0", "serverTime": time.time() * 1000.0}
+        return {"ok": True, "status": "healthy", "version": "1.1.5", "serverTime": time.time() * 1000.0}
 
     # --- Mobile / Web Auth ---
 
@@ -706,10 +706,20 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             "serverTime": now_ms,
         }
 
+    def history_cursor(cursor: str | None) -> tuple[float, str]:
+        if cursor is None:
+            return float("inf"), ""
+        try:
+            ts, key = cursor.split(":", 1)
+            return float(ts), key
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid history cursor") from exc
+
     @app.get("/api/v1/charges")
     async def v1_charges(
         request: Request,
         vin: str | None = Query(default=None),
+        cursor: str | None = Query(default=None, max_length=200),
         limit: int = Query(default=100, ge=1, le=500),
         user: dict[str, Any] = Depends(require_user),
     ) -> dict[str, Any]:
@@ -717,11 +727,13 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         active_vin = _resolve_vin(db, vin)
         if not active_vin:
             return {"ok": True, "charges": []}
+        ts, key = history_cursor(cursor)
         rows = db.query_all(
-            "SELECT * FROM charges WHERE vin = ? ORDER BY start_ts DESC LIMIT ?",
-            (active_vin, limit),
+            "SELECT * FROM charges WHERE vin = ? AND (start_ts, id) < (?, ?) ORDER BY start_ts DESC, id DESC LIMIT ?",
+            (active_vin, ts, key, limit + 1),
         )
-        return {"ok": True, "charges": [_charge_dict(r) for r in rows]}
+        next_cursor = f"{rows[limit - 1]['start_ts']}:{rows[limit - 1]['id']}" if len(rows) > limit else None
+        return {"ok": True, "nextCursor": next_cursor, "charges": [_charge_dict(r) for r in rows[:limit]]}
 
     @app.get("/api/v1/charges/compare")
     async def v1_charges_compare(
@@ -786,6 +798,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
     async def v1_trips(
         request: Request,
         vin: str | None = Query(default=None),
+        cursor: str | None = Query(default=None, max_length=200),
         limit: int = Query(default=100, ge=1, le=500),
         minDistanceKm: float | None = Query(default=None, ge=0.0, le=50.0),
         includeShort: bool = Query(default=False),
@@ -797,15 +810,17 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         if not active_vin:
             return {"ok": True, "trips": []}
         min_km = _resolve_min_trip_km(db, cfg, override=minDistanceKm, include_short=includeShort)
+        ts, key = history_cursor(cursor)
         rows = db.query_all(
             """
             SELECT * FROM trips
             WHERE vin = ? AND (? <= 0 OR COALESCE(distance_km, 0) >= ?)
-            ORDER BY start_ts DESC LIMIT ?
+            AND (start_ts, id) < (?, ?) ORDER BY start_ts DESC, id DESC LIMIT ?
             """,
-            (active_vin, min_km, min_km, limit),
+            (active_vin, min_km, min_km, ts, key, limit + 1),
         )
-        return {"ok": True, "trips": [_trip_dict(r) for r in rows]}
+        next_cursor = f"{rows[limit - 1]['start_ts']}:{rows[limit - 1]['id']}" if len(rows) > limit else None
+        return {"ok": True, "nextCursor": next_cursor, "trips": [_trip_dict(r) for r in rows[:limit]]}
 
     @app.get("/api/v1/trips/{trip_id}")
     async def v1_trip_detail(

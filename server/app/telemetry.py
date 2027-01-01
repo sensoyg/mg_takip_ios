@@ -208,51 +208,89 @@ def _vehicle_battery_capacity_kwh(conn: Any, vin: str) -> float:
     return DEFAULT_BATTERY_CAPACITY_KWH
 
 
-def _recompute_charge_summary(conn: Any, db: Database, cfg: ServerConfig, charge_id: str, vin: str) -> None:
+def _rollup(conn: Any, key: str, sid: str, earliest: float | None, vin: str) -> dict:
+    """Resume strictly ordered uploads. Replay on corrections or session reconciliation."""
+    assert key in ("trip_id", "charge_id")
+    saved = conn.execute("SELECT state FROM session_rollups WHERE id=?", (sid,)).fetchone()
+    state = json.loads(saved[0]) if saved else {}
+    if earliest is None or not state or earliest <= state["ts"]:
+        state = dict(ts=0, count=0, first={}, last={}, sums={}, counts={}, maxima={},
+                     gain=0, loss=0, gps=0, consumed=0, regen=0, energy=0)
+    first, last = state["first"], state["last"]
+    sums, counts, maxima = state["sums"], state["counts"], state["maxima"]
     rows = conn.execute(
-        """
-        SELECT ts, lat, lon, soc, power_kw, batt_temp_c, outside_temp_c, soh_pct, is_dc, consumed_kwh
-        FROM telemetry_1hz
-        WHERE charge_id = ?
-        ORDER BY ts ASC
-        """,
-        (charge_id,),
-    ).fetchall()
-    if not rows:
-        return
-    start_ts = float(rows[0]["ts"])
-    end_ts = float(rows[-1]["ts"])
-    duration_s = max(1.0, (end_ts - start_ts) / 1000.0)
-    socs = [float(r["soc"]) for r in rows if r["soc"] is not None]
-    powers = [abs(float(r["power_kw"])) for r in rows if r["power_kw"] is not None and abs(float(r["power_kw"])) > 0.05]
-    btemps = [float(r["batt_temp_c"]) for r in rows if r["batt_temp_c"] is not None]
-    otemps = [float(r["outside_temp_c"]) for r in rows if r["outside_temp_c"] is not None]
-    sohs = [float(r["soh_pct"]) for r in rows if r["soh_pct"] is not None]
-    is_dc = 1 if any(int(r["is_dc"] or 0) == 1 for r in rows) or (powers and max(powers) > 22.0) else 0
-
-    # A long sleep gap can belong to one session without implying continuous power.
-    energy_kwh = 0.0
-    if len(rows) >= 2:
-        for prev, curr in zip(rows, rows[1:]):
-            dt_h = (float(curr["ts"]) - float(prev["ts"])) / 3_600_000.0
-            if dt_h > 5 / 60:
-                if prev["soc"] is not None and curr["soc"] is not None:
-                    delta = max(0.0, float(curr["soc"]) - float(prev["soc"]))
-                    energy_kwh += delta * _vehicle_battery_capacity_kwh(conn, vin) / 100.0
+        f"""SELECT ts, lat, lon, altitude_m, speed_kmh, power_kw, soc, odometer_km,
+                   consumed_kwh, regen_kwh, outside_temp_c, batt_temp_c, soh_pct, is_dc
+            FROM telemetry_1hz WHERE {key}=? AND ts>? ORDER BY ts""", (sid, state["ts"]))
+    for row in rows:
+        dt = (row["ts"] - state["ts"]) / 3600000
+        power = row["power_kw"]
+        if state["count"]:
+            prev = state["prev_power"]
+            if key == "charge_id":
+                if dt <= 5 / 60:
+                    state["energy"] += (abs(prev or 0) + abs(power or 0)) * dt / 2
+                elif state["prev_soc"] is not None and row["soc"] is not None:
+                    delta = max(0, row["soc"] - state["prev_soc"])
+                    state["energy"] += delta * _vehicle_battery_capacity_kwh(conn, vin) / 100
+            elif dt <= 0.1 and prev is not None and power is not None:
+                energy = (prev + power) * dt / 2
+                state["consumed" if energy >= 0 else "regen"] += abs(energy)
+        state.setdefault("start", row["ts"])
+        state.update(ts=row["ts"], prev_power=power, prev_soc=row["soc"])
+        state["count"] += 1
+        if row["lat"] is not None and row["lon"] is not None:
+            coord = [row["lat"], row["lon"]]
+            if "coord" in last:
+                km = _haversine_km(*last["coord"], *coord)
+                if km < 2:
+                    state["gps"] += km
+            first.setdefault("coord", coord)
+            last["coord"] = coord
+        alt = row["altitude_m"]
+        if alt is not None:
+            diff = alt - state.setdefault("ref", alt)
+            if abs(diff) >= ELEVATION_THRESHOLD_M:
+                state["gain" if diff > 0 else "loss"] += abs(diff)
+                state["ref"] = alt
+        for field in ("soc", "odometer_km", "power_kw", "speed_kmh", "altitude_m",
+                      "consumed_kwh", "regen_kwh", "outside_temp_c", "batt_temp_c", "soh_pct", "is_dc"):
+            v = row[field]
+            if v is None or (field == "odometer_km" and v <= 0):
                 continue
-            if dt_h > 0:
-                p0 = abs(float(prev["power_kw"])) if prev["power_kw"] is not None else 0.0
-                p1 = abs(float(curr["power_kw"])) if curr["power_kw"] is not None else 0.0
-                energy_kwh += ((p0 + p1) / 2.0) * dt_h
-    energy_kwh = round(energy_kwh, 3)
+            if field == "power_kw":
+                v = abs(v)
+                if v <= 0.05:
+                    continue
+            maxima[field] = max(maxima.get(field, v), v)
+            if field == "speed_kmh" and v <= 0.5:
+                continue
+            first.setdefault(field, v)
+            last[field] = v
+            sums[field] = sums.get(field, 0) + v
+            counts[field] = counts.get(field, 0) + 1
+    conn.execute("INSERT OR REPLACE INTO session_rollups VALUES (?, ?)", (sid, json.dumps(state)))
+    return state
 
-    # Fallback to ΔSoC * battery capacity when power samples are missing/zero across sleep wakes
-    if energy_kwh < 0.05 and len(socs) >= 2 and socs[-1] > socs[0]:
-        cap_kwh = _vehicle_battery_capacity_kwh(conn, vin)
-        energy_kwh = round(((socs[-1] - socs[0]) / 100.0) * cap_kwh, 3)
 
-    lat = next((float(r["lat"]) for r in rows if r["lat"] is not None), None)
-    lon = next((float(r["lon"]) for r in rows if r["lon"] is not None), None)
+def _avg(state: dict, key: str, digits: int = 1) -> float | None:
+    n = state["counts"].get(key, 0)
+    return round(state["sums"][key] / n, digits) if n else None
+
+
+def _recompute_charge_summary(conn: Any, db: Database, cfg: ServerConfig, charge_id: str, vin: str,
+                              earliest: float | None = None) -> None:
+    st = _rollup(conn, "charge_id", charge_id, earliest, vin)
+    if not st["count"]:
+        return
+    start_ts, end_ts = st["start"], st["ts"]
+    first, last, maxima = st["first"], st["last"], st["maxima"]
+    duration_s = max(1.0, (end_ts - start_ts) / 1000.0)
+    is_dc = int(maxima.get("is_dc") == 1 or maxima.get("power_kw", 0) > 22)
+    energy_kwh = round(st["energy"], 3)
+    if energy_kwh < 0.05 and last.get("soc", 0) > first.get("soc", 0):
+        energy_kwh = round((last["soc"] - first["soc"]) * _vehicle_battery_capacity_kwh(conn, vin) / 100, 3)
+    lat, lon = first.get("coord", (None, None))
 
     existing = conn.execute("SELECT cost_override, cost_try, unit_price_try, currency FROM charges WHERE id = ?", (charge_id,)).fetchone()
     cost_override = int(existing["cost_override"]) if existing else 0
@@ -280,90 +318,52 @@ def _recompute_charge_summary(conn: Any, db: Database, cfg: ServerConfig, charge
             start_ts,
             end_ts,
             is_dc,
-            socs[0] if socs else None,
-            socs[-1] if socs else None,
-            round(max(powers), 2) if powers else None,
-            round(sum(powers) / len(powers), 2) if powers else None,
+            first.get("soc"),
+            last.get("soc"),
+            round(maxima["power_kw"], 2) if "power_kw" in maxima else None,
+            _avg(st, "power_kw", 2),
             energy_kwh,
             round(duration_s, 1),
             lat,
             lon,
-            btemps[0] if btemps else None,
-            btemps[-1] if btemps else None,
-            max(btemps) if btemps else None,
-            round(sum(otemps) / len(otemps), 1) if otemps else None,
+            first.get("batt_temp_c"),
+            last.get("batt_temp_c"),
+            maxima.get("batt_temp_c"),
+            _avg(st, "outside_temp_c", 1),
             cost_try,
             unit_price,
             currency,
-            sohs[-1] if sohs else None,
-            len(rows),
+            last.get("soh_pct"),
+            st["count"],
             time.time() * 1000.0,
             charge_id,
         ),
     )
 
 
-def _recompute_trip_summary(conn: Any, db: Database, cfg: ServerConfig, trip_id: str, vin: str) -> None:
-    rows = conn.execute(
-        """
-        SELECT ts, lat, lon, altitude_m, speed_kmh, power_kw, soc, odometer_km,
-               consumed_kwh, regen_kwh, outside_temp_c, batt_temp_c, soh_pct
-        FROM telemetry_1hz
-        WHERE trip_id = ?
-        ORDER BY ts ASC
-        """,
-        (trip_id,),
-    ).fetchall()
-    if not rows:
+def _recompute_trip_summary(conn: Any, db: Database, cfg: ServerConfig, trip_id: str, vin: str,
+                              earliest: float | None = None) -> None:
+    st = _rollup(conn, "trip_id", trip_id, earliest, vin)
+    if not st["count"]:
         return
-    start_ts = float(rows[0]["ts"])
-    end_ts = float(rows[-1]["ts"])
+    start_ts, end_ts = st["start"], st["ts"]
+    first, last, maxima = st["first"], st["last"], st["maxima"]
     duration_s = max(1.0, (end_ts - start_ts) / 1000.0)
-    socs = [float(r["soc"]) for r in rows if r["soc"] is not None]
-    speeds = [float(r["speed_kmh"]) for r in rows if r["speed_kmh"] is not None and float(r["speed_kmh"]) >= 0]
-    moving_speeds = [s for s in speeds if s > 0.5]
-    alts = [float(r["altitude_m"]) for r in rows if r["altitude_m"] is not None]
-    ascent_m, descent_m = _elevation_gain_loss(alts)
-
-    odos = [float(r["odometer_km"]) for r in rows if r["odometer_km"] is not None and float(r["odometer_km"]) > 0]
-    if len(odos) >= 2 and odos[-1] >= odos[0]:
-        distance_km = odos[-1] - odos[0]
+    counts = st["counts"]
+    ascent_m = round(st["gain"], 1) if counts.get("altitude_m", 0) >= 2 else None
+    descent_m = round(st["loss"], 1) if ascent_m is not None else None
+    odo = last.get("odometer_km", 0) - first.get("odometer_km", 0)
+    distance_km = round(odo if counts.get("odometer_km", 0) >= 2 and odo >= 0 else st["gps"], 3)
+    counter = last.get("consumed_kwh", 0) - first.get("consumed_kwh", 0)
+    if counter > 0.005:
+        consumed_kwh = round(counter, 3)
+        regen_kwh = round(max(0, last.get("regen_kwh", 0) - first.get("regen_kwh", 0)), 3)
     else:
-        distance_km = 0.0
-        coords = [(float(r["lat"]), float(r["lon"])) for r in rows if r["lat"] is not None and r["lon"] is not None]
-        for (la1, lo1), (la2, lo2) in zip(coords, coords[1:]):
-            seg = _haversine_km(la1, lo1, la2, lo2)
-            if seg < 2.0:
-                distance_km += seg
-    distance_km = round(distance_km, 3)
-
-    # Prefer cumulative trip counters if present, else integrate 1 Hz power_kw
-    consumed_vals = [float(r["consumed_kwh"]) for r in rows if r["consumed_kwh"] is not None]
-    regen_vals = [float(r["regen_kwh"]) for r in rows if r["regen_kwh"] is not None]
-    if len(consumed_vals) >= 2 and consumed_vals[-1] >= consumed_vals[0] and (consumed_vals[-1] - consumed_vals[0]) > 0.005:
-        consumed_kwh = round(consumed_vals[-1] - consumed_vals[0], 3)
-        regen_kwh = round(max(0.0, regen_vals[-1] - regen_vals[0]), 3) if len(regen_vals) >= 2 and regen_vals[-1] >= regen_vals[0] else 0.0
-    else:
-        c_sum = 0.0
-        r_sum = 0.0
-        for prev, curr in zip(rows, rows[1:]):
-            dt_h = (float(curr["ts"]) - float(prev["ts"])) / 3_600_000.0
-            if 0 < dt_h <= 0.1 and prev["power_kw"] is not None and curr["power_kw"] is not None:
-                avg_p = (float(prev["power_kw"]) + float(curr["power_kw"])) / 2.0
-                if avg_p >= 0:
-                    c_sum += avg_p * dt_h
-                else:
-                    r_sum += (-avg_p) * dt_h
-        consumed_kwh = round(c_sum, 3)
-        regen_kwh = round(r_sum, 3)
+        consumed_kwh, regen_kwh = round(st["consumed"], 3), round(st["regen"], 3)
     net_kwh = round(max(0.0, consumed_kwh - regen_kwh), 3)
-    avg_cons = round((net_kwh / distance_km) * 100.0, 2) if distance_km >= 0.3 and net_kwh > 0 else None
-
-    otemps = [float(r["outside_temp_c"]) for r in rows if r["outside_temp_c"] is not None]
-    btemps = [float(r["batt_temp_c"]) for r in rows if r["batt_temp_c"] is not None]
-    sohs = [float(r["soh_pct"]) for r in rows if r["soh_pct"] is not None]
-    first_coord = next(((float(r["lat"]), float(r["lon"])) for r in rows if r["lat"] is not None and r["lon"] is not None), (None, None))
-    last_coord = next(((float(r["lat"]), float(r["lon"])) for r in reversed(rows) if r["lat"] is not None and r["lon"] is not None), (None, None))
+    avg_cons = round(net_kwh / distance_km * 100, 2) if distance_km >= 0.3 and net_kwh > 0 else None
+    first_coord = first.get("coord", (None, None))
+    last_coord = last.get("coord", (None, None))
 
     existing = conn.execute("SELECT cost_source, cost_try, unit_price_try FROM trips WHERE id = ?", (trip_id,)).fetchone()
     if existing and existing["cost_source"] in ("mg4control", "manual"):
@@ -393,14 +393,14 @@ def _recompute_trip_summary(conn: Any, db: Database, cfg: ServerConfig, trip_id:
             end_ts,
             distance_km,
             round(duration_s, 1),
-            socs[0] if socs else None,
-            socs[-1] if socs else None,
+            first.get("soc"),
+            last.get("soc"),
             consumed_kwh,
             regen_kwh,
             net_kwh,
             avg_cons,
-            round(max(speeds), 1) if speeds else None,
-            round(sum(moving_speeds) / len(moving_speeds), 1) if moving_speeds else None,
+            round(maxima["speed_kmh"], 1) if maxima.get("speed_kmh", -1) >= 0 else None,
+            _avg(st, "speed_kmh", 1),
             ascent_m,
             descent_m,
             first_coord[0],
@@ -410,10 +410,10 @@ def _recompute_trip_summary(conn: Any, db: Database, cfg: ServerConfig, trip_id:
             cost_try,
             unit_price,
             cost_source,
-            round(sum(otemps) / len(otemps), 1) if otemps else None,
-            round(sum(btemps) / len(btemps), 1) if btemps else None,
-            sohs[-1] if sohs else None,
-            len(rows),
+            _avg(st, "outside_temp_c", 1),
+            _avg(st, "batt_temp_c", 1),
+            last.get("soh_pct"),
+            st["count"],
             time.time() * 1000.0,
             trip_id,
         ),
@@ -913,9 +913,59 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
             imported_trips += 1
 
         for cid in touched_charges:
-            _recompute_charge_summary(conn, db, cfg, cid, raw_vin)
+            _recompute_charge_summary(conn, db, cfg, cid, raw_vin, points[0]["ts"])
         for tid in touched_trips:
-            _recompute_trip_summary(conn, db, cfg, tid, raw_vin)
+            _recompute_trip_summary(conn, db, cfg, tid, raw_vin, points[0]["ts"])
+
+        # Keep raw points and summaries in one transaction. A minute can span many uploads.
+        buckets: dict[int, dict[str, Any]] = {}
+        for pt in points:
+            b = int(pt["ts"] // SAMPLE_BUCKET_MS) * SAMPLE_BUCKET_MS
+            sample = {
+                "vin": raw_vin,
+                "ts": pt["ts"],
+                "source": "mg4control",
+                "soc": pt["soc"],
+                "rangeKm": pt["range_km"],
+                "odometerKm": pt["odometer_km"],
+                "extTempC": pt["outside_temp_c"],
+                "intTempC": pt["inside_temp_c"],
+                "battTempC": pt["batt_temp_c"],
+                "sohPct": pt["soh_pct"],
+                "tyreFlBar": pt["tyre_fl_bar"],
+                "tyreFrBar": pt["tyre_fr_bar"],
+                "tyreRlBar": pt["tyre_rl_bar"],
+                "tyreRrBar": pt["tyre_rr_bar"],
+                "tyreFlTempC": pt["tyre_fl_temp_c"],
+                "tyreFrTempC": pt["tyre_fr_temp_c"],
+                "tyreRlTempC": pt["tyre_rl_temp_c"],
+                "tyreRrTempC": pt["tyre_rr_temp_c"],
+                "speedKmh": pt["speed_kmh"],
+                "heading": pt["heading"],
+                "charging": pt["charging"],
+                "chargeCode": None if pt["charging"] is None else 10 if pt["is_dc"] == 1 and pt["charging"] == 1 else (1 if pt["charging"] == 1 else 0),
+                "chargingPowerKw": abs(pt["power_kw"]) if pt["charging"] == 1 and pt["power_kw"] is not None else None,
+                "chargingVoltageV": pt["voltage_v"] if pt["charging"] == 1 else None,
+                "chargingCurrentA": pt["current_a"] if pt["charging"] == 1 else None,
+                "driveMode": pt["drive_mode"],
+                "regenLevel": pt["regen_level"],
+                "hvacSetpointC": pt["hvac_setpoint_c"],
+                "ready": pt["ready"],
+                "lat": pt["lat"],
+                "lon": pt["lon"],
+            }
+            bucket = buckets.setdefault(b, {"vin": raw_vin, "source": "mg4control", "sensorTs": {}})
+            for field, value in sample.items():
+                bucket.setdefault(field, None)
+                if field in ("vin", "source", "ts") or value is None:
+                    continue
+                if field.startswith("charging") and field != "charging" and pt["charging"] != 1:
+                    continue
+                bucket[field] = value
+                bucket["sensorTs"][field] = pt["ts"]
+            bucket["ts"] = pt["ts"]
+        for start, bucket in buckets.items():
+            db.merge_minute(start, bucket)
 
     if imported_charges:
         recalculate_weighted_trips(db, cfg, raw_vin)
@@ -925,49 +975,6 @@ def ingest_batch(db: Database, cfg: ServerConfig, payload: dict[str, Any], bound
                   for cid in touched_charges]
         recalculate_weighted_trips(db, cfg, raw_vin,
                                    since_ms=min(float(row["start_ts"]) for row in starts if row))
-
-    # Emit 1-minute unified MgtSample records into `samples` so /api/mobile/sync sees live MG4Control data
-    if latest_point is not None:
-        buckets: dict[int, dict[str, Any]] = {}
-        for pt in points:
-            b = int(pt["ts"] // SAMPLE_BUCKET_MS)
-            buckets[b] = pt
-        for pt in buckets.values():
-            db.upsert_sample(
-                {
-                    "vin": raw_vin,
-                    "ts": pt["ts"],
-                    "source": "mg4control",
-                    "soc": pt["soc"],
-                    "rangeKm": pt["range_km"],
-                    "odometerKm": pt["odometer_km"],
-                    "extTempC": pt["outside_temp_c"],
-                    "intTempC": pt["inside_temp_c"],
-                    "battTempC": pt["batt_temp_c"],
-                    "sohPct": pt["soh_pct"],
-                    "tyreFlBar": pt["tyre_fl_bar"],
-                    "tyreFrBar": pt["tyre_fr_bar"],
-                    "tyreRlBar": pt["tyre_rl_bar"],
-                    "tyreRrBar": pt["tyre_rr_bar"],
-                    "tyreFlTempC": pt["tyre_fl_temp_c"],
-                    "tyreFrTempC": pt["tyre_fr_temp_c"],
-                    "tyreRlTempC": pt["tyre_rl_temp_c"],
-                    "tyreRrTempC": pt["tyre_rr_temp_c"],
-                    "speedKmh": pt["speed_kmh"],
-                    "heading": pt["heading"],
-                    "charging": pt["charging"],
-                    "chargeCode": 10 if pt["is_dc"] == 1 and pt["charging"] == 1 else (1 if pt["charging"] == 1 else 0),
-                    "chargingPowerKw": abs(pt["power_kw"]) if pt["charging"] == 1 and pt["power_kw"] is not None else None,
-                    "chargingVoltageV": pt["voltage_v"] if pt["charging"] == 1 else None,
-                    "chargingCurrentA": pt["current_a"] if pt["charging"] == 1 else None,
-                    "driveMode": pt["drive_mode"],
-                    "regenLevel": pt["regen_level"],
-                    "hvacSetpointC": pt["hvac_setpoint_c"],
-                    "ready": pt["ready"],
-                    "lat": pt["lat"],
-                    "lon": pt["lon"],
-                }
-            )
 
     return {
         "ok": True,
@@ -1039,6 +1046,7 @@ def reconcile_fragmented_sessions(db: Database, cfg: ServerConfig) -> dict[str, 
                                 "UPDATE charges SET end_ts = ?, lat = COALESCE(lat, ?), lon = COALESCE(lon, ?) WHERE id = ?",
                                 (new_end, cur.get("lat"), cur.get("lon"), keep_id),
                             )
+                            conn.execute("DELETE FROM session_rollups WHERE id = ?", (drop_id,))
                             conn.execute("DELETE FROM charges WHERE id = ?", (drop_id,))
                             prev_chg["end_ts"] = new_end
                             if cur.get("end_soc") is not None:
@@ -1110,6 +1118,7 @@ def reconcile_fragmented_sessions(db: Database, cfg: ServerConfig) -> dict[str, 
                                 )
                                 new_end = max(p_end, float(cur["end_ts"] if cur.get("end_ts") is not None else c_start))
                                 conn.execute("UPDATE trips SET end_ts = ? WHERE id = ?", (new_end, p_id))
+                                conn.execute("DELETE FROM session_rollups WHERE id = ?", (c_id,))
                                 conn.execute("DELETE FROM trips WHERE id = ?", (c_id,))
                                 prev_trp["end_ts"] = new_end
                                 if cur.get("end_lat") is not None:

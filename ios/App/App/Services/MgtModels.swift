@@ -303,6 +303,21 @@ struct MgtSample: Codable, Identifiable, Sendable {
     var driveMode: String? = nil
     var regenLevel: String? = nil
     var hvacSetpointC: Double? = nil
+    var sensorTs: [String: Double]? = nil
+
+    func observedAt(_ field: String) -> Double? {
+        if let value = sensorTs?[field] { return value > 0 ? value : nil }
+        if source == "cached" || source == "live" {
+            if let time = statusTs, time > 0 { return time < 1e12 ? time * 1000 : time }
+            if source == "cached" { return nil }
+        }
+        return ts > 0 ? ts : nil
+    }
+
+    mutating func stamp(_ field: String, _ time: Double?) {
+        if sensorTs == nil { sensorTs = [:] }
+        sensorTs?[field] = time ?? 0
+    }
 
     var id: String { "\(vin)-\(Int64(ts))" }
     var isCharging: Bool { charging == 1 }
@@ -353,53 +368,155 @@ struct MgtSample: Codable, Identifiable, Sendable {
             if out.locked == 1 && prev.locked != 1 && (prev.doorsOpen ?? 0) > 0 {
                 out.doorsOpen = 0
                 out.doorsOpenMask = 0
+                out.stamp("doorsOpen", nil)
             } else {
                 out.doorsOpen = prev.doorsOpen
+            if prev.doorsOpen != nil { out.stamp("doorsOpen", prev.observedAt("doorsOpen")) }
                 out.doorsOpenMask = prev.doorsOpenMask
             }
         }
         if out.windowsOpen == nil {
             out.windowsOpen = prev.windowsOpen
+            if prev.windowsOpen != nil { out.stamp("windowsOpen", prev.observedAt("windowsOpen")) }
             out.windowsOpenMask = prev.windowsOpenMask
         }
-        if out.bootOpen == nil { out.bootOpen = prev.bootOpen }
-        if out.bonnetOpen == nil { out.bonnetOpen = prev.bonnetOpen }
-        if out.sunroofOpen == nil { out.sunroofOpen = prev.sunroofOpen }
-        if out.handbrake == nil { out.handbrake = prev.handbrake }
-        if out.tyreFlBar == nil { out.tyreFlBar = prev.tyreFlBar }
-        if out.tyreFrBar == nil { out.tyreFrBar = prev.tyreFrBar }
-        if out.tyreRlBar == nil { out.tyreRlBar = prev.tyreRlBar }
-        if out.tyreRrBar == nil { out.tyreRrBar = prev.tyreRrBar }
-        if out.tyreFlTempC == nil { out.tyreFlTempC = prev.tyreFlTempC }
-        if out.tyreFrTempC == nil { out.tyreFrTempC = prev.tyreFrTempC }
-        if out.tyreRlTempC == nil { out.tyreRlTempC = prev.tyreRlTempC }
-        if out.tyreRrTempC == nil { out.tyreRrTempC = prev.tyreRrTempC }
-        if out.battTempC == nil { out.battTempC = prev.battTempC }
-        if out.sohPct == nil { out.sohPct = prev.sohPct }
-        if out.driveMode == nil { out.driveMode = prev.driveMode }
-        if out.regenLevel == nil { out.regenLevel = prev.regenLevel }
-        if out.hvacSetpointC == nil { out.hvacSetpointC = prev.hvacSetpointC }
-        if out.auxV == nil { out.auxV = prev.auxV }
-        if out.locked == nil { out.locked = prev.locked }
-        if out.climateOn == nil { out.climateOn = prev.climateOn }
-        if out.batteryHeat == nil { out.batteryHeat = prev.batteryHeat }
-        if out.gunConnected == nil { out.gunConnected = prev.gunConnected }
-        if out.targetSoc == nil { out.targetSoc = prev.targetSoc }
-        if out.chargeCurrentLimitA == nil { out.chargeCurrentLimitA = prev.chargeCurrentLimitA }
-        if out.seatHeatLeft == nil { out.seatHeatLeft = prev.seatHeatLeft }
-        if out.seatHeatRight == nil { out.seatHeatRight = prev.seatHeatRight }
-        if out.steeringHeat == nil { out.steeringHeat = prev.steeringHeat }
-        if out.heading == nil { out.heading = prev.heading }
-        if out.extTempC == nil { out.extTempC = prev.extTempC }
-        if out.intTempC == nil { out.intTempC = prev.intTempC }
+        if out.bootOpen == nil, let value = prev.bootOpen {
+            out.bootOpen = value
+            out.stamp("bootOpen", prev.observedAt("bootOpen"))
+        }
+        if out.bonnetOpen == nil, let value = prev.bonnetOpen {
+            out.bonnetOpen = value
+            out.stamp("bonnetOpen", prev.observedAt("bonnetOpen"))
+        }
+        if out.sunroofOpen == nil, let value = prev.sunroofOpen {
+            out.sunroofOpen = value
+            out.stamp("sunroofOpen", prev.observedAt("sunroofOpen"))
+        }
+        if out.handbrake == nil, let value = prev.handbrake {
+            out.handbrake = value
+            out.stamp("handbrake", prev.observedAt("handbrake"))
+        }
+        if out.tyreFlBar == nil, let value = prev.tyreFlBar {
+            out.tyreFlBar = value
+            out.stamp("tyreFlBar", prev.observedAt("tyreFlBar"))
+        }
+        if out.tyreFrBar == nil, let value = prev.tyreFrBar {
+            out.tyreFrBar = value
+            out.stamp("tyreFrBar", prev.observedAt("tyreFrBar"))
+        }
+        if out.tyreRlBar == nil, let value = prev.tyreRlBar {
+            out.tyreRlBar = value
+            out.stamp("tyreRlBar", prev.observedAt("tyreRlBar"))
+        }
+        if out.tyreRrBar == nil, let value = prev.tyreRrBar {
+            out.tyreRrBar = value
+            out.stamp("tyreRrBar", prev.observedAt("tyreRrBar"))
+        }
+        if out.tyreFlTempC == nil, let value = prev.tyreFlTempC {
+            out.tyreFlTempC = value
+            out.stamp("tyreFlTempC", prev.observedAt("tyreFlTempC"))
+        }
+        if out.tyreFrTempC == nil, let value = prev.tyreFrTempC {
+            out.tyreFrTempC = value
+            out.stamp("tyreFrTempC", prev.observedAt("tyreFrTempC"))
+        }
+        if out.tyreRlTempC == nil, let value = prev.tyreRlTempC {
+            out.tyreRlTempC = value
+            out.stamp("tyreRlTempC", prev.observedAt("tyreRlTempC"))
+        }
+        if out.tyreRrTempC == nil, let value = prev.tyreRrTempC {
+            out.tyreRrTempC = value
+            out.stamp("tyreRrTempC", prev.observedAt("tyreRrTempC"))
+        }
+        if out.battTempC == nil, let value = prev.battTempC {
+            out.battTempC = value
+            out.stamp("battTempC", prev.observedAt("battTempC"))
+        }
+        if out.sohPct == nil, let value = prev.sohPct {
+            out.sohPct = value
+            out.stamp("sohPct", prev.observedAt("sohPct"))
+        }
+        if out.driveMode == nil, let value = prev.driveMode {
+            out.driveMode = value
+            out.stamp("driveMode", prev.observedAt("driveMode"))
+        }
+        if out.regenLevel == nil, let value = prev.regenLevel {
+            out.regenLevel = value
+            out.stamp("regenLevel", prev.observedAt("regenLevel"))
+        }
+        if out.hvacSetpointC == nil, let value = prev.hvacSetpointC {
+            out.hvacSetpointC = value
+            out.stamp("hvacSetpointC", prev.observedAt("hvacSetpointC"))
+        }
+        if out.auxV == nil, let value = prev.auxV {
+            out.auxV = value
+            out.stamp("auxV", prev.observedAt("auxV"))
+        }
+        if out.locked == nil, let value = prev.locked {
+            out.locked = value
+            out.stamp("locked", prev.observedAt("locked"))
+        }
+        if out.climateOn == nil, let value = prev.climateOn {
+            out.climateOn = value
+            out.stamp("climateOn", prev.observedAt("climateOn"))
+        }
+        if out.batteryHeat == nil, let value = prev.batteryHeat {
+            out.batteryHeat = value
+            out.stamp("batteryHeat", prev.observedAt("batteryHeat"))
+        }
+        if out.gunConnected == nil, let value = prev.gunConnected {
+            out.gunConnected = value
+            out.stamp("gunConnected", prev.observedAt("gunConnected"))
+        }
+        if out.targetSoc == nil, let value = prev.targetSoc {
+            out.targetSoc = value
+            out.stamp("targetSoc", prev.observedAt("targetSoc"))
+        }
+        if out.chargeCurrentLimitA == nil, let value = prev.chargeCurrentLimitA {
+            out.chargeCurrentLimitA = value
+            out.stamp("chargeCurrentLimitA", prev.observedAt("chargeCurrentLimitA"))
+        }
+        if out.seatHeatLeft == nil, let value = prev.seatHeatLeft {
+            out.seatHeatLeft = value
+            out.stamp("seatHeatLeft", prev.observedAt("seatHeatLeft"))
+        }
+        if out.seatHeatRight == nil, let value = prev.seatHeatRight {
+            out.seatHeatRight = value
+            out.stamp("seatHeatRight", prev.observedAt("seatHeatRight"))
+        }
+        if out.steeringHeat == nil, let value = prev.steeringHeat {
+            out.steeringHeat = value
+            out.stamp("steeringHeat", prev.observedAt("steeringHeat"))
+        }
+        if out.heading == nil, let value = prev.heading {
+            out.heading = value
+            out.stamp("heading", prev.observedAt("heading"))
+        }
+        if out.extTempC == nil, let value = prev.extTempC {
+            out.extTempC = value
+            out.stamp("extTempC", prev.observedAt("extTempC"))
+        }
+        if out.intTempC == nil, let value = prev.intTempC {
+            out.intTempC = value
+            out.stamp("intTempC", prev.observedAt("intTempC"))
+        }
         if out.odometerKm == nil || (out.odometerKm ?? 0) <= 0, let prevOdo = prev.odometerKm, prevOdo > 0 {
             out.odometerKm = prevOdo
+            out.stamp("odometerKm", prev.observedAt("odometerKm"))
         }
-        if out.soc == nil { out.soc = prev.soc }
-        if out.rangeKm == nil { out.rangeKm = prev.rangeKm }
+        if out.soc == nil, let value = prev.soc {
+            out.soc = value
+            out.stamp("soc", prev.observedAt("soc"))
+        }
+        if out.rangeKm == nil, let value = prev.rangeKm {
+            out.rangeKm = value
+            out.stamp("rangeKm", prev.observedAt("rangeKm"))
+        }
         if out.lat == nil || out.lon == nil, let pLat = prev.lat, let pLon = prev.lon {
             out.lat = pLat
             out.lon = pLon
+            out.stamp("lat", prev.observedAt("lat"))
+            out.stamp("lon", prev.observedAt("lon"))
         }
         return out
     }

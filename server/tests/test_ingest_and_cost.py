@@ -658,3 +658,52 @@ def test_sleep_gap_does_not_imply_full_power(tmp_path: Path) -> None:
         assert db.query_one("SELECT energy_kwh FROM charges")[0] == 1.234
     finally:
         db.close()
+
+
+def test_minute_merge_late_packets_and_independent_times(tmp_path):
+    db, cfg = _make_db(tmp_path)
+    try:
+        t = 1800000000000
+        db.upsert_sample(dict(vin=VIN, ts=t+10000, source="live", locked=1))
+        for offset, values in [(1000, {"tyreFlBar": 2.5}), (15000, {"soc": 63}),
+                               (45000, {"soc": 62}), (30000, {"soc": 63, "tyreFrBar": 2.3})]:
+            ingest_batch(db, cfg, dict(vin=VIN, points=[dict(ts=t+offset, ready=0, **values)]))
+        assert len(db.list_samples_since()) == 2
+        assert db.query_one("SELECT count(*) FROM telemetry_1hz")[0] == 4
+        s = db.latest_sample(VIN)
+        assert s["soc"] == 62 and s["tyreFlBar"] == 2.5 and s["tyreFrBar"] == 2.3
+        assert s["sensorTs"]["tyreFlBar"] == t+1000
+        assert s["sensorTs"]["tyreFrBar"] == t+30000
+        assert s["sensorTs"]["soc"] == t+45000
+    finally:
+        db.close()
+
+
+def test_rollup_equivalence_across_batches_and_replays(tmp_path):
+    for charge in (False, True):
+        table = "charges" if charge else "trips"
+        db, cfg = _make_db(tmp_path / table)
+        t = 1800000000000
+        points = [dict(ts=t+i*1000, speedKmh=45, ready=int(not charge), charging=int(charge),
+                       powerKw=7 if charge or i%5 else -2, soc=70+i/100,
+                       lat=41+i/100000, lon=29, altitudeM=30+i%20, battTempC=20+i/10)
+                  for i in range(120)]
+        def summary():
+            data = dict(db.query_one("SELECT * FROM " + table))
+            data.pop("updated_at")
+            return data
+        try:
+            for start in range(0,120,15):
+                ingest_batch(db, cfg, {"vin": VIN, "points": points[start:start+15]})
+            calculated = summary()
+            assert calculated["point_count"] == 120
+            ingest_batch(db, cfg, {"vin": VIN, "points": points})
+            assert summary() == calculated
+            points[14]["powerKw"] = 18
+            ingest_batch(db, cfg, {"vin": VIN, "points": [points[14]]})
+            assert summary() != calculated
+            corrected = summary()
+            ingest_batch(db, cfg, {"vin": VIN, "points": points})
+            assert summary() == corrected
+        finally:
+            db.close()

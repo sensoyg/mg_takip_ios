@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import math
 import json
 import shutil
 import sqlite3
@@ -61,6 +62,10 @@ CREATE TABLE IF NOT EXISTS vehicles (
   active INTEGER NOT NULL DEFAULT 1
 );
 
+CREATE TABLE IF NOT EXISTS session_rollups (
+    id TEXT PRIMARY KEY,
+    state TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS samples (
   vin TEXT NOT NULL,
   ts REAL NOT NULL,
@@ -206,6 +211,9 @@ class Database:
             self._conn.execute("ALTER TABLE telemetry_1hz ADD COLUMN ready_session_id TEXT")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_t1hz_ready_session ON telemetry_1hz (vin, ready_session_id)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_t1hz_ready_latest ON telemetry_1hz (vin, ready_session_id, ts DESC) WHERE trip_id IS NOT NULL"
         )
         # Measurement time is not insertion order: the car can upload old points offline.
         sample_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(samples)")}
@@ -496,6 +504,41 @@ class Database:
                VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(revision), 0) + 1 FROM samples))""",
             (vin, ts, source, payload),
         )
+
+    def merge_minute(self, start: float, sample: dict[str, Any]) -> None:
+        """Called in the ingest transaction. Never replace a simultaneous iSmart row."""
+        vin = sample["vin"]
+        old = self.query_all(
+            "SELECT ts, json FROM samples WHERE vin=? AND ts>=? AND ts<? AND source='mg4control'",
+            (vin, start, start + 60000),
+        )
+        times = sample["sensorTs"]
+        for row in old:
+            prev = json.loads(row["json"])
+            sample["ts"] = max(sample["ts"], prev["ts"])
+            for key, value in prev.items():
+                if key in ("ts", "vin", "source", "sensorTs") or value is None:
+                    continue
+                when = prev.get("sensorTs", {}).get(key, prev["ts"])
+                if when > times.get(key, 0):
+                    sample[key], times[key] = value, when
+        if sample.get("charging") == 0:
+            for key in ("chargingCurrentA", "chargingVoltageV", "chargingPowerKw"):
+                sample.pop(key, None)
+                times.pop(key, None)
+        if len(old) == 1 and json.loads(old[0]["json"]) == sample:
+            return
+        # Allocate the revision before removing the previous maximum.
+        rev = self.query_one("SELECT COALESCE(MAX(revision),0)+1 AS n FROM samples")["n"]
+        self.execute("DELETE FROM samples WHERE vin=? AND ts>=? AND ts<? AND source='mg4control'",
+                     (vin, start, start + 60000))
+        key = sample["ts"]
+        while self.query_one("SELECT 1 FROM samples WHERE vin=? AND ts=?", (vin, key)):
+            if key >= start + 60000 or not math.isfinite(key):
+                raise ValueError("Invalid timestamp")
+            key = math.nextafter(key, math.inf)
+        self.execute("INSERT INTO samples (vin,ts,source,json,revision) VALUES (?,?,?,?,?)",
+                     (vin, key, "mg4control", json.dumps(sample, ensure_ascii=False), rev))
 
     def sync_page(self, cursor: str | None, limit: int) -> tuple[list[dict[str, Any]], str, bool]:
         # Seed a new client with the most recent measurements, then stream writes.

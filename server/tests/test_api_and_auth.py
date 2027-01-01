@@ -501,3 +501,23 @@ def test_revision_sync_opt_in_preserves_legacy_clients(tmp_path: Path) -> None:
         late = client.get(url, params=args, headers=auth).json()
         assert [s["soc"] for s in late["samples"]] == [51]
         assert not late["hasMore"]
+
+
+def test_keyset_history_over_500_with_ties(tmp_path):
+    with _make_client(tmp_path) as client:
+        login = client.post("/api/mobile/login", json={"email":"owner@example.com","password":"strong-test-password"})
+        auth = {"Authorization": "Bearer " + login.json()["token"]}
+        db = client.app.state.db
+        db.upsert_vehicle({"vin": VIN})
+        for table in ("trips", "charges"):
+            with db.transaction() as conn:
+                conn.executemany(f"INSERT INTO {table}(id,vin,source,start_ts,updated_at) VALUES (?,?,?,?,?)",
+                                 [(str(i), VIN, "test", 1800000000000, 1) for i in range(503)])
+            url = "/api/v1/" + table
+            args = dict(limit=500, vin=VIN, includeShort=True)
+            first = client.get(url, headers=auth, params=args).json()
+            assert len(first[table]) == 500
+            args["cursor"] = first["nextCursor"]
+            last = client.get(url, headers=auth, params=args).json()
+            assert len(last[table]) == 3 and last["nextCursor"] is None
+            assert len({v["id"] for v in first[table]+last[table]}) == 503

@@ -28,15 +28,15 @@ struct ControlView: View {
 
                     VStack {
                         HStack {
-                            tyrePill("Sol ön", bar: sample?.tyreFlBar, tempC: sample?.tyreFlTempC ?? store.serverHealth?.tyres?.fl.tempC)
+                            tyrePill("Sol ön", field: "tyreFl", bar: sample?.tyreFlBar, tempC: sample?.tyreFlTempC ?? store.serverHealth?.tyres?.fl.tempC)
                             Spacer()
-                            tyrePill("Sağ ön", bar: sample?.tyreFrBar, tempC: sample?.tyreFrTempC ?? store.serverHealth?.tyres?.fr.tempC)
+                            tyrePill("Sağ ön", field: "tyreFr", bar: sample?.tyreFrBar, tempC: sample?.tyreFrTempC ?? store.serverHealth?.tyres?.fr.tempC)
                         }
                         Spacer()
                         HStack {
-                            tyrePill("Sol arka", bar: sample?.tyreRlBar, tempC: sample?.tyreRlTempC ?? store.serverHealth?.tyres?.rl.tempC)
+                            tyrePill("Sol arka", field: "tyreRl", bar: sample?.tyreRlBar, tempC: sample?.tyreRlTempC ?? store.serverHealth?.tyres?.rl.tempC)
                             Spacer()
-                            tyrePill("Sağ arka", bar: sample?.tyreRrBar, tempC: sample?.tyreRrTempC ?? store.serverHealth?.tyres?.rr.tempC)
+                            tyrePill("Sağ arka", field: "tyreRr", bar: sample?.tyreRrBar, tempC: sample?.tyreRrTempC ?? store.serverHealth?.tyres?.rr.tempC)
                         }
                     }
                     .padding(.vertical, 64)
@@ -123,44 +123,44 @@ struct ControlView: View {
                 // Body & Vehicle Telemetry List
                 VStack(spacing: 0) {
                     statusRow(
-                        "Kapılar",
+                        "Kapılar", field: "doorsOpen",
                         MgtAnalytics.openBodyLabel(count: sample?.doorsOpen, mask: sample?.doorsOpenMask, noun: "kapı"),
                         alert: (sample?.doorsOpen ?? 0) > 0
                     )
                     if !isComfort {
                         statusRow(
-                            "Camlar",
+                            "Camlar", field: "windowsOpen",
                             MgtAnalytics.openBodyLabel(count: sample?.windowsOpen, mask: sample?.windowsOpenMask, noun: "cam"),
                             alert: (sample?.windowsOpen ?? 0) > 0
                         )
                     }
                     if hasSunroof, let sunroof = sample?.sunroofOpen {
                         statusRow(
-                            "Sunroof",
+                            "Sunroof", field: "sunroofOpen",
                             sunroof == 1 ? "Açık" : "Kapalı",
                             alert: sunroof == 1
                         )
                     }
                     statusRow(
-                        "Bagaj",
+                        "Bagaj", field: "bootOpen",
                         sample?.bootOpen.map { $0 == 1 ? "Açık" : "Kapalı" } ?? "—",
                         alert: sample?.bootOpen == 1
                     )
                     statusRow(
-                        "Kaput",
+                        "Kaput", field: "bonnetOpen",
                         sample?.bonnetOpen.map { $0 == 1 ? "Açık" : "Kapalı" } ?? "—",
                         alert: sample?.bonnetOpen == 1
                     )
                     statusRow(
-                        "El freni",
+                        "El freni", field: "handbrake",
                         sample?.resolvedHandbrakeEngaged(for: store.currentVehicle).map { $0 ? "Çekili" : "Bırakılı" } ?? "—"
                     )
                     statusRow(
-                        "12V akü",
+                        "12V akü", field: "auxV",
                         sample?.auxV.map { "\(CarFormatters.decimal($0, digits: 1)) V" } ?? "—"
                     )
                     statusRow(
-                        "Kilometre",
+                        "Kilometre", field: "odometerKm",
                         sample?.odometerKm.map { "\(Int($0.rounded())) km" } ?? "—",
                         showDivider: false
                     )
@@ -206,7 +206,20 @@ struct ControlView: View {
         }
     }
 
-    private func tyrePill(_ label: String, bar: Double?, tempC: Double?) -> some View {
+    private func sensorTime(_ field: String) -> some View {
+        let measured = sample?.observedAt(field)
+        return Group {
+            if let measured {
+                Text(Date(timeIntervalSince1970: measured / 1000), style: .relative)
+            } else {
+                Text("Zaman bilinmiyor")
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(CarTheme.textTertiary)
+    }
+
+    private func tyrePill(_ label: String, field: String, bar: Double?, tempC: Double?) -> some View {
         let abnormal = MgtAnalytics.isPressureAbnormal(bar: bar)
         return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -224,6 +237,10 @@ struct ControlView: View {
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(CarTheme.textTertiary)
+            if bar != nil { sensorTime(field + "Bar") }
+            if tempC != nil, sample?.observedAt(field + "TempC") != sample?.observedAt(field + "Bar") {
+                HStack(spacing: 3) { Text("°C").font(.caption2); sensorTime(field + "TempC") }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -262,12 +279,13 @@ struct ControlView: View {
         .disabled(!enabled || busy)
     }
 
-    private func statusRow(_ label: String, _ value: String, alert: Bool = false, showDivider: Bool = true) -> some View {
+    private func statusRow(_ label: String, field: String, _ value: String, alert: Bool = false, showDivider: Bool = true) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Text(label)
-                    .font(.subheadline)
-                    .foregroundStyle(CarTheme.textSecondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label).font(.subheadline).foregroundStyle(CarTheme.textSecondary)
+                    sensorTime(field)
+                }
                 Spacer()
                 Text(value)
                     .font(.subheadline.weight(.medium))

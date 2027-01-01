@@ -155,6 +155,12 @@ struct HomeView: View {
                 }
             }
 
+            if let value = sample, value.soc != nil, let time = value.observedAt("soc") {
+                HStack(spacing: 4) {
+                    Text("Batarya")
+                    Text(Date(timeIntervalSince1970: time / 1000), style: .relative)
+                }.font(.caption2).foregroundStyle(CarTheme.textTertiary)
+            }
             Text(statusSubtitle)
                 .font(.footnote)
                 .monospacedDigit()
@@ -182,7 +188,10 @@ struct HomeView: View {
             state = "Park halinde · Kilit açık"
         }
         let liveSuffix = store.serverOverview?.mg4controlLive == true ? " · MG4Control canlı" : ""
-        let time = CarFormatters.timeString(ms: sample.ts)
+        let field = sample.isCharging ? "charging" : sample.isMoving ? "speedKmh" :
+            sample.climateOn == 1 ? "climateOn" : sample.locked != nil ? "locked" : "soc"
+        guard let measured = sample.observedAt(field) else { return state + " · Zaman bilinmiyor" }
+        let time = CarFormatters.timeString(ms: measured)
         return time == "—" ? "\(state)\(liveSuffix)" : "\(state)\(liveSuffix) · \(time)"
     }
 

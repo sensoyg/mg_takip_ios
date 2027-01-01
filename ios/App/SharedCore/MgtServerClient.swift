@@ -340,13 +340,24 @@ public final class MgtServerClient: @unchecked Sendable {
         if includeShort {
             items.append(URLQueryItem(name: "includeShort", value: "true"))
         }
-        let res = try await sendAuthorizedJSON(
-            method: "GET",
-            path: "/api/v1/trips",
-            queryItems: items,
-            as: MgtServerTripsResponse.self
-        )
-        return res.trips
+        var result: [MgtServerTrip] = []
+        var cursor: String?
+        var seen = Set<String>()
+        repeat {
+            try Task.checkCancellation()
+            var page = items
+            if let cursor { page.append(URLQueryItem(name: "cursor", value: cursor)) }
+            let res = try await sendAuthorizedJSON(
+                method: "GET", path: "/api/v1/trips", queryItems: page,
+                as: MgtServerTripsResponse.self
+            )
+            result.append(contentsOf: res.trips.filter { seen.insert($0.id).inserted })
+            if let next = res.nextCursor, next == cursor || res.trips.isEmpty {
+                throw URLError(.cannotParseResponse)
+            }
+            cursor = res.nextCursor
+        } while cursor != nil
+        return result
     }
 
     public func fetchTripDetail(tripId: String, maxPoints: Int = 360) async throws -> MgtServerTripDetailResponse {
@@ -367,13 +378,24 @@ public final class MgtServerClient: @unchecked Sendable {
         if let vin, !vin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             items.append(URLQueryItem(name: "vin", value: vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
         }
-        let res = try await sendAuthorizedJSON(
-            method: "GET",
-            path: "/api/v1/charges",
-            queryItems: items,
-            as: MgtServerChargesResponse.self
-        )
-        return res.charges
+        var result: [MgtServerCharge] = []
+        var cursor: String?
+        var seen = Set<String>()
+        repeat {
+            try Task.checkCancellation()
+            var page = items
+            if let cursor { page.append(URLQueryItem(name: "cursor", value: cursor)) }
+            let res = try await sendAuthorizedJSON(
+                method: "GET", path: "/api/v1/charges", queryItems: page,
+                as: MgtServerChargesResponse.self
+            )
+            result.append(contentsOf: res.charges.filter { seen.insert($0.id).inserted })
+            if let next = res.nextCursor, next == cursor || res.charges.isEmpty {
+                throw URLError(.cannotParseResponse)
+            }
+            cursor = res.nextCursor
+        } while cursor != nil
+        return result
     }
 
     public func fetchChargeDetail(chargeId: String, maxPoints: Int = 360) async throws -> MgtServerChargeDetailResponse {

@@ -117,12 +117,24 @@ final class MgtLocalDatabase: @unchecked Sendable {
         }
     }
 
-    func upsertSamples(_ rows: [(vin: String, ts: Int64, json: String)]) {
+    func upsertSamples(_ rows: [(vin: String, ts: Int64, json: String)], replacing oldTimes: [Int64] = []) {
         guard !rows.isEmpty else { return }
         queue.sync {
             guard let db else { return }
             sqlite3_exec(db, "BEGIN IMMEDIATE TRANSACTION;", nil, nil, nil)
             var stmt: OpaquePointer?
+            if !oldTimes.isEmpty, let vin = rows.first?.vin {
+                var remove: OpaquePointer?
+                if sqlite3_prepare_v2(db, "DELETE FROM samples WHERE vin=? AND ts=?", -1, &remove, nil) == SQLITE_OK {
+                    sqlite3_bind_text(remove, 1, vin, -1, SQLITE_TRANSIENT_DESTRUCTOR)
+                    for ts in oldTimes {
+                        sqlite3_reset(remove)
+                        sqlite3_bind_int64(remove, 2, ts)
+                        sqlite3_step(remove)
+                    }
+                    sqlite3_finalize(remove)
+                }
+            }
             if sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO samples (vin, ts, json) VALUES (?, ?, ?)", -1, &stmt, nil) == SQLITE_OK {
                 for row in rows {
                     sqlite3_reset(stmt)

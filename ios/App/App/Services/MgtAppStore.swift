@@ -92,6 +92,7 @@ final class MgtAppStore {
     private var consecutivePollFailures: Int = 0
     private var quickActionObserver: NSObjectProtocol?
     private var meta: [String: Any] = [:]
+    private var lastHistoryFetch = Date.distantPast
     private var lastServerSyncAttemptMs: Double = 0
     private var hasSyncedPlacesFromServer = false
 
@@ -158,73 +159,125 @@ final class MgtAppStore {
         }
         guard var merged = sample else { return nil }
 
+        // Freeze each existing reading before changing the envelope's time and source.
+        if merged.statusTs != nil { merged.stamp("statusTs", merged.observedAt("statusTs")) }
+        if merged.soc != nil { merged.stamp("soc", merged.observedAt("soc")) }
+        if merged.rangeKm != nil { merged.stamp("rangeKm", merged.observedAt("rangeKm")) }
+        if merged.auxV != nil { merged.stamp("auxV", merged.observedAt("auxV")) }
+        if merged.extTempC != nil { merged.stamp("extTempC", merged.observedAt("extTempC")) }
+        if merged.intTempC != nil { merged.stamp("intTempC", merged.observedAt("intTempC")) }
+        if merged.tyreFlBar != nil { merged.stamp("tyreFlBar", merged.observedAt("tyreFlBar")) }
+        if merged.tyreFrBar != nil { merged.stamp("tyreFrBar", merged.observedAt("tyreFrBar")) }
+        if merged.tyreRlBar != nil { merged.stamp("tyreRlBar", merged.observedAt("tyreRlBar")) }
+        if merged.tyreRrBar != nil { merged.stamp("tyreRrBar", merged.observedAt("tyreRrBar")) }
+        if merged.tyreFlTempC != nil { merged.stamp("tyreFlTempC", merged.observedAt("tyreFlTempC")) }
+        if merged.tyreFrTempC != nil { merged.stamp("tyreFrTempC", merged.observedAt("tyreFrTempC")) }
+        if merged.tyreRlTempC != nil { merged.stamp("tyreRlTempC", merged.observedAt("tyreRlTempC")) }
+        if merged.tyreRrTempC != nil { merged.stamp("tyreRrTempC", merged.observedAt("tyreRrTempC")) }
+        if merged.battTempC != nil { merged.stamp("battTempC", merged.observedAt("battTempC")) }
+        if merged.sohPct != nil { merged.stamp("sohPct", merged.observedAt("sohPct")) }
+        if merged.driveMode != nil { merged.stamp("driveMode", merged.observedAt("driveMode")) }
+        if merged.regenLevel != nil { merged.stamp("regenLevel", merged.observedAt("regenLevel")) }
+        if merged.hvacSetpointC != nil { merged.stamp("hvacSetpointC", merged.observedAt("hvacSetpointC")) }
+        if merged.locked != nil { merged.stamp("locked", merged.observedAt("locked")) }
+        if merged.bonnetOpen != nil { merged.stamp("bonnetOpen", merged.observedAt("bonnetOpen")) }
+        if merged.bootOpen != nil { merged.stamp("bootOpen", merged.observedAt("bootOpen")) }
+        if merged.sunroofOpen != nil { merged.stamp("sunroofOpen", merged.observedAt("sunroofOpen")) }
+        if merged.handbrake != nil { merged.stamp("handbrake", merged.observedAt("handbrake")) }
+        if merged.engineOn != nil { merged.stamp("engineOn", merged.observedAt("engineOn")) }
+        if merged.powerMode != nil { merged.stamp("powerMode", merged.observedAt("powerMode")) }
+        if merged.speedKmh != nil { merged.stamp("speedKmh", merged.observedAt("speedKmh")) }
+        if merged.climateOn != nil { merged.stamp("climateOn", merged.observedAt("climateOn")) }
+        if merged.seatHeatLeft != nil { merged.stamp("seatHeatLeft", merged.observedAt("seatHeatLeft")) }
+        if merged.seatHeatRight != nil { merged.stamp("seatHeatRight", merged.observedAt("seatHeatRight")) }
+        if merged.steeringHeat != nil { merged.stamp("steeringHeat", merged.observedAt("steeringHeat")) }
+        if merged.charging != nil { merged.stamp("charging", merged.observedAt("charging")) }
+        if merged.chargeCode != nil { merged.stamp("chargeCode", merged.observedAt("chargeCode")) }
+        if merged.gunConnected != nil { merged.stamp("gunConnected", merged.observedAt("gunConnected")) }
+        if merged.chargingPowerKw != nil { merged.stamp("chargingPowerKw", merged.observedAt("chargingPowerKw")) }
+        if merged.chargeRemainingMin != nil { merged.stamp("chargeRemainingMin", merged.observedAt("chargeRemainingMin")) }
+        if merged.chargeCurrentLimitA != nil { merged.stamp("chargeCurrentLimitA", merged.observedAt("chargeCurrentLimitA")) }
+        if merged.targetSoc != nil { merged.stamp("targetSoc", merged.observedAt("targetSoc")) }
+        if merged.batteryCapacityKwh != nil { merged.stamp("batteryCapacityKwh", merged.observedAt("batteryCapacityKwh")) }
+        if merged.lat != nil { merged.stamp("lat", merged.observedAt("lat")) }
+        if merged.lon != nil { merged.stamp("lon", merged.observedAt("lon")) }
+        if merged.heading != nil { merged.stamp("heading", merged.observedAt("heading")) }
+        if merged.doorsOpen != nil { merged.stamp("doorsOpen", merged.observedAt("doorsOpen")) }
+        if merged.windowsOpen != nil { merged.stamp("windowsOpen", merged.observedAt("windowsOpen")) }
+        if merged.odometerKm != nil { merged.stamp("odometerKm", merged.observedAt("odometerKm")) }
         // Apply latestSample (older fills nils; newer overrides non-nils)
         if let ls {
             let lsTs = ls.ts ?? 0
+            let sourceTime = ls.statusTs.map { $0 < 1e12 ? $0 * 1000 : $0 } ?? (ls.source == "cached" ? 0 : lsTs)
             let newer = lsTs >= merged.ts
             if newer, lsTs > 0 {
                 merged.ts = lsTs
                 if let src = ls.source, !src.isEmpty { merged.source = src }
             }
-            func apply<T>(_ key: WritableKeyPath<MgtSample, T?>, _ val: T?) {
+            func apply<T>(_ field: String, _ key: WritableKeyPath<MgtSample, T?>, _ val: T?) {
                 guard let val else { return }
-                if newer || merged[keyPath: key] == nil {
+                let measurement = ls.sensorTs?[field] ?? sourceTime
+                if merged[keyPath: key] == nil || (measurement > 0 && measurement >= (merged.observedAt(field) ?? 0)) {
                     merged[keyPath: key] = val
+                    merged.stamp(field, measurement)
                 }
             }
-            apply(\.statusTs, ls.statusTs)
-            apply(\.soc, ls.soc)
-            apply(\.rangeKm, ls.rangeKm)
+            apply("statusTs", \.statusTs, ls.statusTs)
+            apply("soc", \.soc, ls.soc)
+            apply("rangeKm", \.rangeKm, ls.rangeKm)
             if let odo = ls.odometerKm, odo > 0, (newer || (merged.odometerKm ?? 0) <= 0) {
                 merged.odometerKm = odo
+                merged.stamp("odometerKm", ls.sensorTs?["odometerKm"] ?? sourceTime)
             }
-            apply(\.auxV, ls.auxV)
-            apply(\.extTempC, ls.extTempC)
-            apply(\.intTempC, ls.intTempC)
-            apply(\.tyreFlBar, ls.tyreFlBar)
-            apply(\.tyreFrBar, ls.tyreFrBar)
-            apply(\.tyreRlBar, ls.tyreRlBar)
-            apply(\.tyreRrBar, ls.tyreRrBar)
-            apply(\.tyreFlTempC, ls.tyreFlTempC)
-            apply(\.tyreFrTempC, ls.tyreFrTempC)
-            apply(\.tyreRlTempC, ls.tyreRlTempC)
-            apply(\.tyreRrTempC, ls.tyreRrTempC)
-            apply(\.battTempC, ls.battTempC)
-            apply(\.sohPct, ls.sohPct)
-            apply(\.driveMode, ls.driveMode)
-            apply(\.regenLevel, ls.regenLevel)
-            apply(\.hvacSetpointC, ls.hvacSetpointC)
-            apply(\.locked, ls.locked)
+            apply("auxV", \.auxV, ls.auxV)
+            apply("extTempC", \.extTempC, ls.extTempC)
+            apply("intTempC", \.intTempC, ls.intTempC)
+            apply("tyreFlBar", \.tyreFlBar, ls.tyreFlBar)
+            apply("tyreFrBar", \.tyreFrBar, ls.tyreFrBar)
+            apply("tyreRlBar", \.tyreRlBar, ls.tyreRlBar)
+            apply("tyreRrBar", \.tyreRrBar, ls.tyreRrBar)
+            apply("tyreFlTempC", \.tyreFlTempC, ls.tyreFlTempC)
+            apply("tyreFrTempC", \.tyreFrTempC, ls.tyreFrTempC)
+            apply("tyreRlTempC", \.tyreRlTempC, ls.tyreRlTempC)
+            apply("tyreRrTempC", \.tyreRrTempC, ls.tyreRrTempC)
+            apply("battTempC", \.battTempC, ls.battTempC)
+            apply("sohPct", \.sohPct, ls.sohPct)
+            apply("driveMode", \.driveMode, ls.driveMode)
+            apply("regenLevel", \.regenLevel, ls.regenLevel)
+            apply("hvacSetpointC", \.hvacSetpointC, ls.hvacSetpointC)
+            apply("locked", \.locked, ls.locked)
             if let d = ls.doorsOpen, (newer || merged.doorsOpen == nil) {
                 merged.doorsOpen = d
+                merged.stamp("doorsOpen", sourceTime)
                 if let m = ls.doorsOpenMask { merged.doorsOpenMask = m }
             }
             if let w = ls.windowsOpen, (newer || merged.windowsOpen == nil) {
                 merged.windowsOpen = w
+                merged.stamp("windowsOpen", sourceTime)
                 if let m = ls.windowsOpenMask { merged.windowsOpenMask = m }
             }
-            apply(\.bonnetOpen, ls.bonnetOpen)
-            apply(\.bootOpen, ls.bootOpen)
-            apply(\.sunroofOpen, ls.sunroofOpen)
-            apply(\.handbrake, ls.handbrake)
-            apply(\.engineOn, ls.engineOn)
-            apply(\.powerMode, ls.powerMode)
-            apply(\.speedKmh, ls.speedKmh)
-            apply(\.climateOn, ls.climateOn)
-            apply(\.seatHeatLeft, ls.seatHeatLeft)
-            apply(\.seatHeatRight, ls.seatHeatRight)
-            apply(\.steeringHeat, ls.steeringHeat)
-            apply(\.charging, ls.charging)
-            apply(\.chargeCode, ls.chargeCode)
-            apply(\.gunConnected, ls.gunConnected)
-            apply(\.chargingPowerKw, ls.chargingPowerKw)
-            apply(\.chargeRemainingMin, ls.chargeRemainingMin)
-            apply(\.chargeCurrentLimitA, ls.chargeCurrentLimitA)
-            apply(\.targetSoc, ls.targetSoc)
-            apply(\.batteryCapacityKwh, ls.batteryCapacityKwh)
-            apply(\.lat, ls.lat)
-            apply(\.lon, ls.lon)
-            apply(\.heading, ls.heading)
+            apply("bonnetOpen", \.bonnetOpen, ls.bonnetOpen)
+            apply("bootOpen", \.bootOpen, ls.bootOpen)
+            apply("sunroofOpen", \.sunroofOpen, ls.sunroofOpen)
+            apply("handbrake", \.handbrake, ls.handbrake)
+            apply("engineOn", \.engineOn, ls.engineOn)
+            apply("powerMode", \.powerMode, ls.powerMode)
+            apply("speedKmh", \.speedKmh, ls.speedKmh)
+            apply("climateOn", \.climateOn, ls.climateOn)
+            apply("seatHeatLeft", \.seatHeatLeft, ls.seatHeatLeft)
+            apply("seatHeatRight", \.seatHeatRight, ls.seatHeatRight)
+            apply("steeringHeat", \.steeringHeat, ls.steeringHeat)
+            apply("charging", \.charging, ls.charging)
+            apply("chargeCode", \.chargeCode, ls.chargeCode)
+            apply("gunConnected", \.gunConnected, ls.gunConnected)
+            apply("chargingPowerKw", \.chargingPowerKw, ls.chargingPowerKw)
+            apply("chargeRemainingMin", \.chargeRemainingMin, ls.chargeRemainingMin)
+            apply("chargeCurrentLimitA", \.chargeCurrentLimitA, ls.chargeCurrentLimitA)
+            apply("targetSoc", \.targetSoc, ls.targetSoc)
+            apply("batteryCapacityKwh", \.batteryCapacityKwh, ls.batteryCapacityKwh)
+            apply("lat", \.lat, ls.lat)
+            apply("lon", \.lon, ls.lon)
+            apply("heading", \.heading, ls.heading)
         }
 
         // Apply latest1hz (MG4Control live feed; newer overrides, older backfills MG4Control fields)
@@ -235,41 +288,45 @@ final class MgtAppStore {
                 merged.ts = hzTs
                 merged.source = "mg4control"
             }
-            func apply<T>(_ key: WritableKeyPath<MgtSample, T?>, _ val: T?) {
+            func apply<T>(_ field: String, _ key: WritableKeyPath<MgtSample, T?>, _ val: T?) {
                 guard let val else { return }
-                if newer || merged[keyPath: key] == nil {
+                let measurement = hzTs
+                if merged[keyPath: key] == nil || (measurement > 0 && measurement >= (merged.observedAt(field) ?? 0)) {
                     merged[keyPath: key] = val
+                    merged.stamp(field, measurement)
                 }
             }
-            apply(\.soc, hz.soc)
-            apply(\.rangeKm, hz.rangeKm)
+            apply("soc", \.soc, hz.soc)
+            apply("rangeKm", \.rangeKm, hz.rangeKm)
             if let odo = hz.odometerKm, odo > 0, (newer || (merged.odometerKm ?? 0) <= 0) {
                 merged.odometerKm = odo
+                merged.stamp("odometerKm", hzTs)
             }
-            apply(\.speedKmh, hz.speedKmh)
-            apply(\.lat, hz.lat)
-            apply(\.lon, hz.lon)
-            apply(\.heading, hz.heading)
-            apply(\.extTempC, hz.outsideTempC)
-            apply(\.intTempC, hz.insideTempC)
-            apply(\.tyreFlBar, hz.tyreFlBar)
-            apply(\.tyreFrBar, hz.tyreFrBar)
-            apply(\.tyreRlBar, hz.tyreRlBar)
-            apply(\.tyreRrBar, hz.tyreRrBar)
-            apply(\.tyreFlTempC, hz.tyreFlTempC)
-            apply(\.tyreFrTempC, hz.tyreFrTempC)
-            apply(\.tyreRlTempC, hz.tyreRlTempC)
-            apply(\.tyreRrTempC, hz.tyreRrTempC)
-            apply(\.battTempC, hz.battTempC)
-            apply(\.sohPct, hz.sohPct)
-            apply(\.driveMode, hz.driveMode)
-            apply(\.regenLevel, hz.regenLevel)
-            apply(\.hvacSetpointC, hz.hvacSetpointC)
+            apply("speedKmh", \.speedKmh, hz.speedKmh)
+            apply("lat", \.lat, hz.lat)
+            apply("lon", \.lon, hz.lon)
+            apply("heading", \.heading, hz.heading)
+            apply("extTempC", \.extTempC, hz.outsideTempC)
+            apply("intTempC", \.intTempC, hz.insideTempC)
+            apply("tyreFlBar", \.tyreFlBar, hz.tyreFlBar)
+            apply("tyreFrBar", \.tyreFrBar, hz.tyreFrBar)
+            apply("tyreRlBar", \.tyreRlBar, hz.tyreRlBar)
+            apply("tyreRrBar", \.tyreRrBar, hz.tyreRrBar)
+            apply("tyreFlTempC", \.tyreFlTempC, hz.tyreFlTempC)
+            apply("tyreFrTempC", \.tyreFrTempC, hz.tyreFrTempC)
+            apply("tyreRlTempC", \.tyreRlTempC, hz.tyreRlTempC)
+            apply("tyreRrTempC", \.tyreRrTempC, hz.tyreRrTempC)
+            apply("battTempC", \.battTempC, hz.battTempC)
+            apply("sohPct", \.sohPct, hz.sohPct)
+            apply("driveMode", \.driveMode, hz.driveMode)
+            apply("regenLevel", \.regenLevel, hz.regenLevel)
+            apply("hvacSetpointC", \.hvacSetpointC, hz.hvacSetpointC)
             if let chg = hz.charging, chg == 0 || chg == 1, (newer || merged.charging == nil) {
                 merged.charging = chg
+                merged.stamp("charging", hzTs)
                 if chg == 1 {
                     merged.chargeCode = (hz.isDc == 1) ? 10 : 1
-                    if let p = hz.powerKw { merged.chargingPowerKw = abs(p) }
+                    if let p = hz.powerKw { merged.chargingPowerKw = abs(p); merged.stamp("chargingPowerKw", hzTs) }
                     if let v = hz.voltageV { merged.chargingVoltageV = v }
                     if let a = hz.currentA { merged.chargingCurrentA = a }
                 } else if merged.chargeCode == 1 || merged.chargeCode == 10 {
@@ -280,16 +337,16 @@ final class MgtAppStore {
 
         // Backfill tyre pressures/temps and SoH from health report
         if let tyres = serverHealth?.tyres {
-            if merged.tyreFlBar == nil { merged.tyreFlBar = tyres.fl.bar }
-            if merged.tyreFrBar == nil { merged.tyreFrBar = tyres.fr.bar }
-            if merged.tyreRlBar == nil { merged.tyreRlBar = tyres.rl.bar }
-            if merged.tyreRrBar == nil { merged.tyreRrBar = tyres.rr.bar }
-            if merged.tyreFlTempC == nil { merged.tyreFlTempC = tyres.fl.tempC }
-            if merged.tyreFrTempC == nil { merged.tyreFrTempC = tyres.fr.tempC }
-            if merged.tyreRlTempC == nil { merged.tyreRlTempC = tyres.rl.tempC }
-            if merged.tyreRrTempC == nil { merged.tyreRrTempC = tyres.rr.tempC }
+            if merged.tyreFlBar == nil { merged.tyreFlBar = tyres.fl.bar; merged.stamp("tyreFlBar", nil) }
+            if merged.tyreFrBar == nil { merged.tyreFrBar = tyres.fr.bar; merged.stamp("tyreFrBar", nil) }
+            if merged.tyreRlBar == nil { merged.tyreRlBar = tyres.rl.bar; merged.stamp("tyreRlBar", nil) }
+            if merged.tyreRrBar == nil { merged.tyreRrBar = tyres.rr.bar; merged.stamp("tyreRrBar", nil) }
+            if merged.tyreFlTempC == nil { merged.tyreFlTempC = tyres.fl.tempC; merged.stamp("tyreFlTempC", nil) }
+            if merged.tyreFrTempC == nil { merged.tyreFrTempC = tyres.fr.tempC; merged.stamp("tyreFrTempC", nil) }
+            if merged.tyreRlTempC == nil { merged.tyreRlTempC = tyres.rl.tempC; merged.stamp("tyreRlTempC", nil) }
+            if merged.tyreRrTempC == nil { merged.tyreRrTempC = tyres.rr.tempC; merged.stamp("tyreRrTempC", nil) }
         }
-        if merged.sohPct == nil { merged.sohPct = serverHealth?.latestSohPct }
+        if merged.sohPct == nil { merged.sohPct = serverHealth?.latestSohPct; merged.stamp("sohPct", nil) }
 
         if merged.charging == 0 {
             merged.chargingPowerKw = 0
@@ -571,6 +628,15 @@ final class MgtAppStore {
         }
 
         var list = samplesByVin[sample.vin] ?? []
+        var superseded: [Int64] = []
+        if stored.source == "mg4control" {
+            let minute = Int64(stored.ts) / 60_000
+            list.removeAll { old in
+                guard old.source == "mg4control", Int64(old.ts) / 60_000 == minute, old.ts < stored.ts else { return false }
+                superseded.append(Int64(old.ts))
+                return true
+            }
+        }
         if let idx = list.firstIndex(where: { Int64($0.ts) == Int64(stored.ts) }) {
             list[idx] = stored
         } else {
@@ -580,7 +646,7 @@ final class MgtAppStore {
         samplesByVin[sample.vin] = list
 
         if let data = try? encoder.encode(stored), let s = String(data: data, encoding: .utf8) {
-            db.upsertSamples([(vin: stored.vin, ts: Int64(stored.ts), json: s)])
+            db.upsertSamples([(vin: stored.vin, ts: Int64(stored.ts), json: s)], replacing: superseded)
         }
     }
 
@@ -848,7 +914,9 @@ final class MgtAppStore {
 
         if profile.mode == "server" {
             await syncServer()
-            await refreshServerData()
+            if force || serverOverview == nil || Date().timeIntervalSince(lastHistoryFetch) > 300 {
+                await refreshServerData()
+            }
             return
         }
 
@@ -1313,7 +1381,7 @@ final class MgtAppStore {
                            (latest.statusTs.map { ($0 < 1e12 ? $0 * 1000 : $0) >= nowMs - 1000 } ?? true),
                            (!changingSetpoint || temperatureC == nil ||
                             self.samplesByVin[vinCopy]?.last(where: {
-                                $0.ts > baselineRealTs && $0.source == "mg4control" && $0.hvacSetpointC != nil
+                                ($0.observedAt("hvacSetpointC") ?? 0) > baselineRealTs && $0.source == "mg4control" && $0.hvacSetpointC != nil
                             })?.hvacSetpointC == temperatureC.map({ Double($0) })),
                            self.commandMatchesSample(
                                command,
@@ -1764,6 +1832,8 @@ final class MgtAppStore {
         async let settingsRes = Self.safeFetchSettings(client: client)
 
         let (ov, tr, ch, he, se) = await (ovRes, tripsRes, chargesRes, healthRes, settingsRes)
+        guard isServerMode, vin == currentVehicle?.vin else { return }
+        if case .success = tr, case .success = ch { lastHistoryFetch = Date() }
         var firstError: String?
 
         switch ov {
@@ -2079,7 +2149,7 @@ final class MgtAppStore {
 
         let etaLabel: String? = {
             guard sample.isCharging, let min = sample.chargeRemainingMin, min > 0 else { return nil }
-            let measured = currentSamples.last(where: { $0.chargeRemainingMin != nil })?.ts ?? sample.ts
+            guard let measured = sample.observedAt("chargeRemainingMin") else { return nil }
             let target = Date(timeIntervalSince1970: measured / 1000 + min * 60.0)
             return CarFormatters.timeHHmm.string(from: target)
         }()
