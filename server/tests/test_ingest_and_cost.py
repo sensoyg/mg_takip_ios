@@ -351,3 +351,164 @@ def test_legacy_1hz_continuous_stream_stays_single_trip(tmp_path: Path) -> None:
     finally:
         db.close()
 
+
+def test_vhal_placeholder_tyres_filtered_on_ingest_and_sanitized_on_startup(tmp_path: Path) -> None:
+    import json
+    from app.telemetry import build_health_report, sanitize_vhal_placeholder_tyres
+
+    db, cfg = _make_db(tmp_path)
+    try:
+        t0 = 1_760_600_000_000.0
+        # 1. Real driving reading followed by parked VHAL boot placeholder (2.20 bar / 30°C on all 4)
+        ingest_batch(
+            db,
+            cfg,
+            {
+                "vin": VIN,
+                "points": [
+                    {
+                        "ts": t0,
+                        "speedKmh": 0.0,
+                        "soc": 70.0,
+                        "tyreFlBar": 2.56,
+                        "tyreFrBar": 2.56,
+                        "tyreRlBar": 2.56,
+                        "tyreRrBar": 2.56,
+                        "tyreFlTempC": 18.0,
+                        "tyreFrTempC": 16.0,
+                        "tyreRlTempC": 18.0,
+                        "tyreRrTempC": 18.0,
+                    },
+                    {
+                        "ts": t0 + 120_000.0,
+                        "speedKmh": 0.0,
+                        "soc": 70.0,
+                        "tyreFlBar": 2.200000047683716,
+                        "tyreFrBar": 2.200000047683716,
+                        "tyreRlBar": 2.200000047683716,
+                        "tyreRrBar": 2.200000047683716,
+                        "tyreFlTempC": 30.0,
+                        "tyreFrTempC": 30.0,
+                        "tyreRlTempC": 30.0,
+                        "tyreRrTempC": 30.0,
+                    },
+                ],
+            },
+        )
+        health = build_health_report(db, cfg, VIN)
+        assert health["tyres"] is not None
+        assert health["tyres"]["fl"]["tempC"] == 18.0
+        assert health["tyres"]["fr"]["tempC"] == 16.0
+        assert abs(health["tyres"]["fl"]["bar"] - 2.56) < 1e-3
+
+        latest_sample = db.latest_sample(VIN)
+        assert latest_sample is not None
+        assert latest_sample["tyreFlTempC"] is None
+        assert latest_sample["tyreFlBar"] is None
+
+        # 2. Moving car in summer with 2.20 bar / 30°C must be KEPT
+        ingest_batch(
+            db,
+            cfg,
+            {
+                "vin": VIN,
+                "points": [
+                    {
+                        "ts": t0 + 240_000.0,
+                        "speedKmh": 60.0,
+                        "soc": 69.0,
+                        "tyreFlBar": 2.20,
+                        "tyreFrBar": 2.20,
+                        "tyreRlBar": 2.20,
+                        "tyreRrBar": 2.20,
+                        "tyreFlTempC": 30.0,
+                        "tyreFrTempC": 30.0,
+                        "tyreRlTempC": 30.0,
+                        "tyreRrTempC": 30.0,
+                    }
+                ],
+            },
+        )
+        assert build_health_report(db, cfg, VIN)["tyres"]["fl"]["tempC"] == 30.0
+
+        # 3. Parked car with genuine non-default pressure (2.52 bar / 30°C) must be KEPT
+        ingest_batch(
+            db,
+            cfg,
+            {
+                "vin": VIN,
+                "points": [
+                    {
+                        "ts": t0 + 360_000.0,
+                        "speedKmh": 0.0,
+                        "soc": 69.0,
+                        "tyreFlBar": 2.52,
+                        "tyreFrBar": 2.52,
+                        "tyreRlBar": 2.52,
+                        "tyreRrBar": 2.52,
+                        "tyreFlTempC": 30.0,
+                        "tyreFrTempC": 30.0,
+                        "tyreRlTempC": 30.0,
+                        "tyreRrTempC": 30.0,
+                    }
+                ],
+            },
+        )
+        health_hot = build_health_report(db, cfg, VIN)
+        assert abs(health_hot["tyres"]["fl"]["bar"] - 2.52) < 1e-3
+        assert health_hot["tyres"]["fl"]["tempC"] == 30.0
+
+        # 4. Pre-existing polluted telemetry_1hz + samples rows are sanitized idempotently
+        t_bogus = t0 + 480_000.0
+        with db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO telemetry_1hz (
+                  vin, ts, speed_kmh, soc,
+                  tyre_fl_bar, tyre_fr_bar, tyre_rl_bar, tyre_rr_bar,
+                  tyre_fl_temp_c, tyre_fr_temp_c, tyre_rl_temp_c, tyre_rr_temp_c
+                ) VALUES (?, ?, 0.0, 68.0, 2.20, 2.20, 2.20, 2.20, 30.0, 30.0, 30.0, 30.0)
+                """,
+                (VIN, t_bogus),
+            )
+            conn.execute(
+                "INSERT INTO samples (vin, ts, source, json) VALUES (?, ?, 'mg4control', ?)",
+                (
+                    VIN,
+                    t_bogus,
+                    json.dumps(
+                        {
+                            "vin": VIN,
+                            "ts": t_bogus,
+                            "source": "mg4control",
+                            "speedKmh": 0.0,
+                            "tyreFlBar": 2.20,
+                            "tyreFrBar": 2.20,
+                            "tyreRlBar": 2.20,
+                            "tyreRrBar": 2.20,
+                            "tyreFlTempC": 30.0,
+                            "tyreFrTempC": 30.0,
+                            "tyreRlTempC": 30.0,
+                            "tyreRrTempC": 30.0,
+                        }
+                    ),
+                ),
+            )
+
+        res1 = sanitize_vhal_placeholder_tyres(db)
+        assert res1 == {"sanitizedTyreRows": 1, "sanitizedTyreSamples": 1}
+
+        restored = build_health_report(db, cfg, VIN)
+        assert abs(restored["tyres"]["fl"]["bar"] - 2.52) < 1e-3
+
+        bogus_sample = db.latest_sample(VIN)
+        assert bogus_sample is not None
+        assert bogus_sample["tyreFlBar"] is None
+        assert bogus_sample["tyreFlTempC"] is None
+
+        res2 = sanitize_vhal_placeholder_tyres(db)
+        assert res2 == {"sanitizedTyreRows": 0, "sanitizedTyreSamples": 0}
+    finally:
+        db.close()
+
+

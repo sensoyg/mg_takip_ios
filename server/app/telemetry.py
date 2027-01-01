@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import logging
 import math
 import time
@@ -89,6 +90,40 @@ def _elevation_gain_loss(altitudes: list[float]) -> tuple[float | None, float | 
     return round(gain, 1), round(loss, 1)
 
 
+def _sanitize_tyre_bar(val: float | None) -> float | None:
+    if val is None:
+        return None
+    f = float(val)
+    return f if 0.5 <= f <= 6.0 else None
+
+
+def _sanitize_tyre_temp_c(val: float | None) -> float | None:
+    if val is None:
+        return None
+    f = float(val)
+    return f if -40.0 <= f <= 120.0 else None
+
+
+def _is_vhal_placeholder_tyres(
+    fl_bar: float | None,
+    fr_bar: float | None,
+    rl_bar: float | None,
+    rr_bar: float | None,
+    fl_temp: float | None,
+    fr_temp: float | None,
+    rl_temp: float | None,
+    rr_temp: float | None,
+    speed_kmh: float | None = None,
+) -> bool:
+    if any(v is None for v in (fl_bar, fr_bar, rl_bar, rr_bar, fl_temp, fr_temp, rl_temp, rr_temp)):
+        return False
+    if speed_kmh is not None and float(speed_kmh) >= 2.0:
+        return False
+    bars = (float(fl_bar), float(fr_bar), float(rl_bar), float(rr_bar))  # type: ignore[arg-type]
+    temps = (float(fl_temp), float(fr_temp), float(rl_temp), float(rr_temp))  # type: ignore[arg-type]
+    return all(abs(b - 2.20) <= 0.01 for b in bars) and all(abs(t - 30.0) <= 0.1 for t in temps)
+
+
 def normalize_point(raw: dict[str, Any]) -> dict[str, Any] | None:
     ts = _normalize_ts_ms(_pick(raw, "ts", "timestampMs", "timestamp_ms", "utc"))
     if ts is None:
@@ -97,6 +132,28 @@ def normalize_point(raw: dict[str, Any]) -> dict[str, Any] | None:
     lon = _opt_float(_pick(raw, "lon", "lng", "longitude"))
     if not is_valid_coordinate(lat, lon):
         lat = lon = None
+    speed_kmh = _opt_float(_pick(raw, "speedKmh", "speed_kmh", "speed"))
+    tyre_fl_bar = _sanitize_tyre_bar(_opt_float(_pick(raw, "tyreFlBar", "tyre_fl_bar")))
+    tyre_fr_bar = _sanitize_tyre_bar(_opt_float(_pick(raw, "tyreFrBar", "tyre_fr_bar")))
+    tyre_rl_bar = _sanitize_tyre_bar(_opt_float(_pick(raw, "tyreRlBar", "tyre_rl_bar")))
+    tyre_rr_bar = _sanitize_tyre_bar(_opt_float(_pick(raw, "tyreRrBar", "tyre_rr_bar")))
+    tyre_fl_temp_c = _sanitize_tyre_temp_c(_opt_float(_pick(raw, "tyreFlTempC", "tyre_fl_temp_c")))
+    tyre_fr_temp_c = _sanitize_tyre_temp_c(_opt_float(_pick(raw, "tyreFrTempC", "tyre_fr_temp_c")))
+    tyre_rl_temp_c = _sanitize_tyre_temp_c(_opt_float(_pick(raw, "tyreRlTempC", "tyre_rl_temp_c")))
+    tyre_rr_temp_c = _sanitize_tyre_temp_c(_opt_float(_pick(raw, "tyreRrTempC", "tyre_rr_temp_c")))
+    if _is_vhal_placeholder_tyres(
+        tyre_fl_bar,
+        tyre_fr_bar,
+        tyre_rl_bar,
+        tyre_rr_bar,
+        tyre_fl_temp_c,
+        tyre_fr_temp_c,
+        tyre_rl_temp_c,
+        tyre_rr_temp_c,
+        speed_kmh=speed_kmh,
+    ):
+        tyre_fl_bar = tyre_fr_bar = tyre_rl_bar = tyre_rr_bar = None
+        tyre_fl_temp_c = tyre_fr_temp_c = tyre_rl_temp_c = tyre_rr_temp_c = None
     charging = _opt_int(_pick(raw, "charging", "isCharging", "is_charging"))
     is_dc = _opt_int(_pick(raw, "isDc", "is_dc", "dcfc", "isDcfc"))
     raw_ready = _opt_int(_pick(raw, "ready", "isReady", "is_ready"))
@@ -109,7 +166,7 @@ def normalize_point(raw: dict[str, Any]) -> dict[str, Any] | None:
         "lon": lon,
         "heading": _opt_float(_pick(raw, "heading", "bearing")),
         "altitude_m": _opt_float(_pick(raw, "altitudeM", "altitude_m", "elevationM", "elevation")),
-        "speed_kmh": _opt_float(_pick(raw, "speedKmh", "speed_kmh", "speed")),
+        "speed_kmh": speed_kmh,
         "power_kw": _opt_float(_pick(raw, "powerKw", "power_kw", "power")),
         "soc": _opt_float(_pick(raw, "soc")),
         "range_km": _opt_float(_pick(raw, "rangeKm", "range_km")),
@@ -122,14 +179,14 @@ def normalize_point(raw: dict[str, Any]) -> dict[str, Any] | None:
         "consumed_kwh": _opt_float(_pick(raw, "consumedKwh", "consumed_kwh", "tripConsumedKwh")),
         "regen_kwh": _opt_float(_pick(raw, "regenKwh", "regen_kwh", "tripRegenKwh")),
         "soh_pct": _opt_float(_pick(raw, "sohPct", "soh_pct", "soh")),
-        "tyre_fl_bar": _opt_float(_pick(raw, "tyreFlBar", "tyre_fl_bar")),
-        "tyre_fr_bar": _opt_float(_pick(raw, "tyreFrBar", "tyre_fr_bar")),
-        "tyre_rl_bar": _opt_float(_pick(raw, "tyreRlBar", "tyre_rl_bar")),
-        "tyre_rr_bar": _opt_float(_pick(raw, "tyreRrBar", "tyre_rr_bar")),
-        "tyre_fl_temp_c": _opt_float(_pick(raw, "tyreFlTempC", "tyre_fl_temp_c")),
-        "tyre_fr_temp_c": _opt_float(_pick(raw, "tyreFrTempC", "tyre_fr_temp_c")),
-        "tyre_rl_temp_c": _opt_float(_pick(raw, "tyreRlTempC", "tyre_rl_temp_c")),
-        "tyre_rr_temp_c": _opt_float(_pick(raw, "tyreRrTempC", "tyre_rr_temp_c")),
+        "tyre_fl_bar": tyre_fl_bar,
+        "tyre_fr_bar": tyre_fr_bar,
+        "tyre_rl_bar": tyre_rl_bar,
+        "tyre_rr_bar": tyre_rr_bar,
+        "tyre_fl_temp_c": tyre_fl_temp_c,
+        "tyre_fr_temp_c": tyre_fr_temp_c,
+        "tyre_rl_temp_c": tyre_rl_temp_c,
+        "tyre_rr_temp_c": tyre_rr_temp_c,
         "charging": charging,
         "is_dc": is_dc,
         "drive_mode": _pick(raw, "driveMode", "drive_mode"),
@@ -1046,6 +1103,78 @@ def reconcile_fragmented_sessions(db: Database, cfg: ServerConfig) -> dict[str, 
     if merged_charges or merged_trips:
         logger.info("Reconciled fragmented sessions: merged_charges=%d merged_trips=%d", merged_charges, merged_trips)
     return {"mergedCharges": merged_charges, "mergedTrips": merged_trips}
+
+
+def sanitize_vhal_placeholder_tyres(db: Database) -> dict[str, int]:
+    """Idempotently clears stationary AAOS VHAL boot default tyre rows (2.20 bar / 30°C on all 4 wheels)."""
+    sanitized_rows = 0
+    sanitized_samples = 0
+    tyre_keys = (
+        "tyreFlBar",
+        "tyreFrBar",
+        "tyreRlBar",
+        "tyreRrBar",
+        "tyreFlTempC",
+        "tyreFrTempC",
+        "tyreRlTempC",
+        "tyreRrTempC",
+    )
+
+    with db.transaction() as conn:
+        cur = conn.execute(
+            """
+            UPDATE telemetry_1hz
+            SET tyre_fl_bar = NULL, tyre_fr_bar = NULL, tyre_rl_bar = NULL, tyre_rr_bar = NULL,
+                tyre_fl_temp_c = NULL, tyre_fr_temp_c = NULL, tyre_rl_temp_c = NULL, tyre_rr_temp_c = NULL
+            WHERE tyre_fl_bar IS NOT NULL AND tyre_fr_bar IS NOT NULL
+              AND tyre_rl_bar IS NOT NULL AND tyre_rr_bar IS NOT NULL
+              AND tyre_fl_temp_c IS NOT NULL AND tyre_fr_temp_c IS NOT NULL
+              AND tyre_rl_temp_c IS NOT NULL AND tyre_rr_temp_c IS NOT NULL
+              AND ABS(tyre_fl_bar - 2.20) <= 0.01 AND ABS(tyre_fr_bar - 2.20) <= 0.01
+              AND ABS(tyre_rl_bar - 2.20) <= 0.01 AND ABS(tyre_rr_bar - 2.20) <= 0.01
+              AND ABS(tyre_fl_temp_c - 30.0) <= 0.1 AND ABS(tyre_fr_temp_c - 30.0) <= 0.1
+              AND ABS(tyre_rl_temp_c - 30.0) <= 0.1 AND ABS(tyre_rr_temp_c - 30.0) <= 0.1
+              AND COALESCE(speed_kmh, 0) < 2.0
+            """
+        )
+        sanitized_rows = max(0, int(cur.rowcount or 0))
+
+        sample_rows = conn.execute(
+            "SELECT vin, ts, json FROM samples WHERE source = 'mg4control' AND json LIKE '%tyreFlTempC%'"
+        ).fetchall()
+        for row in sample_rows:
+            try:
+                payload = json.loads(str(row["json"]))
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if _is_vhal_placeholder_tyres(
+                _opt_float(payload.get("tyreFlBar")),
+                _opt_float(payload.get("tyreFrBar")),
+                _opt_float(payload.get("tyreRlBar")),
+                _opt_float(payload.get("tyreRrBar")),
+                _opt_float(payload.get("tyreFlTempC")),
+                _opt_float(payload.get("tyreFrTempC")),
+                _opt_float(payload.get("tyreRlTempC")),
+                _opt_float(payload.get("tyreRrTempC")),
+                speed_kmh=_opt_float(payload.get("speedKmh")),
+            ):
+                for key in tyre_keys:
+                    payload[key] = None
+                conn.execute(
+                    "UPDATE samples SET json = ? WHERE vin = ? AND ts = ?",
+                    (json.dumps(payload, ensure_ascii=False), row["vin"], row["ts"]),
+                )
+                sanitized_samples += 1
+
+    if sanitized_rows or sanitized_samples:
+        logger.info(
+            "Sanitized VHAL placeholder tyre readings: telemetry_1hz=%d samples=%d",
+            sanitized_rows,
+            sanitized_samples,
+        )
+    return {"sanitizedTyreRows": sanitized_rows, "sanitizedTyreSamples": sanitized_samples}
 
 
 def downsample_lttb(points: list[dict[str, Any]], value_key: str, threshold: int = 300) -> list[dict[str, Any]]:

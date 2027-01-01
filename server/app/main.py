@@ -39,6 +39,7 @@ from .telemetry import (
     get_trip_detail,
     ingest_batch,
     reconcile_fragmented_sessions,
+    sanitize_vhal_placeholder_tyres,
 )
 
 logger = logging.getLogger("mgtakip.api")
@@ -279,6 +280,12 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 logger.info("Reconciled fragmented sessions on startup: %s", rec)
         except Exception as exc:
             logger.exception("Session reconciliation failed on startup: %s", exc)
+        try:
+            san = sanitize_vhal_placeholder_tyres(db)
+            if any(san.values()):
+                logger.info("Sanitized placeholder tyre readings on startup: %s", san)
+        except Exception as exc:
+            logger.exception("Tyre placeholder sanitization failed on startup: %s", exc)
         box = SecretBox(load_or_create_secret_key(cfg.secret_key, cfg.secret_key_path))
         db.ensure_admin_user(cfg.admin_email, cfg.admin_password)
         poller = AdaptivePoller(db, box, cfg)
