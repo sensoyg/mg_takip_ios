@@ -1,6 +1,6 @@
 # MG Takip — Yapay Zeka Devir Teslim ve Proje El Kitabı (`AI_HANDOFF.md`)
 
-> **Son Güncelleme:** 2027-01-01 (`sensoyg/mg_takip_ios` `94a9c96` / iOS `v1.1.3` build 17 · `sensoyg/MG4Control_modified` `c8ab7517` / `v2.7.2.3` versionCode 26)
+> **Son Güncelleme:** 2027-01-01 (`sensoyg/mg_takip_ios` `5176fdd` / iOS `v1.1.4` build 18 · `sensoyg/MG4Control_modified` `a61c99c6` / `v2.7.2.4` versionCode 27)
 > **Durum:** Tek doğruluk kaynağı (Single Source of Truth). Eski [ARCHITECTURE.md](ARCHITECTURE.md) hibrit/Capacitor döneminden kalmadır; güncel mimari ve operasyon detayları için **bu dosyayı** esas alın.
 
 ---
@@ -28,14 +28,14 @@ Bu projede çalışan **her** yapay zeka (Antigravity/Gemini, Claude, ChatGPT/Co
 
 | Bileşen | Depo / Dizin | Güncel Sürüm | Referans Commit | Teknoloji | Dağıtım |
 | --- | --- | --- | --- | --- | --- |
-| **Öz-Sunucu (Self-Hosted)** | `sensoyg/mg_takip_ios` → `server/` | `main` (v1.1.3 ile uyumlu) | `94a9c96` | FastAPI + SQLite (WAL) + Caddy 2 + Docker Compose | Oracle Cloud Always Free `VM.Standard.E2.1.Micro` (Oracle Linux 9, `eu-amsterdam-1`, 1 GB RAM + 2 GB `/swapfile`) |
-| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.1.3 (build 17)** | `511eac9` (`docs/source.json`: `11aeb98`) | Native SwiftUI + iOS 26 Liquid Glass + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
-| **Araç İçi Android (AAOS 9)** | `sensoyg/MG4Control_modified` | **v2.7.2.3 (`versionCode = 26`)** | `c8ab7517` (tag `v2.7.2.3`) | Kotlin/Android (`minSdk 28`, `targetSdk 34`, `online` + `offline` flavor) — `SliDeeN/MG4Control` fork'u | GitHub Actions (`release.yml`, AOSP platform imzası v1+v2+v3) → fork-only OTA |
+| **Öz-Sunucu (Self-Hosted)** | `sensoyg/mg_takip_ios` → `server/` | `main` (v1.1.4 ile uyumlu) | `d3135df` | FastAPI + SQLite (WAL) + Caddy 2 + Docker Compose | Oracle Cloud Always Free `VM.Standard.E2.1.Micro` (Oracle Linux 9, `eu-amsterdam-1`, 1 GB RAM + 2 GB `/swapfile`) |
+| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.1.4 (build 18)** | `d3135df` (`docs/source.json`: `5176fdd`) | Native SwiftUI + iOS 26 Liquid Glass + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
+| **Araç İçi Android (AAOS 9)** | `sensoyg/MG4Control_modified` | **v2.7.2.4 (`versionCode = 27`)** | `a61c99c6` (tag `v2.7.2.4`) | Kotlin/Android (`minSdk 28`, `targetSdk 34`, `online` + `offline` flavor) — `SliDeeN/MG4Control` fork'u | GitHub Actions (`release.yml`, AOSP platform imzası v1+v2+v3) → fork-only OTA |
 
 - **SideStore / AltStore Kaynak URL'i:** `https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/source.json`
 - **iOS Paket Kimlikleri:** `com.mgtakip.app` + `com.mgtakip.app.widget` (ücretsiz Apple ID'deki 3 App ID sınırına sığması için **toplam 2 App ID**)
-- **iOS Sürüm Dosyaları:** `package.json` (`"version": "1.1.3"`), `ios/App/project.yml` (`MARKETING_VERSION: "1.1.3"`). CI build numarasını otomatik artırır.
-- **MG4Control Sürüm Dosyası:** `MG4Control_modified/app/build.gradle.kts` (`versionCode = 26`, `versionName = "2.7.2.3"`).
+- **iOS Sürüm Dosyaları:** `package.json` (`"version": "1.1.4"`), `ios/App/project.yml` (`MARKETING_VERSION: "1.1.4"`). CI build numarasını otomatik artırır.
+- **MG4Control Sürüm Dosyası:** `MG4Control_modified/app/build.gradle.kts` (`versionCode = 27`, `versionName = "2.7.2.4"`).
 
 ---
 
@@ -151,7 +151,7 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
 - **Yedekler:** `GET/POST /api/v1/backups`, `POST /api/v1/backups/run`, `GET /api/v1/backups/{filename}`
 
 ### Kritik Sunucu Algoritmaları ve Güvenlik Değişmezleri
-1. **SAIC Sentinel Çözümleme:** Kapı/cam/bagaj/kaput durumlarında **yalnızca `== 1` açık, `== 0` kapalıdır**. `2`, `3`, `15`, `255`, `-128`, `-1` ve benzeri uyku/geçersiz kodlar `None` döner (asla `> 0` kullanılmaz). Kısmi uyku örnekleri sensör bazında önceki geçerli değeri `None` ile ezmez.
+1. **SAIC Sentinel Çözümleme ve `cached` Kapı Koruması:** Kapı/cam/bagaj/kaput durumlarında **yalnızca `== 1` açık, `== 0` kapalıdır**. `2`, `3`, `15`, `255`, `-128`, `-1` ve benzeri uyku/geçersiz kodlar `None` döner (asla `> 0` kullanılmaz). Kısmi uyku örnekleri sensör bazında önceki geçerli değeri `None` ile ezmez. `source == "cached"` iken `decode_sample()` açıkça `0` (kapalı) gelen gövde alanlarını (`doorsOpen`, `doorsOpenMask`, `windowsOpen`, `windowsOpenMask`, `bonnetOpen`, `bootOpen`, `sunroofOpen`) korur; açık/sıfır dışı bayraklar ve `handbrake` `None` olarak maskelenir. Ek olarak `server/app/main.py` içindeki `_resolve_locked_cached_doors()`, `/api/v1/overview` ve `/api/mobile/sync` yanıtlarında `source == "cached"` + `locked == 1` + `doorsOpen is None` durumunda sığ kopya üzerinde `doorsOpen: 0, doorsOpenMask: 0` döndürerek eski açık kapı durumunun kilitli araca yapışmasını engeller (`d3135df`).
 2. **Donanım Yeteneği Otomatik Algılama:** `parse_vehicle_capabilities()` `vehicleModelConfiguration` verisini okuyup `vehicles.capabilities_json` içine kaydeder. Poller eski kayıtlar için tek seferlik `client.list_vehicles()` backfill yapar (`hasattr` korumalı).
 3. **Şarj Akımı / Hedef SoC Koruma:** `charge_current` komutu gönderilirken mevcut `targetSoc` ve `currentLimitA` çifti korunur; eksikse `get_charging_settings()` ile geri okuma yapılır (`onBdChrgTrgtSOCReq: 0` gönderilmez).
 4. **AC Şarj Oturum Birleştirme:** `AC_CHARGE_SLEEP_GAP_MS = 120 dk`. `dt_h <= 2.1` kontrolü ve enerji `0` görünürse ΔSoC yedeği kullanılır. Sunucu açılışında idempotent `reconcile_fragmented_sessions()` çalışır ve **`{"mergedCharges": int, "mergedTrips": int}`** döndürür.
@@ -161,14 +161,14 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
    - Tarihsel `trips` içe aktarımı (`history`), aynı zaman aralığındaki `mg4control` 1 Hz sürüşlerini ezmez (**aynı batch içinde yeni açılan sürüşleri korumak için `str(existing["id"]) in touched_trips or int(existing["point_count"] or 0) > 0` kontrolü zorunludur**).
 6. **Zengin 1 dk `samples` Kovaları:** MG4Control'den gelen `soc`, `range`, `odometer`, `power`, `voltage`, `current`, `battTemp`, `soh`, `tyre*`, `outsideTemp`, `insideTemp`, `heading`, `driveMode`, `regenLevel` alanları `samples` tablosuna yazılarak iOS'ta anında görünür hâle gelir.
 7. **Adaptif Poller & Komut Doğrulama:** `dataPaused` durumunda polling durur (`nextPollAt = None`). Komut sonrası `(6s, 15s, 26s)` aralıklarında kademeli durum sorgusu planlanır; `stop()` çağrıldığında bekleyen görevler temizlenir.
-8. **AAOS VHAL Lastik Önyükleme Varsayılanı Filtresi (`94a9c96`):** Park/uyku uyanışında (`speed_kmh < 2.0`) 4 lastik birden `2.20 bar / 30.0 °C` geldiğinde `normalize_point()` tüm 8 lastik alanını `None` yapar; hareket hâlinde veya farklı basınçtaki gerçek `30 °C` okumalar korunur. Ayrıca açılışta idempotent `sanitize_vhal_placeholder_tyres(db)` eski `telemetry_1hz` ve `samples` satırlarını temizler.
+8. **AAOS VHAL Lastik Önyükleme Varsayılanı Filtresi (`94a9c96` → `d3135df`):** Park/uyku uyanışında (`speed_kmh < 2.0`) 4 lastik sıcaklığı birden `30.0 °C` (±0.1) ve her basınç alanı `None` veya `2.20 bar` (±0.01) geldiğinde (ör. kısmi başlatılmamış `[None, 2.2, 2.2, 2.2]`) `_is_vhal_placeholder_tyres()` / `normalize_point()` tüm 8 lastik alanını `None` yapar; hareket hâlinde veya farklı basınçtaki gerçek `30 °C` okumalar korunur. Ayrıca açılışta idempotent `sanitize_vhal_placeholder_tyres(db)` aynı koşulla eski `telemetry_1hz` ve `samples` satırlarını temizler.
 
 ---
 
 ## 6. iOS Uygulaması & WidgetKit Mimarisi (`ios/App/`)
 
 ### Hedefler ve Giriş Akışı
-- **Proje Üretimi:** `ios/App/project.yml` (XcodeGen; minimum iOS `17.0`, `SWIFT_VERSION: "5.0"`, `SWIFT_STRICT_CONCURRENCY: minimal`, `MARKETING_VERSION: "1.1.3"`).
+- **Proje Üretimi:** `ios/App/project.yml` (XcodeGen; minimum iOS `17.0`, `SWIFT_VERSION: "5.0"`, `SWIFT_STRICT_CONCURRENCY: minimal`, `MARKETING_VERSION: "1.1.4"`).
 - **Hedefler:** `App` (`com.mgtakip.app`) + gömülü `MgtWidgetExtension` (`com.mgtakip.app.widget`).
 - **Giriş:** `ios/App/App/App.swift` (`MgtTakipApp`) → `@State private var store = MgtAppStore()`, `scenePhase == .active` iken `onAppBecameActive()`, `.background` iken `AppDelegate.scheduleNextRefresh()`, `mgtakip://` derin bağlantı yönlendirmesi.
 - **Kök Görünüm:** `ios/App/App/Views/MgtRootView.swift` (`NavigationStack`, `MgtRoute` enum: `control`, `climate`, `charge`, `location`, `tripsHistory`, `drive`, `batteryReports`, `charts`, `schedule`, `settings`; üst bildirim bandı `MgtCommandStatusBanner` / `MgtToastBanner`; sheet'ler: `vehicleInfo`, `setup`, `privacy`, `legacyWeb`).
@@ -180,12 +180,12 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
   - `MgtServerModels.swift` — Sunucu DTO'ları (`MgtServerOverview`, `MgtVehicleCapabilities`, `MgtServerSavedPlace`, `MgtServerPollerStatus`, `MgtServerIsmartSummary`, `MgtServerLatestSample`, `MgtServerLatest1Hz`, `MgtServerSettings`, `MgtServerSettingsPatch` vb.)
   - `MgtServerClient.swift` — `fetchOverviewQuick(vin:timeoutSeconds:)`, `requestServerPoll(vin:)`, `updateVehicleName(vin:name:)`, `/api/mobile/*`, `/api/v1/*`
   - `MgtSaicCrypto.swift` — `src/core/saic/crypto.ts` birebir Swift portu (CI'da `ios/Scripts/verify_saic_crypto.swift` + `tests/saic-crypto-vectors.json` ile doğrulanır)
-  - `MgtSaicClient.swift` — `async/await` yerel SAIC istemcisi, `capabilities` çözümü, `getChargingSettings(vin:)`, `executeCommand(..., knownTargetSoc:, knownCurrentLimitA:)`
+  - `MgtSaicClient.swift` — `async/await` yerel SAIC istemcisi, `capabilities` çözümü, `getChargingSettings(vin:)`, `executeCommand(..., knownTargetSoc:, knownCurrentLimitA:)`; `source == "cached"` iken sunucudaki gibi açıkça `0` (kapalı) gelen gövde bayraklarını koruyup sıfır dışı/açık bayrakları ve `handbrake` alanını `nil` yapar (`d3135df`)
   - `MgtChargingAttributes.swift` — ActivityKit Live Activity modeli/yöneticisi
   - `MgtBackgroundCommandRunner.swift` — Widget butonları, Live Activity, ControlWidget, AppIntents ve `BGAppRefreshTask` için ortak motor; sunucu modunda `refreshTelemetry()` önce `fetchOverviewQuick` kullanır (`isDc` önceliği düzeltilmiş)
 - **`ios/App/App/Services/`:**
-  - `MgtAppStore.swift` — Merkezi `@Observable` durum yöneticisi (`currentSample` 4 katmanlı birleştirme, sayfalı `syncServer()` — `hasMore` için en fazla 4 sayfa, yerel→sunucu geçişinde önbellek temizleme, `applyServerSettings()`, `pushSavedPlacesToServerIfNeeded()`, `setServerDataPaused()`, `setVehicleDisplayName()`, `refreshServerData(months:notifyOnError:)`, aşamalı komut doğrulama)
-  - `MgtModels.swift` — `MgtVehicle` (`isMg4Series`, `hasSunroof`, `supportsRemoteWindows`, `hasEpb`), `MgtSample` (MG4Control alanları `heading` sonrasına ekli), `coalesced`/`hasAllCoalescedFields`, `resolvedHandbrakeEngaged(for:)`
+  - `MgtAppStore.swift` — Merkezi `@Observable` durum yöneticisi (`currentSample` 4 katmanlı birleştirme, sayfalı `syncServer()` — `hasMore` için en fazla 4 sayfa, yerel→sunucu geçişinde önbellek temizleme, `clearLocalCache()` ile bellek içi `serverOverview`/`serverHealth`/`serverTrips`/`serverCharges`/`lastServerSyncAttemptMs` sıfırlama ve sunucu modunda `refreshNow(force: true)` tetikleme, `applyServerSettings()`, `pushSavedPlacesToServerIfNeeded()`, `setServerDataPaused()`, `setVehicleDisplayName()`, `refreshServerData(months:notifyOnError:)`, aşamalı komut doğrulama)
+  - `MgtModels.swift` — `MgtVehicle` (`isMg4Series`, `hasSunroof`, `supportsRemoteWindows`, `hasEpb`), `MgtSample` (MG4Control alanları `heading` sonrasına ekli), `coalesced(with:)` (`out.doorsOpen == nil && out.locked == 1 && prev.locked != 1 && (prev.doorsOpen ?? 0) > 0` durumunda eski açık kapıyı taşımak yerine `0` ayarlar) / `hasAllCoalescedFields`, `resolvedHandbrakeEngaged(for:)`
   - `MgtLocalDatabase.swift` — Yerel SQLite katmanı (`MgtDatabase.swift` değil!)
   - `MgtKeychain.swift` — Keychain yardımcıları
   - `MgtGeocodeCache.swift` — Ters konum (adres) önbelleği
@@ -212,10 +212,10 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
 ## 7. Araç İçi `MG4Control_modified` Fork'u (`sensoyg/MG4Control_modified`)
 
 - **Temel:** `SliDeeN/MG4Control` fork'u, `applicationId = "com.mg4.control"`, `minSdk = 28` (AAOS 9), `targetSdk = 34`, flavor'lar: `online` ve `offline`.
-- **Güncel Sürüm:** `v2.7.2.3` (`versionCode = 26`, commit `c8ab7517`).
+- **Güncel Sürüm:** `v2.7.2.4` (`versionCode = 27`, commit `a61c99c6`).
 - **`cloudsync/` Paketi (`app/src/main/java/com/mg4/control/cloudsync/`):**
   - `CloudSyncConfig.kt` — Sunucu URL'i, `X-Device-Key` (yalnızca yazma yetkili), VIN, gönderim aralığı (`15s` / `30s` / `60s`)
-  - `CloudSyncPayload.kt` — Telemetri noktası serileştirme; **`ready: Int? = null`** ve **`readySessionId: String? = null`** alanları `hasUsefulData` kontrolüne dâhildir; **`isVhalBootPlaceholderTyres()`**, `validTyreBar()` ve `validTyreTempC()` yardımcıları park/uyku uyanışındaki `(220 kPa, 30 °C)` varsayılanını filtreler
+  - `CloudSyncPayload.kt` — Telemetri noktası serileştirme; **`ready: Int? = null`** ve **`readySessionId: String? = null`** alanları `hasUsefulData` kontrolüne dâhildir; **`isVhalBootPlaceholderTyres()`**, `validTyreBar()` ve `validTyreTempC()` yardımcıları park/uyku uyanışında 4 sıcaklık birden `30 °C` ve basınçlar `null`, aralık dışı (`!in 50..600`) veya `220 kPa` geldiğinde önyükleme varsayılanını filtreler (`a61c99c6`)
   - `CloudSyncQueue.kt` — Çevrimdışı dayanıklı SQLite kuyruğu (araç tünelde/internetsizken veri kaybolmaz)
   - `CloudSyncTransport.kt` — gzip sıkıştırmalı `POST /api/ingest/mg4control/{batch,history}` ve `GET /ping`
   - `CloudSyncManager.kt` — `currentReadySessionId` yaşam döngüsü: `READY` girişinde benzersiz oturum kimliği açar, çıkışta kapanan `ready=1` noktası + `ready=0` sınır işaretçisi gönderir, `lastSampleTsMs` monotonik artar
@@ -283,7 +283,7 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
 Her kod değişikliğinden sonra çalıştırın:
 
 ```bash
-# 1. Sunucu testleri (son doğrulama: 58 passed)
+# 1. Sunucu testleri (son doğrulama: 61 passed)
 pytest server/tests -v
 
 # 2. Web / TS tip ve birim testleri (son doğrulama: 5 dosya, 15 passed)
@@ -324,7 +324,8 @@ PY
 11. **Docs commit'lerinde `[skip ci]`:** Unutulursa gereksiz 7 dk macOS derlemesi tetiklenir.
 12. **Eski `ARCHITECTURE.md`:** Capacitor/hibrit mimarisini anlatır; güncel SwiftUI + FastAPI + MG4Control mimarisi için daima `AI_HANDOFF.md` kullanın.
 13. **SQLite `SCHEMA_SQL` içinde sonradan eklenen sütunlara indeks:** `Database.__init__()` önce `SCHEMA_SQL`, sonra `_migrate_schema()` çalıştırır. Mevcut üretim veritabanında henüz bulunmayan sütunlara (ör. `telemetry_1hz.ready_session_id`) `SCHEMA_SQL` içinde `CREATE INDEX` yazılırsa açılışta `OperationalError: no such column` hatası oluşur ve konteyner `unhealthy` kalır. Bu indeksler daima `_migrate_schema()` içinde `ALTER TABLE` sonrasında oluşturulmalıdır (`15a5da4` düzeltmesi).
-14. **MG4 AAOS VHAL sahte lastik varsayılanı (`2.20 bar / 30 °C`):** Araç park/uyku uyanışında TPMS CAN çerçeveleri gelmeden önce 4 lastiğe birden tam olarak `220 kPa` (`2.20 bar`, float32 `2.200000047683716`) ve `30 °C` döndürür. Hem sunucuda (`94a9c96`) hem `MG4Control_modified v2.7.2.3` (`c8ab7517`) içinde yalnızca `speed_kmh < 2.0` ve 4 teker birden bu tam değerdeyken filtrelenir (yazın hareket hâlinde veya farklı basınçtaki gerçek `30 °C` korunur).
+14. **MG4 AAOS VHAL sahte lastik varsayılanı (`2.20 bar` veya kısmi `None/0` + `30 °C`):** Araç park/uyku uyanışında TPMS CAN çerçeveleri gelmeden önce 4 lastiğe birden `30 °C` ve basınçlara `220 kPa` (`2.20 bar`, float32 `2.200000047683716`) veya başlatılmamış `None`/`0` (ör. `[None, 2.2, 2.2, 2.2]`) döndürebilir. İlk filtre (`94a9c96`) 4 basıncın da dolu olmasını şart koştuğundan kısmi `None` satırları kaçmıştı. `d3135df` ve `MG4Control_modified v2.7.2.4` (`a61c99c6`) ile yalnızca `speed_kmh < 2.0` ve 4 sıcaklığın tamamı `30 °C` iken her basınç `None`/`0`/`!in 50..600` veya `2.20 bar` olduğunda filtrelenir ve açılışta temizlenir.
+15. **`source == "cached"` maskelemesinin eski açık kapıyı yapıştırması & `clearLocalCache()`:** Eski `decode_sample()` tüm gövde bayraklarını `source == "cached"` iken `None` yaptığından `MgtSample.coalesceLastValid()` kilitli (`locked == 1`) araçta eski bir canlı çıkış örneğine gidip `"Sol ön kapı açık"` durumunu kalıcı olarak yapıştırıyordu. `d3135df` (`v1.1.4`) hem sunucu/iOS'ta açıkça `0` (kapalı) gelen bayrakları koruyarak hem `_resolve_locked_cached_doors()` / `MgtSample.coalesced(with:)` kilitli-kapı korumasıyla bu sorunu çözer. Ayrıca `clearLocalCache()` artık bellek içi `serverOverview`/`serverHealth`/`serverTrips`/`serverCharges` durumlarını da temizleyip sunucu modunda `refreshNow(force: true)` tetikler.
 
 ---
 
@@ -354,14 +355,18 @@ PY
 - **2026-12-31 (Doküman, `59448b3`, `[skip ci]`):** Çoklu yapay zeka devir teslim el kitabı `AI_HANDOFF.md` ve otomatik giriş dosyaları (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` §5) eklendi.
 - **2026-12-31 (Sunucu Düzeltme, `15a5da4`):** Eski üretim SQLite veritabanlarında `idx_t1hz_ready_session` indeksinin `ALTER TABLE` öncesinde oluşturulmaya çalışılması kaynaklı `unhealthy` açılış hatası giderildi; regresyon testi `test_startup_migrates_legacy_db_without_new_columns` eklendi (`pytest server/tests -v`: 59 passed, CI `Server Checks` `53044561138` başarılı).
 - **2027-01-01 (Sunucu `94a9c96` + MG4Control `v2.7.2.3` / `versionCode = 26`, `c8ab7517`):** Park/uyku uyanışında AAOS VHAL'in 4 lastiğe birden yazdığı sahte `(2.20 bar / 30 °C)` önyükleme varsayılanı hem sunucuda (`normalize_point` filtresi + açılışta idempotent `sanitize_vhal_placeholder_tyres`) hem `MG4Control` kaynak tarafında (`isVhalBootPlaceholderTyres`, `validTyreBar`, `validTyreTempC`) filtrelendi. Doğrulama: `pytest server/tests -v` **60 passed**, `Server Checks` (`53105717376`), `MG4Control` `Security` (`53105826463`), `Release v2.7.2.3` (`53105828993`) ve `Tests` (`53105826477`) başarılı.
+- **2027-01-01 (Sunucu + iOS `v1.1.4` build 18, `d3135df` → `docs/source.json`: `5176fdd` + MG4Control `v2.7.2.4` / `versionCode = 27`, `a61c99c6`):** Canlı DB incelemesinde tespit edilen iki sorun giderildi:
+  - (1) Kısmi başlatılmamış `[None, 2.2, 2.2, 2.2]` / `0` basınç + `30 °C` AAOS VHAL önyükleme satırları hem sunucu (`_is_vhal_placeholder_tyres` + `sanitize_vhal_placeholder_tyres`) hem `MG4Control` (`isVhalBootPlaceholderTyres`) tarafında filtrelenip açılış temizliğine eklendi.
+  - (2) `source == "cached"` iken `locked == 1` ve `doorsOpen == None` durumunun eski canlı `"Sol ön kapı açık"` değerini yapıştırması sunucuda (`decode_sample` + `_resolve_locked_cached_doors` → `overview` ve `mobile/sync`) ve iOS'ta (`MgtSaicClient` + `MgtSample.coalesced(with:)`) düzeltildi; `MgtAppStore.clearLocalCache()` bellek içi sunucu önbelleğini sıfırlayıp yeniden yenileme yapacak şekilde güncellendi.
+  - Doğrulama: `pytest server/tests -v` **61 passed**, `npm run typecheck && npm test` **15 passed**, araç PNG RGBA/alpha **4/4**, CI `Server Checks` (`53109772145`, 19s), `Build MG Takip iOS IPA` (`53109772206`, 9m25s), `MG4Control` `Security` (`53109868361`, 1m27s), `Release v2.7.2.4` (`53109870802`, 5m56s) ve `Tests` (`53109868374`, 11m45s) tümü başarılı.
 
 ---
 
 ## 13. Sonraki Adımlar / Açık Bekleyen İşler
 
 1. **Saha Doğrulaması (Kullanıcı Kurulumu Sonrası):**
-   - Oracle Cloud VM'de Bölüm 8'deki SSH + güncelleme komutunu çalıştırıp açılışta eski parçalı şarj/sürüş oturumlarının birleştiğini doğrulamak.
-   - iPhone'da SideStore kaynağını yenileyip **v1.1.3 (build 17)** kurulumunu ve widget arka plan güncellemesini test etmek.
-   - Araçta **MG4Control `v2.7.2.2`** OTA güncellemesini kurup uzun sürüşte `READY` oturum bütünlüğünü doğrulamak.
+   - Oracle Cloud VM'de Bölüm 8'deki SSH + güncelleme komutunu çalıştırıp açılışta eski parçalı şarj/sürüş oturumlarının birleştiğini, kısmi `None/2.20 bar + 30 °C` VHAL satırlarının temizlendiğini ve kilitli araçta kapı durumunun doğru göründüğünü doğrulamak.
+   - iPhone'da SideStore kaynağını yenileyip **v1.1.4 (build 18)** kurulumunu, önbellek temizleme/yenileme akışını ve widget arka plan güncellemesini test etmek.
+   - Araçta **MG4Control `v2.7.2.4` (`versionCode = 27`)** OTA güncellemesini kurup `READY` oturum bütünlüğü ile lastik verilerini doğrulamak.
 2. **İleri Dönem Fikir (Başlanmadı):**
    - BLE dijital anahtar (önce SAIC/MG4 BLE protokolü ve iOS arka plan kısıtları açısından fizibilite değerlendirmesi gerekir).
