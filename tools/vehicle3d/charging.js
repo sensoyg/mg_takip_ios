@@ -177,7 +177,28 @@ export function chargingScene(scene, bodyPaint) {
     );
     stations.push({ root, path, dots });
   }
+  // Schematic internal run, visible only through the transparent body.
+  const feed = group(scene);
+  const route = tube(
+    feed,
+    flat(0x268468),
+    [
+      [-0.88, 0.94, 1.62],
+      [-0.67, 0.72, 1.67],
+      [-0.38, 0.5, 1.51],
+      [0, 0.43, 1.28],
+    ],
+    0.021,
+  );
+  const pulses = Array.from({ length: 3 }, () =>
+    put(feed, new T.SphereGeometry(0.042, 12, 8), flat(0x9dffdc)),
+  );
   return (state, t) => {
+    feed.visible = state.page === "battery" && state.charging;
+    if (feed.visible)
+      pulses.forEach((dot, i) =>
+        dot.position.copy(route.getPointAt((t * 0.65 + i / 3) % 1)),
+      );
     connector.visible = state.plugged;
     light.color.set(state.charging ? 0x4be39e : 0xb3c2d1);
     stations.forEach(({ root, path, dots }, i) => {
@@ -211,9 +232,37 @@ export function batteryLayer(scene) {
       box(base, fill, [0, 0.424, pos[2]], [1.35, 0.018, 0.095], 0.008),
     );
   }
+  const label = document.createElement("canvas");
+  label.width = 320;
+  label.height = 128;
+  const ctx = label.getContext("2d");
+  const texture = new T.CanvasTexture(label);
+  texture.colorSpace = T.SRGBColorSpace;
+  const tag = new T.Sprite(
+    new T.SpriteMaterial({ map: texture, depthTest: false, depthWrite: false }),
+  );
+  tag.scale.set(1.05, 0.42, 1);
+  tag.position.set(0, 0.52, 0.11);
+  tag.renderOrder = 100;
+  base.add(tag);
+  let previous;
   return (state) => {
     base.visible = state.page === "battery";
     if (!base.visible) return;
+    const percent = state.soc == null ? "—" : "%" + Math.round(state.soc);
+    if (previous !== percent) {
+      previous = percent;
+      ctx.clearRect(0, 0, 320, 128);
+      ctx.fillStyle = "rgba(5,17,23,.91)";
+      ctx.beginPath();
+      ctx.roundRect(0, 0, 320, 128, 60);
+      ctx.fill();
+      ctx.fillStyle = "#effff9";
+      ctx.textAlign = "center";
+      ctx.font = "bold 87px sans-serif";
+      ctx.fillText(percent, 160, 94);
+      texture.needsUpdate = true;
+    }
     cells.forEach((cell, i) => {
       const f = Math.max(0, Math.min(1, (state.soc ?? 0) / 5 - i));
       cell.visible = f > 0;

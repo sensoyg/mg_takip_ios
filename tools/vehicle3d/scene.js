@@ -284,7 +284,14 @@ function move(next, instant = false) {
 }
 function frame(now) {
   raf = 0;
-  if (!active || document.hidden || !loaded) return;
+  if (
+    !active ||
+    document.hidden ||
+    !loaded ||
+    !canvas.clientWidth ||
+    !canvas.clientHeight
+  )
+    return;
   const moving = until > 0;
   if (moving) {
     const f = Math.min(1, Math.max(0, (now - started) / (until - started))),
@@ -297,8 +304,8 @@ function frame(now) {
     (wind.visible ||
       heat.some((_, i) => seats.visible && state.heat[i] > 0) ||
       (state.charging &&
-        state.kind &&
-        ["home", "charge"].includes(state.page)));
+        (state.page === "battery" ||
+          (state.kind && ["home", "charge"].includes(state.page)))));
   if (animated || until) schedule();
   if (animated && !moving && now - last < 32) return;
   last = now;
@@ -347,7 +354,7 @@ function resize() {
     renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
   schedule();
 }
-new ResizeObserver(resize).observe(document.body);
+new ResizeObserver(resize).observe(canvas);
 document.addEventListener("visibilitychange", schedule);
 window.mgLoad = (encoded) => {
   const bytes = Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0));
