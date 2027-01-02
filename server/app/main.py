@@ -729,7 +729,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             await poller.stop()
             db.close()
 
-    app = FastAPI(title="MG Takip Self-Hosted", version="1.2.2", lifespan=lifespan)
+    app = FastAPI(title="MG Takip Self-Hosted", version="1.2.3", lifespan=lifespan)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -780,7 +780,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "status": "healthy", "version": "1.2.2", "serverTime": time.time() * 1000.0}
+        return {"ok": True, "status": "healthy", "version": "1.2.3", "serverTime": time.time() * 1000.0}
 
     # --- Mobile / Web Auth ---
 

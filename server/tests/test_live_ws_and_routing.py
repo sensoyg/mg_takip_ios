@@ -65,7 +65,7 @@ def test_healthz_version_and_ws_auth_isolation(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         hz = client.get("/healthz").json()
         assert hz["ok"] is True
-        assert hz["version"] == "1.2.2"
+        assert hz["version"] == "1.2.3"
 
         token, auth = _login(client)
         key_id, dev_key = _create_device_key(client, auth, vin=VIN)
