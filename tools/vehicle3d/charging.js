@@ -1,34 +1,6 @@
 import * as T from "three";
 import { V, group, box, put, paint, flat, tube, shadow } from "./geometry.js";
 
-function ring(w, h, r) {
-  const path = new T.Shape(),
-    x = w / 2,
-    y = h / 2;
-  path.moveTo(-x + r, -y);
-  path.lineTo(x - r, -y);
-  path.quadraticCurveTo(x, -y, x, -y + r);
-  path.lineTo(x, y - r);
-  path.quadraticCurveTo(x, y, x - r, y);
-  path.lineTo(-x + r, y);
-  path.quadraticCurveTo(-x, y, -x, y - r);
-  path.lineTo(-x, -y + r);
-  path.quadraticCurveTo(-x, -y, -x + r, -y);
-  return path;
-}
-function frame(parent, mat, outer, inner, y, z, depth) {
-  const s = ring(...outer);
-  s.holes.push(ring(...inner));
-  const geo = new T.ExtrudeGeometry(s, {
-    depth,
-    steps: 1,
-    curveSegments: 12,
-    bevelSegments: 4,
-    bevelSize: 0.012,
-    bevelThickness: 0.012,
-  });
-  put(parent, geo, mat, 0, y, z - depth / 2);
-}
 function badge(parent, text, y, z, w) {
   const c = document.createElement("canvas");
   c.width = 384;
@@ -105,36 +77,67 @@ export function chargingScene(scene, bodyPaint) {
     );
     shadow(root, -0.93, 3.62, 1.36, 1.45);
     if (dc) {
-      box(tower, rubber, [0, 0.146, 0], [0.69, 0.16, 0.38], 0.047);
-      frame(
+      const enamel = paint(0x345466, 0.54, 0.24),
+        panel = paint(0x0c151f, 0.36, 0.18);
+      tower.rotation.y = -0.59;
+      const block = (mat, x, y, z, w, h, d, r = 0.012) =>
+        box(tower, mat, [x, y, z], [w, h, d], r);
+      block(rubber, 0, 0.14, 0, 0.64, 0.16, 0.41, 0.032);
+      block(enamel, 0, 1.02, 0, 0.754, 1.748, 0.493, 0.074);
+      block(silver, 0, 1.09, 0.032, 0.724, 1.657, 0.472, 0.056);
+      block(panel, 0, 1.403, 0.26, 0.626, 0.925, 0.059, 0.028);
+      block(light, 0, 1.817, 0.294, 0.487, 0.025, 0.01);
+      badge(tower, "DC", 1.7, 0.299, 0.34);
+      block(graphite, 0, 1.376, 0.296, 0.457, 0.404, 0.024);
+      block(black, 0, 1.377, 0.312, 0.425, 0.373, 0.014);
+      put(
         tower,
+        new T.TorusGeometry(0.112, 0.013, 8, 52, 4.9),
+        light,
+        0,
+        1.391,
+        0.323,
+      ).rotation.z = -0.88;
+      put(
+        tower,
+        new T.ShapeGeometry(
+          new T.Shape([
+            V(0.022, 0.076, 0),
+            V(-0.045, -0.006, 0),
+            V(-0.01, -0.006, 0),
+            V(-0.022, -0.076, 0),
+            V(0.047, 0.01, 0),
+            V(0.012, 0.01, 0),
+          ]),
+        ),
         silver,
-        [0.81, 1.79, 0.165],
-        [0.52, 1.27, 0.145],
-        1.08,
         0,
-        0.358,
+        1.392,
+        0.327,
       );
-      frame(
+      block(graphite, -0.096, 1.051, 0.301, 0.144, 0.098, 0.027);
+      block(light, 0.103, 1.054, 0.301, 0.092, 0.014, 0.019);
+      block(enamel, 0, 0.436, 0.264, 0.61, 0.315, 0.026);
+      for (let i = 0; i < 7; i++)
+        block(black, 0, 0.324 + i * 0.038, 0.28, 0.538, 0.017, 0.013);
+      for (let side of [-1, 1]) {
+        block(rubber, side * 0.377, 1.344, 0, 0.059, 0.323, 0.157, 0.021);
+        block(graphite, side * 0.39, 1.4, 0, 0.084, 0.135, 0.119, 0.029);
+      }
+      tube(
         tower,
-        red,
-        [0.537, 1.293, 0.145],
-        [0.408, 1.163, 0.117],
-        1.08,
-        0,
-        0.374,
+        rubber,
+        [
+          [0.395, 1.42, 0],
+          [0.529, 1.27, 0.056],
+          [0.519, 0.431, 0.16],
+          [0.431, 0.365, 0.259],
+          [0.395, 0.86, 0.255],
+        ],
+        0.023,
       );
-      box(tower, graphite, [0, 1.838, 0.185], [0.45, 0.119, 0.021], 0.01);
-      badge(tower, "DC", 1.84, 0.2, 0.32);
-      box(tower, light, [0, 0.315, 0.187], [0.27, 0.018, 0.014], 0.006);
-      for (let i = -4; i <= 4; i++)
-        box(
-          tower,
-          graphite,
-          [0.411, 0.32 + i * 0.016, 0],
-          [0.006, 0.007, 0.22],
-          0.002,
-        );
+      block(black, 0.385, 0.928, 0.257, 0.069, 0.218, 0.084, 0.027).rotation.z =
+        0.28;
     } else {
       box(tower, graphite, [0, 0.68, 0], [0.147, 1.26, 0.114], 0.032);
       box(tower, rubber, [0, 1.294, 0.012], [0.405, 0.69, 0.224], 0.106);
@@ -156,7 +159,7 @@ export function chargingScene(scene, bodyPaint) {
     }
     tower.updateMatrixWorld(true);
     const end = tower.localToWorld(
-      dc ? V(-0.378, 1.61, 0.08) : V(-0.126, 1.05, 0.073),
+      dc ? V(-0.407, 1.4, 0) : V(-0.126, 1.05, 0.073),
     );
     const path = tube(
       root,

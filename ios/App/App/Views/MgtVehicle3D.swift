@@ -6,12 +6,17 @@ import UniformTypeIdentifiers
 private enum ModelFile {
     static let url = URL.applicationSupportDirectory.appending(path: "Vehicle/MG4.mg4")
     static func checked(_ source: URL) throws -> Data {
-        guard try source.resourceValues(forKeys: [.fileSizeKey]).fileSize == 2098046 else {
+        let approved = [
+            2_098_046: "bc42e5698689d6e39e7438db2f903a9670bca1d02053624e7c0a5a2293bf95bd",
+            3_517_912: "ca9d2fa14671a5f79687dd099c8ac6486343746b8d40cfe6e4e169c276913b66"
+        ]
+        guard let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              let expected = approved[size] else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let data = try Data(contentsOf: source)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard digest == "bc42e5698689d6e39e7438db2f903a9670bca1d02053624e7c0a5a2293bf95bd" else {
+        guard digest == expected else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return data
@@ -20,19 +25,20 @@ private enum ModelFile {
 
 struct MgtVehicleAppearance: View {
     @Environment(MgtAppStore.self) private var store
+    @AppStorage("vehicleHD") private var hd = false
     @AppStorage("vehicle3D") private var enabled = false
-    @AppStorage("vehiclePaint") private var paint = "#c4cfdf"
+    @AppStorage("vehiclePaint") private var paint = "#101115"
     @AppStorage("vehicleRims") private var rims = 0
     @State private var importing = false
     @State private var installed = FileManager.default.fileExists(atPath: ModelFile.url.path)
     @State private var failed = false
     private let paints = ["Buz mavisi", "Beyaz", "Gri", "Siyah", "Kırmızı", "Turuncu", "Mavi", "Yeşil"]
-    private let colors = ["#c4cfdf", "#f3f3ef", "#69707c", "#191b22", "#be1327", "#f06313", "#195dd4", "#39775d"]
+    private let colors = ["#c4cfdf", "#f3f3ef", "#69707c", "#101115", "#be1327", "#f06313", "#195dd4", "#39775d"]
 
     var body: some View {
         Form {
             if installed {
-                Toggle("3D görünümü kullan", isOn: $enabled)
+                Toggle(hd ? "3D görünümü kullan (HD)" : "3D görünümü kullan", isOn: $enabled)
                 if enabled {
                     VehiclePanel(page: .home, sample: store.currentSample) {
                         Image("mg4_hero").resizable().scaledToFit()
@@ -51,12 +57,13 @@ struct MgtVehicleAppearance: View {
                 }
             }
             Section {
-                Button("MG4-Luxury.mg4 dosyasını seç") { importing = true }
+                Button("MG4 modelini içe aktar") { importing = true }
             } footer: {
-                Text("Model bu cihazda saklanır. Ana sayfada ve şarj ekranında özel fotoğrafın önceliklidir. Batarya ve klima görselleri temsilidir.")
+                Text("MG4-Luxury-HD.mg4 veya MG4-Luxury.mg4 dosyasını seç. Model bu cihazda saklanır. Ana sayfada ve şarj ekranında özel fotoğrafın önceliklidir. Batarya ve klima görselleri temsilidir.")
             }
         }
         .navigationTitle("3D araç görünümü")
+        .onAppear { if paint == "#191b22" { paint = "#101115" } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
             guard case let .success(source) = result else { return }
             let scoped = source.startAccessingSecurityScopedResource()
@@ -66,12 +73,13 @@ struct MgtVehicleAppearance: View {
                 try FileManager.default.createDirectory(at: ModelFile.url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: ModelFile.url, options: .atomic)
                 installed = true
+                hd = data.count == 3_517_912
                 enabled = true
             } catch { failed = true }
         }
         .alert("Model yüklenemedi", isPresented: $failed) {
             Button("Tamam", role: .cancel) {}
-        } message: { Text("MG4-Luxury.mg4 dosyasının tam olarak indirildiğini kontrol et.") }
+        } message: { Text("Seçtiğin MG4 modelinin tam olarak indirildiğini kontrol et.") }
     }
 }
 
@@ -93,8 +101,9 @@ struct VehiclePanel<Fallback: View>: View {
     @Environment(MgtAppStore.self) private var store
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduce
+    @AppStorage("vehicleHD") private var hd = false
     @AppStorage("vehicle3D") private var enabled = false
-    @AppStorage("vehiclePaint") private var paint = "#c4cfdf"
+    @AppStorage("vehiclePaint") private var paint = "#101115"
     @AppStorage("vehicleRims") private var rims = 0
     @State private var visible = false
     @State private var ready = false
@@ -124,8 +133,9 @@ struct VehiclePanel<Fallback: View>: View {
                     if !ready { fallback() }
                     if visible {
                         VehicleCanvas(state: state, ready: $ready)
-                            .opacity(ready ? 1 : 0)
-                            .allowsHitTesting(ready)
+                            .id(hd)
+                            .opacity(ready ? 1 : 0.01)
+                            .allowsHitTesting(ready && page != .climate)
                             .accessibilityHidden(true)
                     }
                 }
@@ -144,6 +154,7 @@ struct VehiclePanel<Fallback: View>: View {
                 }
                 .padding(.bottom, ready && climateControls != nil ? 60 : 0)
                 .overlay(alignment: .bottom) { if ready { climateControls } }
+                .onChange(of: hd) { _, _ in ready = false }
                 .onAppear { visible = true }
                 .onDisappear { visible = false; ready = false }
             } else { fallback() }

@@ -46,10 +46,10 @@ struct ClimateView: View {
                                     .position(x: w * 0.347, y: h * 0.397)
 
                                 leftHeat
-                                .position(x: w * 0.348, y: h * 0.515)
+                                    .position(x: w * 0.348, y: h * 0.515)
 
                                 rightHeat
-                                .position(x: w * 0.663, y: h * 0.515)
+                                    .position(x: w * 0.663, y: h * 0.515)
                             }
                         }
                     }
@@ -306,18 +306,18 @@ struct ClimateView: View {
 
     private var leftHeat: some View {
         seatOverlayButton(side: "Sol", level: seatLeft) {
-        let next = seatLeft == 0 ? 3 : seatLeft - 1
-        seatLeft = next
-        scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
-    }
+            let next = seatLeft == 0 ? 3 : seatLeft - 1
+            seatLeft = next
+            scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
+        }
     }
 
     private var rightHeat: some View {
         seatOverlayButton(side: "Sağ", level: seatRight) {
-        let next = seatRight == 0 ? 3 : seatRight - 1
-        seatRight = next
-        scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
-    }
+            let next = seatRight == 0 ? 3 : seatRight - 1
+            seatRight = next
+            scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
+        }
     }
 
     private var steeringHeatButton: some View {

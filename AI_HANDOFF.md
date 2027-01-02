@@ -1,18 +1,20 @@
 # MG Takip — Yapay Zeka Devir Teslim ve Proje El Kitabı (`AI_HANDOFF.md`)
 
-> **Son Güncelleme:** 2027-01-02 · Send to MG · iOS v1.2.3 ve MG4Control v2.7.3.3 (32). Yayımlanmış iOS derlemesi için docs/source.json kontrol edilir.
+> **Son Güncelleme:** 2027-01-02 · MG4 Studio · iOS v1.3.0 ve MG4Control v2.7.3.3 (32). Yayımlanmış iOS derlemesi için docs/source.json kontrol edilir.
 > **Durum:** Tek doğruluk kaynağı (Single Source of Truth). Eski [ARCHITECTURE.md](ARCHITECTURE.md) hibrit/Capacitor döneminden kalmadır; güncel mimari ve operasyon detayları için **bu dosyayı** esas alın.
 
 ---
 
-### 2027-01-02 · feat/mg4-3d (geliştirme, OTA yayımlanmadı)
+### 2027-01-02 · MG4 Studio · iOS 1.3.0
 
-- MG4 ve demoda Ayarlar → 3D araç görünümü. Kullanıcının özel MG4-Luxury.mg4 dosyası boyut ve SHA-256 kontrolüyle yerel olarak alınır. Yeniden dağıtım izni doğrulanmadığı için model kaynak ağacına ve IPA’ya eklenmez. Özel fotoğraf ana sayfa ve şarjda önceliklidir. Widget değişmedi.
+- MG4 ve demoda Ayarlar → 3D araç görünümü. Kullanıcının özel MG4-Luxury-HD.mg4 veya MG4-Luxury.mg4 dosyası boyut ve SHA-256 kontrolüyle yerel olarak alınır. Yeniden dağıtım izni doğrulanmadığı için model kaynak ağacına ve IPA’ya eklenmez. Özel fotoğraf ana sayfa ve şarjda önceliklidir. Widget değişmedi.
 - MgtVehicle3D.swift yalnızca görsel durum verisini yerel WKWebView’a aktarır. npm run build:web, tools/vehicle3d içindeki Three.js sahnesini www/vehicle/index.html olarak paketler. Yeni sorgu, komut veya uzak kaynak yok. Hareketsiz sahne sürekli çizilmez. Erişilebilirlikte Hareketi Azalt desteklenir.
 - Sürükle, iki parmakla yakınlaştır, çift dokunarak sıfırla. Klima ve ısıtma efektleri ölçülen durumla çalışır. SoC katmanı şarj ekranındaki pil düğmesinde. Hücre geometrisi ve hava akımı temsilidir. AC 1–3, DC 10–12, bilinmeyen tipte istasyon çizilmez. Fiş takılıysa kapak açık, enerji akışı yalnızca aktif şarjda.
 - Batarya katmanında yüzde etiketi ve aktif şarjda soketten pakete temsili akış bulunur. tests/vehicle3d.test.js ile geometri, şarj ve doluluk durumları sınanır. Yerel doğrulama 19 web, 94 sunucu testi ve altı WebGL görünümünü kapsar.
 - Xcode 26 WebKit çağrısında WKWebView.callAsyncJavaScript için çerçeve ve içerik dünyası etiketleri sırasıyla `in: nil, in: .page` olmalı.
-- Dalın iOS derleme tetikleyicisi sürüm yayımlamaz. main birleştirmesi öncesi cihazda bellek, kaydırma, kamera ve gerçek şarj kodlarını doğrula.
+- Studio’daki yeni kapalı DC ünite, ayrı AC istasyonu, detaylı kabin ve yumuşak hava akışı iOS’a aktarıldı. Klima açılışı 710 ms sürer, sonra kamera tam tepede sabit kalır. Hareketi Azalt seçiliyken geçiş anlıktır. Başka sayfadan geçiş ve dokunma kilidi ayrı yönetilir.
+- HD model 375.487 üçgen ve 3.517.912 bayt. Eski 221.784 üçgenli model de geçerlidir. Ekran yoğunluğu en fazla 3×, ilk renk siyah. Ana görünümde fiş takılı değilken zemin yansıması kamera veya kaplama değişiminde yeniden çizilir. Daha düşük cihaz yükü için eski dosya içe aktarılabilir.
+- Dağıtım `main` üzerinden GitHub Actions ve SideStore kaynağıyla yapılır. Sunucu, MG4Control ve DiPlay güncellemesi gerekmez. Fiziksel cihazda bellek, kaydırma, kamera ve gerçek şarj verileri ayrıca doğrulanmalı.
 
 ## 1. Yapay Zeka Devir Teslim ve Güncelleme Protokolü (Zorunlu Kurallar)
 
@@ -38,12 +40,12 @@ Bu projede çalışan **her** yapay zeka (Antigravity/Gemini, Claude, ChatGPT/Co
 | Bileşen | Depo / Dizin | Güncel Sürüm | Referans Commit | Teknoloji | Dağıtım |
 | --- | --- | --- | --- | --- | --- |
 | **Öz-Sunucu (Self-Hosted)** | `sensoyg/mg_takip_ios` → `server/` | **`v1.2.3`** | `58189b3` | FastAPI + WebSocket (`live_hub`) + SQLite (WAL) + Caddy 2 + Docker Compose | Oracle Cloud Always Free `VM.Standard.E2.1.Micro` (Oracle Linux 9, `eu-amsterdam-1`, 1 GB RAM + 2 GB `/swapfile`) |
-| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.2.3 (build 23)** | `bf3be5b` (`docs/source.json`: `4672fb3`) | Native SwiftUI + iOS 26 Liquid Glass + `URLSessionWebSocketTask` + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
+| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.3.0** | `docs/source.json` | Native SwiftUI + iOS 26 Liquid Glass + `URLSessionWebSocketTask` + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
 | **Araç İçi Android (AAOS 9)** | `sensoyg/MG4Control_modified` | **v2.7.3.3 (`versionCode = 32`)** | `8c2bf69f` (tag `v2.7.3.3`) | Kotlin/Android (`minSdk 28`, `targetSdk 34`, `online` + `offline` flavor, `okhttp:4.12.0` yalnız `online`) — `SliDeeN/MG4Control` fork'u | GitHub Actions (`release.yml`, AOSP platform imzası v1+v2+v3) → fork-only OTA |
 
 - **SideStore / AltStore Kaynak URL'i:** `https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/source.json`
 - **iOS Paket Kimlikleri:** `com.mgtakip.app` + `com.mgtakip.app.widget` (ücretsiz Apple ID'deki 3 App ID sınırına sığması için **toplam 2 App ID**)
-- **iOS Sürüm Dosyaları:** `package.json` (`"version": "1.2.3"`), `ios/App/project.yml` (`MARKETING_VERSION: "1.2.3"`). CI build numarasını otomatik artırır.
+- **iOS Sürüm Dosyaları:** `package.json` (`"version": "1.3.0"`), `ios/App/project.yml` (`MARKETING_VERSION: "1.3.0"`). CI build numarasını otomatik artırır.
 - **MG4Control Sürüm Dosyası:** `MG4Control_modified/app/build.gradle.kts` (`versionCode = 32`, `versionName = "2.7.3.3"`).
 
 ---
@@ -187,7 +189,7 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
 ## 6. iOS Uygulaması & WidgetKit Mimarisi (`ios/App/`)
 
 ### Hedefler ve Giriş Akışı
-- **Proje Üretimi:** `ios/App/project.yml` (XcodeGen; minimum iOS `17.0`, `SWIFT_VERSION: "5.0"`, `SWIFT_STRICT_CONCURRENCY: minimal`, `MARKETING_VERSION: "1.2.3"`).
+- **Proje Üretimi:** `ios/App/project.yml` (XcodeGen; minimum iOS `17.0`, `SWIFT_VERSION: "5.0"`, `SWIFT_STRICT_CONCURRENCY: minimal`, `MARKETING_VERSION: "1.3.0"`).
 - **Hedefler:** `App` (`com.mgtakip.app`) + gömülü `MgtWidgetExtension` (`com.mgtakip.app.widget`).
 - **Giriş:** `ios/App/App/App.swift` (`MgtTakipApp`) → `@State private var store = MgtAppStore()`, `scenePhase == .active` iken `onAppBecameActive()` ve canlı WebSocket bağlantısı (`MgtLiveStreamClient`), `.background` iken WS kapatma + `AppDelegate.scheduleNextRefresh(isCharging: store.currentSample?.isCharging == true)`, `mgtakip://` derin bağlantı yönlendirmesi. (Demo modu `v1.1.5` ile tamamen kaldırıldı.)
 - **Kök Görünüm:** `ios/App/App/Views/MgtRootView.swift` (`NavigationStack`, `MgtRoute` enum: `control`, `climate`, `charge`, `location`, `tripsHistory`, `drive`, `batteryReports`, `charts`, `schedule`, `settings`; üst bildirim bandı `MgtCommandStatusBanner` / `MgtToastBanner`; sheet'ler: `vehicleInfo`, `setup`, `privacy`, `legacyWeb`).
@@ -406,6 +408,7 @@ PY
   - **Doğrulama:** `pytest server/tests -v` **92 passed**, `npm run typecheck && npm test` **5 dosya, 16 passed**, araç PNG RGBA/alpha **4/4**, gizlilik taraması temiz. `MG4Control_modified` `online` + `offline` derlemeleri yerel geçti (Maven Central HTTP 429 nedeniyle tam Robolectric testleri CI'da çalıştırıldı).
   - **CI doğrulama (5/5 yeşil):** `Server Checks` (`53222955611`), `Build MG Takip iOS IPA` (`53222955533`, `web-checks` 24s + `build-ios` 6m58s, `MG-Takip-iOS-1.2.2-b22.ipa` 8.730.209 B, `sha256:64e9349b6f6302d6e2c1b0b9ea060a4c96a56951500673eb129a662744d5b52b`, HTTP/2 200), `MG4Control` `Security` (`53223061926`, 1m8s), `Tests` (`53223061956`, 11m35s — yeniden denemede yeşil; ilk koşumda ilgisiz `FloatingButtonsPageTest.kt:356` dalgalanması), `Release v2.7.3.2` (`53225677566`, 9m25s, `MG4Control-online-2.7.3.2.apk` 9.721.800 B `sha256:55907ebd235324d65668152fad8586523573093e56a8a87b03b2102aad64a917` & `MG4Control-secure-2.7.3.2-offline.apk` 9.328.644 B `sha256:139cc1f3394bf80b5817a020842653261f0ae4857d3179a4a484bfbd5521aa98`, HTTP/2 200, v1+v2+v3).
 
+- **2027-01-02 — iOS 1.3.0** · İsteğe bağlı MG4 Studio, HD model, sabit üstten klima görünümü ve ayrı AC/DC şarj görselleri. Kurulum adımları bu belgenin başında.
 - **2027-01-02 — Send to MG**. Sunucu 1.2.3 (`58189b3`), iOS 1.2.3 build 23 (`bf3be5b`, SideStore `4672fb3`), MG4Control 2.7.3.3 kod 32 (`8c2bf69f`). DiPlay güncellemesi gerekmiyor.
   - Server Checks 53229586093, iOS 53229044489, Android Tests 53230467099, Security 53230466974 ve Release 53230486987 başarılı. IPA, widget ve MG’ye Gönder AppIntent doğrulandı. SideStore SHA-256 özeti indirilen 8.735.932 baytlık dosyayla aynı.
   - Android lint için sadece 127.0.0.1 alanında includeSubdomains=false belirtildi. Tek seferlik release/send-to-mg-2.7.3.3 dalındaki akış main ile eşleşen 8c2bf69f sürümünü derleyip etiketledi. Normal tag yayın akışı main üzerinde değişmedi. İki APK da HTTP 200 ile indirildi. SHA-256 ve v1/v2/v3 imzaları doğrulandı, sertifika 2.7.3.2 ile aynı. Send to MG için online APK kullanılır.
