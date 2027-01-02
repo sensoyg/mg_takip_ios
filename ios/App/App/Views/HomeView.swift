@@ -271,11 +271,13 @@ struct HomeView: View {
                     .clipShape(.rect(cornerRadius: 14))
                     .padding(.horizontal, 8)
             } else {
-                Image("mg4_hero")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 165, maxHeight: 225)
+                VehiclePanel(page: .home, sample: sample) {
+                    Image("mg4_hero")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 165, maxHeight: 225)
+                }
             }
         }
         .accessibilityLabel(vehicle?.displayTitle ?? "MG4")

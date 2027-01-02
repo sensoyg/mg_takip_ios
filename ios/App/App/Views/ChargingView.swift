@@ -68,10 +68,12 @@ struct ChargingView: View {
                             .frame(maxWidth: 320, maxHeight: 160)
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     } else {
-                        Image("mg4_hero")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxHeight: 150)
+                        VehiclePanel(page: .charge, sample: sample) {
+                            Image("mg4_hero")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxHeight: 150)
+                        }
                     }
 
                     HStack(alignment: .firstTextBaseline, spacing: 10) {

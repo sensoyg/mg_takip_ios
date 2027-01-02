@@ -29,37 +29,33 @@ struct ClimateView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 8)
 
-            // Cutaway rim-lit black MG4 interior with controls anchored directly to steering wheel & seats
-            Image("mg4_climate")
-                .resizable()
-                .scaledToFit()
-                .overlay {
-                    if showSeats {
-                        GeometryReader { geo in
-                            let w = geo.size.width
-                            let h = geo.size.height
+            VehiclePanel(page: .climate, sample: sample, climateControls: showSeats ? AnyView(
+                HStack(spacing: 28) { leftHeat; steeringHeatButton; rightHeat }
+            ) : nil) {
+                // Cutaway rim-lit black MG4 interior with controls anchored directly to steering wheel & seats
+                Image("mg4_climate")
+                    .resizable()
+                    .scaledToFit()
+                    .overlay {
+                        if showSeats {
+                            GeometryReader { geo in
+                                let w = geo.size.width
+                                let h = geo.size.height
 
-                            steeringHeatButton
-                                .position(x: w * 0.347, y: h * 0.397)
+                                steeringHeatButton
+                                    .position(x: w * 0.347, y: h * 0.397)
 
-                            seatOverlayButton(side: "Sol", level: seatLeft) {
-                                let next = seatLeft == 0 ? 3 : seatLeft - 1
-                                seatLeft = next
-                                scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
+                                leftHeat
+                                .position(x: w * 0.348, y: h * 0.515)
+
+                                rightHeat
+                                .position(x: w * 0.663, y: h * 0.515)
                             }
-                            .position(x: w * 0.348, y: h * 0.515)
-
-                            seatOverlayButton(side: "Sağ", level: seatRight) {
-                                let next = seatRight == 0 ? 3 : seatRight - 1
-                                seatRight = next
-                                scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
-                            }
-                            .position(x: w * 0.663, y: h * 0.515)
                         }
                     }
-                }
-                .frame(maxWidth: 290, maxHeight: 440)
-                .padding(.horizontal, 16)
+                    .frame(maxWidth: 290, maxHeight: 440)
+                    .padding(.horizontal, 16)
+            }
 
             Spacer(minLength: 10)
 
@@ -306,6 +302,22 @@ struct ClimateView: View {
                 .monospacedDigit()
                 .foregroundStyle(CarTheme.textPrimary)
         }
+    }
+
+    private var leftHeat: some View {
+        seatOverlayButton(side: "Sol", level: seatLeft) {
+        let next = seatLeft == 0 ? 3 : seatLeft - 1
+        seatLeft = next
+        scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
+    }
+    }
+
+    private var rightHeat: some View {
+        seatOverlayButton(side: "Sağ", level: seatRight) {
+        let next = seatRight == 0 ? 3 : seatRight - 1
+        seatRight = next
+        scheduleFrontSeatsCommand(left: seatLeft, right: seatRight)
+    }
     }
 
     private var steeringHeatButton: some View {

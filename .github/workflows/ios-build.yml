@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feat/mg4-3d
     paths-ignore:
       - "server/**"
       - ".github/workflows/server-checks.yml"

@@ -88,6 +88,14 @@ struct SettingsView: View {
                     Text("kPa").tag("kPa")
                 }
 
+                if store.currentVehicle?.isMg4Series == true || store.currentVehicle?.isDemo == true {
+                    NavigationLink {
+                        MgtVehicleAppearance()
+                    } label: {
+                        Label("3D araç görünümü", systemImage: "cube")
+                    }
+                }
+
                 PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                     Label("Özel araç fotoğrafı seç", systemImage: "photo")
                         .foregroundStyle(CarTheme.textPrimary)

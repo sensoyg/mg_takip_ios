@@ -20,11 +20,13 @@ struct ControlView: View {
             VStack(spacing: 24) {
                 // Top-down rim-lit black MG4 with 4 corner tyre pressure + temperature pills
                 ZStack {
-                    Image("mg4_control")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 260)
-                        .frame(minHeight: 330, maxHeight: 400)
+                    VehiclePanel(page: .control, sample: sample) {
+                        Image("mg4_control")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 260)
+                            .frame(minHeight: 330, maxHeight: 400)
+                    }
 
                     VStack {
                         HStack {

@@ -5,6 +5,13 @@
 
 ---
 
+### 2027-01-02 · feat/mg4-3d (geliştirme, OTA yayımlanmadı)
+
+- MG4 ve demoda Ayarlar → 3D araç görünümü. Kullanıcının özel MG4-Luxury.mg4 dosyası boyut ve SHA-256 kontrolüyle yerel olarak alınır. Yeniden dağıtım izni doğrulanmadığı için model kaynak ağacına ve IPA’ya eklenmez. Özel fotoğraf ana sayfa ve şarjda önceliklidir. Widget değişmedi.
+- MgtVehicle3D.swift yalnızca görsel durum verisini yerel WKWebView’a aktarır. npm run build:web, tools/vehicle3d içindeki Three.js sahnesini www/vehicle/index.html olarak paketler. Yeni sorgu, komut veya uzak kaynak yok. Hareketsiz sahne sürekli çizilmez. Erişilebilirlikte Hareketi Azalt desteklenir.
+- Sürükle, iki parmakla yakınlaştır, çift dokunarak sıfırla. Klima ve ısıtma efektleri ölçülen durumla çalışır. SoC katmanı şarj ekranındaki pil düğmesinde. Hücre geometrisi ve hava akımı temsilidir. AC 1–3, DC 10–12, bilinmeyen tipte istasyon çizilmez. Fiş takılıysa kapak açık, enerji akışı yalnızca aktif şarjda.
+- Dalın iOS derleme tetikleyicisi sürüm yayımlamaz. main birleştirmesi öncesi cihazda bellek, kaydırma, kamera ve gerçek şarj kodlarını doğrula.
+
 ## 1. Yapay Zeka Devir Teslim ve Güncelleme Protokolü (Zorunlu Kurallar)
 
 Bu projede çalışan **her** yapay zeka (Antigravity/Gemini, Claude, ChatGPT/Codex, Cursor, Copilot vb.) şu kurallara uymak zorundadır:
