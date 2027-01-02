@@ -3,6 +3,9 @@ import SwiftUI
 struct MgtRootView: View {
     @Environment(MgtAppStore.self) private var store
 
+    @StateObject private var vehicleRenderer = VehicleRenderer()
+    @AppStorage("vehicle3D") private var vehicleEnabled = false
+
     var body: some View {
         @Bindable var bindableStore = store
 
@@ -40,6 +43,7 @@ struct MgtRootView: View {
                             }
                         }
                 }
+                .environmentObject(vehicleRenderer)
                 .tint(CarTheme.textPrimary)
                 .transition(.opacity)
             }
@@ -59,6 +63,12 @@ struct MgtRootView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .zIndex(50)
             }
+        }
+        .onChange(of: vehicleEnabled) { _, enabled in
+            if !enabled { vehicleRenderer.reset() }
+        }
+        .onChange(of: store.isSignedIn) { _, signedIn in
+            if !signedIn { vehicleRenderer.reset() }
         }
         .preferredColorScheme(.dark)
         .sheet(item: $bindableStore.activeSheet) { sheet in

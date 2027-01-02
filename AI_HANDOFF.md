@@ -5,6 +5,13 @@
 
 ---
 
+### 2027-01-02 · MG4 ekran geçişleri · fix/mg4-transitions
+
+- 1.3.0’da her hedef yeni WKWebView açıyor ve ilk kareye kadar eski görseli gösteriyordu. MgtRootView artık pencere başına tek VehicleRenderer saklar. Aynı model için dosya okuma, SHA-256 ve geometri çözümü ilk yüklemede gerçekleşir. HD seçimi değişince sahne yeniden kurulur.
+- Geçişte önceki ekran son 3D kareyi korur. Aktif ekran aynı sahneyi devralır. Eski ekranın kapanması yeni ekranı durduramaz. Sahne görünmezken çizim durur. 3D kapatılınca veya oturum sonlandığında kaynaklar bırakılır. 3D açıkken statik görsel yalnızca hata durumunda kullanılır.
+- Kamera ilk çizilebilir karede hareket eder, en kısa açıdan döner ve dikey kadraja uyum sağlar. Klima görünümü tepede kilitlidir. Zemin kenarları siyaha yumuşak geçer. Aynı model dosyası kullanılabilir. SideStore üretim kaydı aşağıdaki 1.3.0 sürümüne aittir.
+- Cihaz doğrulaması için ana ekran, klima, kontrol ve şarj arasında hızlı gidip dönün. Geri kaydırmayı yarıda iptal edin. Modeli değiştirip uygulamayı arka plana alın. Eski stok görsele sıçrama, kapalı kalan model veya klima düğmelerinde kayma olmamalı.
+
 ### 2027-01-02 · MG4 Studio · iOS 1.3.0 (build 27)
 
 - [GitHub Actions](https://github.com/sensoyg/mg_takip_ios/actions/runs/53286154218) ikinci denemede tamamlandı. İlk denemede GitHub paket yükleme servisi zaman aşımına uğradı. SideStore kaynağı `docs/source.json` güncellendi. Yayımlanan `MG-Takip-iOS-1.3.0-b27.ipa` yeniden indirildi. Boyut (8.937.301 bayt), SHA-256, ZIP bütünlüğü, uygulama ve widget sürümleri ve gömülü 3D sahne doğrulandı.

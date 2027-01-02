@@ -106,7 +106,8 @@ struct VehiclePanel<Fallback: View>: View {
     @AppStorage("vehiclePaint") private var paint = "#101115"
     @AppStorage("vehicleRims") private var rims = 0
     @State private var visible = false
-    @State private var ready = false
+    @EnvironmentObject private var renderer: VehicleRenderer
+    private var ready: Bool { renderer.status == .ready }
     @State private var battery = false
     let page: VehiclePage
     let sample: MgtSample?
@@ -130,14 +131,14 @@ struct VehiclePanel<Fallback: View>: View {
         Group {
             if enabled && (store.currentVehicle?.isMg4Series == true || store.currentVehicle?.isDemo == true) {
                 ZStack {
-                    if !ready { fallback() }
+                    Color.black
                     if visible {
-                        VehicleCanvas(state: state, ready: $ready)
+                        VehicleCanvas(renderer: renderer, state: state, hd: hd)
                             .id(hd)
-                            .opacity(ready ? 1 : 0.01)
                             .allowsHitTesting(ready && page != .climate)
                             .accessibilityHidden(true)
                     }
+                    if renderer.status == .failed { fallback() }
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: page == .control ? 370 : page == .climate ? 300 : 205)
@@ -152,86 +153,195 @@ struct VehiclePanel<Fallback: View>: View {
                         .accessibilityLabel(battery ? "Araca dön" : "Batarya doluluğunu göster")
                     }
                 }
-                .padding(.bottom, ready && climateControls != nil ? 60 : 0)
-                .overlay(alignment: .bottom) { if ready { climateControls } }
-                .onChange(of: hd) { _, _ in ready = false }
+                .padding(.bottom, renderer.status != .failed && climateControls != nil ? 60 : 0)
+                .overlay(alignment: .bottom) { if renderer.status != .failed { climateControls } }
                 .onAppear { visible = true }
-                .onDisappear { visible = false; ready = false }
+                .onDisappear { visible = false }
             } else { fallback() }
         }
     }
 }
 
+// Each navigation destination owns a lightweight host. The window owns one
+// renderer, so switching panels never decodes the same mesh a second time.
 private struct VehicleCanvas: UIViewRepresentable {
+    let renderer: VehicleRenderer
     let state: SceneState
-    @Binding var ready: Bool
+    let hd: Bool
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> VehicleHost {
+        let host = VehicleHost()
+        host.renderer = renderer
+        renderer.attach(host, state: state, hd: hd)
+        return host
+    }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func updateUIView(_ host: VehicleHost, context: Context) {
+        renderer.update(host, state: state)
+    }
+
+    static func dismantleUIView(_ host: VehicleHost, coordinator: ()) {
+        host.renderer?.detach(host)
+    }
+}
+
+private final class VehicleHost: UIView {
+    weak var renderer: VehicleRenderer?
+    weak var previous: VehicleHost?
+    var state: SceneState?
+    var still: UIView?
+}
+
+@MainActor
+final class VehicleRenderer: NSObject, ObservableObject, WKNavigationDelegate {
+    enum Status { case loading, ready, failed }
+    @Published private(set) var status: Status = .loading
+    private weak var owner: VehicleHost?
+    private var web: WKWebView?
+    private var loaded = false
+    private var sent: SceneState?
+    private var modelHD: Bool?
+    private var timeout: Task<Void, Never>?
+
+    // WKUserContentController retains its handlers. Keep the reverse link weak.
+    @MainActor private final class Messages: NSObject, WKScriptMessageHandler {
+        weak var renderer: VehicleRenderer?
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let renderer, let view = message.webView, renderer.web === view else { return }
+            renderer.timeout?.cancel()
+            renderer.status = message.name == "vehicleReady" ? .ready : .failed
+        }
+    }
+
+    fileprivate func attach(_ host: VehicleHost, state: SceneState, hd: Bool) {
+        host.state = state
+        if modelHD != hd || status == .failed {
+            discard()
+            modelHD = hd
+        }
+        if let previous = owner, let web, status == .ready {
+            // Keep the outgoing native transition populated with the last
+            // rendered frame, never the unrelated catalog illustration.
+            if let still = web.snapshotView(afterScreenUpdates: false) {
+                still.frame = previous.bounds
+                still.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                previous.addSubview(still)
+                previous.still = still
+            }
+            host.previous = previous
+        }
+        owner = host
+        if web == nil { load() }
+        mount(host)
+    }
+
+    private func mount(_ host: VehicleHost) {
+        guard let web, let state = host.state else { return }
+        host.still?.removeFromSuperview()
+        host.still = nil
+        web.frame = host.bounds
+        web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.addSubview(web)
+        update(host, state: state)
+    }
+
+    fileprivate func detach(_ host: VehicleHost) {
+        host.still?.removeFromSuperview()
+        host.still = nil
+        host.state = nil
+        guard owner === host else { return }
+        // A cancelled back gesture can restore the previous visible host.
+        if let previous = host.previous, previous.state != nil {
+            owner = previous
+            mount(previous)
+            return
+        }
+        owner = nil
+        sent = nil
+        web?.evaluateJavaScript("window.mgPause?.()", completionHandler: nil)
+        web?.removeFromSuperview()
+    }
+
+    private func load() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        let messages = Messages()
+        messages.renderer = self
         for name in ["vehicleReady", "vehicleError"] {
-            config.userContentController.add(context.coordinator, name: name)
+            config.userContentController.add(messages, name: name)
         }
         let view = WKWebView(frame: .zero, configuration: config)
-        view.navigationDelegate = context.coordinator
+        web = view
+        view.navigationDelegate = self
         view.scrollView.isScrollEnabled = false
         view.scrollView.pinchGestureRecognizer?.isEnabled = false
         view.isOpaque = false
-        view.backgroundColor = .clear
+        view.backgroundColor = .black
+        timeout = Task { @MainActor [weak self, weak view] in
+            guard let view, self?.web === view, !Task.isCancelled else { return }
+            self?.status = .loading
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            if self?.web === view && self?.owner != nil && self?.status == .loading {
+                self?.status = .failed
+            }
+        }
         if let file = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "public/vehicle") {
             view.loadFileURL(file, allowingReadAccessTo: file.deletingLastPathComponent())
         }
-        return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {
-        context.coordinator.parent = self
-        context.coordinator.sync(view)
-    }
-
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        view.configuration.userContentController.removeAllScriptMessageHandlers()
-        view.navigationDelegate = nil
-        view.stopLoading()
-        view.evaluateJavaScript("window.mgPause?.()", completionHandler: nil)
-    }
-
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        static var lastPage = ""
-        var parent: VehicleCanvas
-        var loaded = false
-        var sent: SceneState?
-        init(_ parent: VehicleCanvas) { self.parent = parent }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard let data = try? ModelFile.checked(ModelFile.url) else { return }
-            webView.callAsyncJavaScript("window.mgLoad(encoded)", arguments: ["encoded": data.base64EncodedString()],
-                                        in: nil, in: .page) { [weak self, weak webView] result in
-                guard case .success = result, let self, let webView else { return }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard web === webView else { return }
+        Task { @MainActor [weak self, weak webView] in
+            let encoded = await Task.detached(priority: .userInitiated) {
+                try? ModelFile.checked(ModelFile.url).base64EncodedString()
+            }.value
+            guard let self, let webView, self.web === webView else { return }
+            guard let encoded else { self.status = .failed; return }
+            webView.callAsyncJavaScript("window.mgLoad(encoded)", arguments: ["encoded": encoded],
+                                       in: nil, in: .page) { [weak self, weak webView] result in
+                guard let self, let webView, self.web === webView else { return }
+                guard case .success = result else { self.status = .failed; return }
                 self.loaded = true
-                self.sync(webView)
+                if let host = self.owner, let state = host.state {
+                    self.update(host, state: state)
+                }
             }
         }
+    }
 
-        func sync(_ view: WKWebView) {
-            let state = parent.state
-            guard loaded, sent != state, let data = try? JSONEncoder().encode(state),
-                  let value = try? JSONSerialization.jsonObject(with: data) else { return }
-            sent = state
-            view.callAsyncJavaScript("window.mgSet(value, previous)", arguments: ["value": value, "previous": Self.lastPage],
-                                     in: nil, in: .page, completionHandler: nil)
-            if state.active { Self.lastPage = state.page }
+    fileprivate func update(_ host: VehicleHost, state: SceneState) {
+        host.state = state
+        guard owner === host, loaded, let web, sent != state,
+              let data = try? JSONEncoder().encode(state),
+              let value = try? JSONSerialization.jsonObject(with: data) else { return }
+        sent = state
+        web.callAsyncJavaScript("window.mgSet(value)", arguments: ["value": value],
+                                in: nil, in: .page) { [weak self, weak web] result in
+            guard let self, let web, self.web === web else { return }
+            if case .failure = result { self.status = .failed }
         }
+    }
 
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            parent.ready = message.name == "vehicleReady"
-        }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard web === webView else { return }
+        status = .failed
+        loaded = false
+    }
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            parent.ready = false
-            loaded = false
-        }
+    private func discard() {
+        timeout?.cancel()
+        web?.navigationDelegate = nil
+        web?.stopLoading()
+        web?.removeFromSuperview()
+        web = nil
+        sent = nil
+        loaded = false
+        owner = nil
+    }
+
+    func reset() {
+        discard()
+        status = .loading
     }
 }

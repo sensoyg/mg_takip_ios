@@ -472,6 +472,7 @@ let state = {},
   pose = null,
   startPose,
   to,
+  startOnFrame = false,
   started = 0,
   until = 0;
 
@@ -532,12 +533,13 @@ function schedule() {
 }
 function move(next, instant = false) {
   startPose = (pose || next).slice();
-  if (state.page === "climate") {
-    startPose[0] = Math.atan2(Math.sin(startPose[0]), Math.cos(startPose[0]));
-  }
+  // Use the shortest orbit after a manual spin, even after several turns.
+  const delta = startPose[0] - next[0];
+  startPose[0] = next[0] + Math.atan2(Math.sin(delta), Math.cos(delta));
   to = next;
   started = performance.now();
   until = started + (instant || state.reduce ? 0 : 710);
+  startOnFrame = until !== started;
   if (until === started) {
     pose = next;
     until = 0;
@@ -556,6 +558,13 @@ function frame(now) {
     return;
   const moving = until > 0;
   if (moving) {
+    // Reattaching a WKWebView may delay the first frame. Do not skip the
+    // beginning of the camera move while the host is offscreen.
+    if (startOnFrame) {
+      started = now;
+      until = started + 710;
+      startOnFrame = false;
+    }
     const f = Math.min(1, Math.max(0, (now - started) / (until - started))),
       k = f * f * (3 - 2 * f);
     pose = to.map((a, i) => startPose[i] + (a - startPose[i]) * k);
@@ -595,12 +604,24 @@ function frame(now) {
   const [angle, tilt, size, x, y, z] = pose,
     aspect = canvas.clientWidth / Math.max(canvas.clientHeight, 1);
   const top = state.page === "control" || state.page === "climate";
-  const h = top
+  let h = top
     ? Math.max(size, (size * 0.49) / aspect)
     : Math.max(
         size / aspect,
         size * (state.page === "battery" ? 0.74 : state.plugged ? 0.54 : 0.56),
       );
+  // Keep both lower and overhead poses in frame while changing aspect ratio.
+  if (moving) {
+    const overhead = Math.sin(tilt) ** 2;
+    const fit = Math.max(
+      size * (0.55 + 0.45 * overhead),
+      (size * (1 - 0.51 * overhead)) / aspect,
+    );
+    const progress = until
+      ? Math.min(1, Math.max(0, (now - started) / 710))
+      : 1;
+    h += (fit - h) * (1 - progress * progress * (3 - 2 * progress));
+  }
   camera.left = (-h * aspect) / 2;
   camera.right = -camera.left;
   camera.top = h / 2;
@@ -654,7 +675,7 @@ window.mgSet = (value, prev) => {
   state = value;
   active = value.active;
   setMaterials();
-  if (reset || !pose) {
+  if (reset || !pose || (until && state.reduce)) {
     if (!pose && prev && prev !== state.page) pose = preset(prev);
     move(preset(state.page), !pose);
   }
