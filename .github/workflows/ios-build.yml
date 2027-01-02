@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - fix/mg4-transitions
     paths-ignore:
       - "server/**"
       - ".github/workflows/server-checks.yml"
