@@ -28,14 +28,14 @@ Bu projede çalışan **her** yapay zeka (Antigravity/Gemini, Claude, ChatGPT/Co
 
 | Bileşen | Depo / Dizin | Güncel Sürüm | Referans Commit | Teknoloji | Dağıtım |
 | --- | --- | --- | --- | --- | --- |
-| **Öz-Sunucu (Self-Hosted)** | `sensoyg/mg_takip_ios` → `server/` | **`v1.2.2`** | `09b21db` | FastAPI + WebSocket (`live_hub`) + SQLite (WAL) + Caddy 2 + Docker Compose | Oracle Cloud Always Free `VM.Standard.E2.1.Micro` (Oracle Linux 9, `eu-amsterdam-1`, 1 GB RAM + 2 GB `/swapfile`) |
-| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.2.2 (build 22)** | `09b21db` (`docs/source.json`: `68939ec`) | Native SwiftUI + iOS 26 Liquid Glass + `URLSessionWebSocketTask` + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
-| **Araç İçi Android (AAOS 9)** | `sensoyg/MG4Control_modified` | **v2.7.3.2 (`versionCode = 31`)** | `33cc8340` (tag `v2.7.3.2`) | Kotlin/Android (`minSdk 28`, `targetSdk 34`, `online` + `offline` flavor, `okhttp:4.12.0` yalnız `online`) — `SliDeeN/MG4Control` fork'u | GitHub Actions (`release.yml`, AOSP platform imzası v1+v2+v3) → fork-only OTA |
+| **Öz-Sunucu (Self-Hosted)** | `sensoyg/mg_takip_ios` → `server/` | **`v1.2.3`** | `58189b3` | FastAPI + WebSocket (`live_hub`) + SQLite (WAL) + Caddy 2 + Docker Compose | Oracle Cloud Always Free `VM.Standard.E2.1.Micro` (Oracle Linux 9, `eu-amsterdam-1`, 1 GB RAM + 2 GB `/swapfile`) |
+| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.2.3 (build 23)** | `bf3be5b` (`docs/source.json`: `4672fb3`) | Native SwiftUI + iOS 26 Liquid Glass + `URLSessionWebSocketTask` + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
+| **Araç İçi Android (AAOS 9)** | `sensoyg/MG4Control_modified` | **v2.7.3.3 (`versionCode = 32`)** | `8c2bf69f` (tag `v2.7.3.3`) | Kotlin/Android (`minSdk 28`, `targetSdk 34`, `online` + `offline` flavor, `okhttp:4.12.0` yalnız `online`) — `SliDeeN/MG4Control` fork'u | GitHub Actions (`release.yml`, AOSP platform imzası v1+v2+v3) → fork-only OTA |
 
 - **SideStore / AltStore Kaynak URL'i:** `https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/source.json`
 - **iOS Paket Kimlikleri:** `com.mgtakip.app` + `com.mgtakip.app.widget` (ücretsiz Apple ID'deki 3 App ID sınırına sığması için **toplam 2 App ID**)
-- **iOS Sürüm Dosyaları:** `package.json` (`"version": "1.2.2"`), `ios/App/project.yml` (`MARKETING_VERSION: "1.2.2"`). CI build numarasını otomatik artırır.
-- **MG4Control Sürüm Dosyası:** `MG4Control_modified/app/build.gradle.kts` (`versionCode = 31`, `versionName = "2.7.3.2"`).
+- **iOS Sürüm Dosyaları:** `package.json` (`"version": "1.2.3"`), `ios/App/project.yml` (`MARKETING_VERSION: "1.2.3"`). CI build numarasını otomatik artırır.
+- **MG4Control Sürüm Dosyası:** `MG4Control_modified/app/build.gradle.kts` (`versionCode = 32`, `versionName = "2.7.3.3"`).
 
 ---
 
@@ -103,7 +103,7 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
 - `server/app/telemetry.py` — MG4Control 1 Hz batch/history alımı, artımlı `session_rollups` (`_rollup`), `samples` 1 dk kovaları (`db.merge_minute`), AC şarj birleştirme, `READY` sürüş sürekliliği, çakışma tekilleştirme, `reconcile_fragmented_sessions()`, `sanitize_mislabelled_batt_temp()`, düzeltilmiş `downsample_lttb()` ve iSmart uyku boşluğu birleştirmeli `get_charge_detail()`
 - `server/app/cost.py` — AC/DC tarife ve yolculuk başlangıç anına (`at_ms`) kadar tamamlanan son 10 geçerli şarja (`cost_override = 1` dâhil) göre dinamik maliyet (`TL/kWh`)
 - `server/app/poller.py` — 12V dostu adaptif SAIC sorgulayıcı (`mg4controlConnected` iken sorgu atlanır), `dataPaused`, `nextPollAt`, kademeli komut sonrası doğrulama sorguları `(6s, 15s, 26s)`, günlük otomatik yedek
-- `server/app/main.py` — FastAPI `1.2.2` uygulaması, kimlik doğrulama, tüm REST + WebSocket uç noktaları, hafif `GET /api/v1/widget`, çift yönlü `POST /api/ingest/mg4control/pricing-sync`, katı komut parametre doğrulaması (`_validate_and_normalize_command_payload`), başlangıçta `reconcile_fragmented_sessions()`, `sanitize_vhal_placeholder_tyres()` ve tek seferlik `sanitize_mislabelled_batt_temp()`, ayrıca eski `MG4Control <= 2.7.3.0` bağlantılarında HTTP/WS `battTempC` süzme
+- `server/app/main.py` — FastAPI `1.2.3` uygulaması, kimlik doğrulama, tüm REST + WebSocket uç noktaları, hafif `GET /api/v1/widget`, çift yönlü `POST /api/ingest/mg4control/pricing-sync`, katı komut parametre doğrulaması (`_validate_and_normalize_command_payload`), başlangıçta `reconcile_fragmented_sessions()`, `sanitize_vhal_placeholder_tyres()` ve tek seferlik `sanitize_mislabelled_batt_temp()`, ayrıca eski `MG4Control <= 2.7.3.0` bağlantılarında HTTP/WS `battTempC` süzme
 - `server/app/web/{index.html,app.js,styles.css}` — OLED monokrom web paneli (`WS /api/v1/live/ws` canlı akış, `Şarjda Sorgu (dk)` ayarı ve SoC gruplamalı `binChargePointsBySoc` şarj eğrisi dâhil)
 - `server/{Dockerfile,docker-compose.yml,Caddyfile,.env.example,requirements.txt,README.md}` — Konteyner ve Caddy otomatik HTTPS yapılandırması
 
@@ -127,7 +127,7 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
 | `MGT_DISABLE_BACKGROUND` | `0` | `1` ise arka plan polling ve yedek döngüleri kapanır |
 | `MGT_DUCKDNS_SUBDOMAIN` / `MGT_DUCKDNS_TOKEN` | `""` | Yalnızca `--profile duckdns` kullanılırsa |
 
-### SQLite Şeması (`server/app/db.py` — 10 Tablo, WAL Modu)
+### SQLite Şeması (`server/app/db.py` — 11 Tablo, WAL Modu)
 1. `users` (`id`, `email`, `password_hash`, `is_admin`, `created_at`)
 2. `sessions` (`token_hash`, `user_id`, `name`, `created_at`, `last_used_at`)
 3. `device_keys` (`id`, `label`, `key_prefix`, `key_hash`, `vin`, `created_at`, `last_used_at`, `revoked`) — yalnızca `/api/ingest/mg4control/*` yazma ve WS yetkisi
@@ -138,11 +138,13 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
 8. `trips` (`id`, `vin`, `source`, `start_ts`, `end_ts`, `distance_km`, `duration_s`, `start_soc`, `end_soc`, `consumed_kwh`, `regen_kwh`, `net_kwh`, `avg_kwh_per_100km`, `max_speed_kmh`, `avg_speed_kmh`, `ascent_m`, `descent_m`, `start_lat`, `start_lon`, `end_lat`, `end_lon`, `cost_try`, `unit_price_try`, `cost_source`, `outside_temp_avg_c`, `batt_temp_avg_c`, `soh_pct`, `profile_name`, `point_count`, `updated_at`)
 9. `charges` (`id`, `vin`, `source`, `start_ts`, `end_ts`, `is_dc`, `start_soc`, `end_soc`, `peak_kw`, `avg_kw`, `energy_kwh`, `duration_s`, `lat`, `lon`, `batt_temp_start_c`, `batt_temp_end_c`, `batt_temp_max_c`, `outside_temp_c`, `cost_try`, `unit_price_try`, `cost_override`, `cost_updated_at`, `currency`, `soh_pct`, `point_count`, `updated_at`)
 10. `telemetry_1hz` (`vin`, `ts`, `trip_id`, `charge_id`, `lat`, `lon`, `heading`, `altitude_m`, `speed_kmh`, `power_kw`, `soc`, `range_km`, `odometer_km`, `voltage_v`, `current_a`, `batt_temp_c`, `outside_temp_c`, `inside_temp_c`, `consumed_kwh`, `regen_kwh`, `soh_pct`, `tyre_{fl,fr,rl,rr}_bar`, `tyre_{fl,fr,rl,rr}_temp_c`, `charging`, `is_dc`, `drive_mode`, `regen_level`, `hvac_setpoint_c`, `ready`, `ready_session_id`, PK `(vin, ts)`)
+11. `pending_destinations` (vin, request_id, url, expires_at) — VIN başına en fazla bir bağlantı. Zaman aşımı sonraki teslim kontrolünde uygulanır.
     - İndeksler: `idx_samples_ts`, `idx_samples_revision` (UNIQUE), `idx_trips_vin_start`, `idx_charges_vin_start`, `idx_t1hz_trip`, `idx_t1hz_charge`, `idx_t1hz_ready_session`, `idx_t1hz_ready_latest`
     - `_migrate_schema()` her açılışta idempotent olarak `vehicles.capabilities_json`, `telemetry_1hz.ready`, `telemetry_1hz.ready_session_id`, `samples.revision`, `charges.cost_updated_at` sütunlarını ve indekslerini ekler.
 
 ### HTTP & WebSocket API Uç Noktaları (`server/app/main.py`)
-- **Sağlık:** `GET /healthz` (`version: "1.2.2"`)
+- **Sağlık:** `GET /healthz` (`version: "1.2.3"`)
+- **Send to MG** — `POST /api/v1/vehicles/{vin}/destination` (Bearer, JSON url). Kabul yalnızca sunucu kaydını doğrular. DiPlay teslimi için ayrı WebSocket onayı beklenir.
 - **Mobil & Oturum:** `POST /api/mobile/login`, `POST /api/mobile/register`, `POST /api/v1/logout` (aktif WS oturumlarını da kapatır), `GET /api/mobile/sync` (`order=revision` ile `r:<rev>` imleci destekler; eski istemciler için zaman imleci korunur), `POST /api/mobile/action` (katı parametre doğrulaması → geçersiz/boşluklu/çelişkili girdide HTTP `400 invalid_param`; desteklenen komutlarda bağlıysa önce MG4Control WS'ye `requestId` ile yönlendirir, `5 sn` — `heated_seats` için `10 sn` — bekler; offline/kopma/zaman aşımında otomatik SAIC iSmart'a düşer; araç açık nedenle reddederse iSmart'a düşmez)
 - **MG4Control Ingest (`X-Device-Key`):** `GET /api/ingest/mg4control/ping`, `POST /api/ingest/mg4control/batch`, `POST /api/ingest/mg4control/history` (boş `points` ile maliyet-override güncellemeleri `IndexError` olmadan çalışır), **`POST /api/ingest/mg4control/pricing-sync`** (çift yönlü LWW tarife ve oturum bazlı birim fiyat eşitleme; `updatedAt <= 0` varsayılan Avrupa değerlerini reddeder), **`WS /api/ingest/mg4control/ws`** (izleyici odaklı `stream` kontrolü, 1 Hz `live_frame`, `command`/`command_result` RPC, **`pricing_sync`** anlık push, `ping`/`pong`)
 - **Canlı İzleyici Akışı (Bearer token):** **`WS /api/v1/live/ws`** (ilk mesaj `{"type":"auth","token":...,"vin":...}` — URL query'de token taşınmaz; `status`, 1 Hz `live_frame` ve **`pricing_updated`** yayını)
@@ -176,7 +178,7 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
 ## 6. iOS Uygulaması & WidgetKit Mimarisi (`ios/App/`)
 
 ### Hedefler ve Giriş Akışı
-- **Proje Üretimi:** `ios/App/project.yml` (XcodeGen; minimum iOS `17.0`, `SWIFT_VERSION: "5.0"`, `SWIFT_STRICT_CONCURRENCY: minimal`, `MARKETING_VERSION: "1.2.2"`).
+- **Proje Üretimi:** `ios/App/project.yml` (XcodeGen; minimum iOS `17.0`, `SWIFT_VERSION: "5.0"`, `SWIFT_STRICT_CONCURRENCY: minimal`, `MARKETING_VERSION: "1.2.3"`).
 - **Hedefler:** `App` (`com.mgtakip.app`) + gömülü `MgtWidgetExtension` (`com.mgtakip.app.widget`).
 - **Giriş:** `ios/App/App/App.swift` (`MgtTakipApp`) → `@State private var store = MgtAppStore()`, `scenePhase == .active` iken `onAppBecameActive()` ve canlı WebSocket bağlantısı (`MgtLiveStreamClient`), `.background` iken WS kapatma + `AppDelegate.scheduleNextRefresh(isCharging: store.currentSample?.isCharging == true)`, `mgtakip://` derin bağlantı yönlendirmesi. (Demo modu `v1.1.5` ile tamamen kaldırıldı.)
 - **Kök Görünüm:** `ios/App/App/Views/MgtRootView.swift` (`NavigationStack`, `MgtRoute` enum: `control`, `climate`, `charge`, `location`, `tripsHistory`, `drive`, `batteryReports`, `charts`, `schedule`, `settings`; üst bildirim bandı `MgtCommandStatusBanner` / `MgtToastBanner`; sheet'ler: `vehicleInfo`, `setup`, `privacy`, `legacyWeb`).
@@ -222,10 +224,10 @@ Tüm kurallar `GEMINI.md` ve `ios/App/SharedCore/CarTheme.swift` ile zorunlu kı
 ## 7. Araç İçi `MG4Control_modified` Fork'u (`sensoyg/MG4Control_modified`)
 
 - **Temel:** `SliDeeN/MG4Control` fork'u, `applicationId = "com.mg4.control"`, `minSdk = 28` (AAOS 9), `targetSdk = 34`, flavor'lar: `online` ve `offline`.
-- **Güncel Sürüm:** `v2.7.3.2` (`versionCode = 31`, commit `33cc8340`, tag `v2.7.3.2`).
+- **Güncel Sürüm:** `v2.7.3.3` (`versionCode = 32`, commit `32ea278e`, tag `v2.7.3.3`).
 - **`cloudsync/` Paketi (`app/src/main/java/com/mg4/control/cloudsync/` + flavor kaynakları):**
   - `CloudSyncConfig.kt` — Sunucu URL'i, `X-Device-Key` (yalnızca yazma yetkili), VIN, gönderim aralığı (`15s` / `30s` / `60s`), **`allowRemoteCommands`** (varsayılan `true`)
-  - `CloudSyncProtocol.kt` — `PROTOCOL_VERSION = "2.7.3.2"`, WebSocket mesaj şeması (`hello`, `stream`, `live_frame`, `command`, `command_result`, **`pricing_sync`**, `ping`/`pong`), `buildPricingSyncRequestJson`, `parsePricingSyncResponse` (saf Kotlin + `org.json`, sıfır OkHttp/Gson), `evaluateCommandSafety()` ve `parseAcCurrentCode()`
+  - `CloudSyncProtocol.kt` — `PROTOCOL_VERSION = "2.7.3.3"`, WebSocket mesaj şeması (`hello`, `stream`, `live_frame`, `command`, `command_result`, **`pricing_sync`, `destination`, `destination_ack`**, `ping`/`pong`), `buildPricingSyncRequestJson`, `parsePricingSyncResponse` (saf Kotlin + `org.json`, sıfır OkHttp/Gson), `evaluateCommandSafety()` ve `parseAcCurrentCode()`
   - `CloudSyncLiveCollector.kt` — 1 Hz tam VHAL canlı kare toplayıcı ve uzaktan komut yürütücü (`heated_seats` çift paralel koltuk yazımı)
   - `src/online/.../CloudSyncWsClient.kt` — **`com.squareup.okhttp3:okhttp:4.12.0`** yalnızca `onlineImplementation` olarak ekli; kalıcı WS, `X-Device-Key` başlığı (loglarda maskeli), exponential backoff
   - `src/offline/.../CloudSyncWsClient.kt` — Sıfır ek bağımlılıklı no-op eşdeğer (`offline` APK boyutu ve izolasyonu korunur)
@@ -395,7 +397,10 @@ PY
   - **Doğrulama:** `pytest server/tests -v` **92 passed**, `npm run typecheck && npm test` **5 dosya, 16 passed**, araç PNG RGBA/alpha **4/4**, gizlilik taraması temiz. `MG4Control_modified` `online` + `offline` derlemeleri yerel geçti (Maven Central HTTP 429 nedeniyle tam Robolectric testleri CI'da çalıştırıldı).
   - **CI doğrulama (5/5 yeşil):** `Server Checks` (`53222955611`), `Build MG Takip iOS IPA` (`53222955533`, `web-checks` 24s + `build-ios` 6m58s, `MG-Takip-iOS-1.2.2-b22.ipa` 8.730.209 B, `sha256:64e9349b6f6302d6e2c1b0b9ea060a4c96a56951500673eb129a662744d5b52b`, HTTP/2 200), `MG4Control` `Security` (`53223061926`, 1m8s), `Tests` (`53223061956`, 11m35s — yeniden denemede yeşil; ilk koşumda ilgisiz `FloatingButtonsPageTest.kt:356` dalgalanması), `Release v2.7.3.2` (`53225677566`, 9m25s, `MG4Control-online-2.7.3.2.apk` 9.721.800 B `sha256:55907ebd235324d65668152fad8586523573093e56a8a87b03b2102aad64a917` & `MG4Control-secure-2.7.3.2-offline.apk` 9.328.644 B `sha256:139cc1f3394bf80b5817a020842653261f0ae4857d3179a4a484bfbd5521aa98`, HTTP/2 200, v1+v2+v3).
 
----
+- **2027-01-02 — Send to MG**. Sunucu 1.2.3 (`58189b3`), iOS 1.2.3 build 23 (`bf3be5b`, SideStore `4672fb3`), MG4Control 2.7.3.3 kod 32 (`8c2bf69f`). DiPlay güncellemesi gerekmiyor.
+  - Server Checks 53229586093, iOS 53229044489, Android Tests 53230467099, Security 53230466974 ve Release 53230486987 başarılı. IPA, widget ve MG’ye Gönder AppIntent doğrulandı. SideStore SHA-256 özeti indirilen 8.735.932 baytlık dosyayla aynı.
+  - Android lint için sadece 127.0.0.1 alanında includeSubdomains=false belirtildi. Tek seferlik release/send-to-mg-2.7.3.3 dalındaki akış main ile eşleşen 8c2bf69f sürümünü derleyip etiketledi. Normal tag yayın akışı main üzerinde değişmedi. İki APK da HTTP 200 ile indirildi. SHA-256 ve v1/v2/v3 imzaları doğrulandı, sertifika 2.7.3.2 ile aynı. Send to MG için online APK kullanılır.
+  - Araçta fiziksel test ve kullanıcının sunucu dağıtımı bekleniyor.
 
 ## 13. Sonraki Adımlar / Açık Bekleyen İşler
 
