@@ -23,6 +23,16 @@
       ],
       "versions": [
         {
+          "version": "1.2.3",
+          "buildVersion": "23",
+          "date": "2027-01-02T01:32:07.437Z",
+          "localizedDescription": "v1.2.3 (build 23 · bf3be5b): release: MG Takip 1.2.3 — farklı ağlardan MG’ye konum gönderme",
+          "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.2.3-b23.ipa",
+          "size": 8735932,
+          "sha256": "2d2b57d296829a25f1ec3086e1d97d549aa5b91459097448d965206edef54979",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.2.2",
           "buildVersion": "22",
           "date": "2027-01-02T00:35:34.741Z",
@@ -41,16 +51,6 @@
           "size": 8724191,
           "sha256": "b8f283bf130b1591c5961424be682ec4bc0192995da5f310df4e64e879cf154a",
           "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.2.0",
-          "buildVersion": "20",
-          "date": "2027-01-01T21:21:56.410Z",
-          "localizedDescription": "v1.2.0 (build 20 · 3f2f890): feat: add viewer-driven 1Hz MG4Control live stream, server-routed VHAL commands and live map tracking (v1.2.0)",
-          "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.2.0-b20.ipa",
-          "size": 8641007,
-          "sha256": "c1835979f13139711f0c889ed33aa5ee884ed8f9bcac80cbbf09844eb593ff7f",
-          "minOSVersion": "17.0"
         }
       ],
       "appPermissions": {
@@ -61,13 +61,13 @@
           "NSLocationWhenInUseUsageDescription": "Haritada aracınıza olan mesafenizi ve yürüyüş yönünüzü göstermek için konumunuza erişilir."
         }
       },
-      "version": "1.2.2",
-      "buildVersion": "22",
-      "versionDate": "2027-01-02T00:35:34.741Z",
-      "versionDescription": "v1.2.2 (build 22 · 09b21db): feat: v1.2.2 adaptive charging refresh, live compass pointer & LWW pricing sync",
-      "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.2.2-b22.ipa",
-      "size": 8730209,
-      "sha256": "64e9349b6f6302d6e2c1b0b9ea060a4c96a56951500673eb129a662744d5b52b"
+      "version": "1.2.3",
+      "buildVersion": "23",
+      "versionDate": "2027-01-02T01:32:07.437Z",
+      "versionDescription": "v1.2.3 (build 23 · bf3be5b): release: MG Takip 1.2.3 — farklı ağlardan MG’ye konum gönderme",
+      "downloadURL": "https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.2.3-b23.ipa",
+      "size": 8735932,
+      "sha256": "2d2b57d296829a25f1ec3086e1d97d549aa5b91459097448d965206edef54979"
     }
   ],
   "news": []
