@@ -197,7 +197,7 @@ private struct VehicleCanvas: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard let data = try? ModelFile.checked(ModelFile.url) else { return }
             webView.callAsyncJavaScript("window.mgLoad(encoded)", arguments: ["encoded": data.base64EncodedString()],
-                                        in: nil, contentWorld: .page) { [weak self, weak webView] result in
+                                        in: nil, in: .page) { [weak self, weak webView] result in
                 guard case .success = result, let self, let webView else { return }
                 self.loaded = true
                 self.sync(webView)
@@ -210,7 +210,7 @@ private struct VehicleCanvas: UIViewRepresentable {
                   let value = try? JSONSerialization.jsonObject(with: data) else { return }
             sent = state
             view.callAsyncJavaScript("window.mgSet(value, previous)", arguments: ["value": value, "previous": Self.lastPage],
-                                     in: nil, contentWorld: .page, completionHandler: nil)
+                                     in: nil, in: .page, completionHandler: nil)
             if state.active { Self.lastPage = state.page }
         }
 

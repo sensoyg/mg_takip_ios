@@ -11,6 +11,7 @@
 - MgtVehicle3D.swift yalnızca görsel durum verisini yerel WKWebView’a aktarır. npm run build:web, tools/vehicle3d içindeki Three.js sahnesini www/vehicle/index.html olarak paketler. Yeni sorgu, komut veya uzak kaynak yok. Hareketsiz sahne sürekli çizilmez. Erişilebilirlikte Hareketi Azalt desteklenir.
 - Sürükle, iki parmakla yakınlaştır, çift dokunarak sıfırla. Klima ve ısıtma efektleri ölçülen durumla çalışır. SoC katmanı şarj ekranındaki pil düğmesinde. Hücre geometrisi ve hava akımı temsilidir. AC 1–3, DC 10–12, bilinmeyen tipte istasyon çizilmez. Fiş takılıysa kapak açık, enerji akışı yalnızca aktif şarjda.
 - Batarya katmanında yüzde etiketi ve aktif şarjda soketten pakete temsili akış bulunur. tests/vehicle3d.test.js ile geometri, şarj ve doluluk durumları sınanır. Yerel doğrulama 19 web, 94 sunucu testi ve altı WebGL görünümünü kapsar.
+- Xcode 26 WebKit çağrısında WKWebView.callAsyncJavaScript için çerçeve ve içerik dünyası etiketleri sırasıyla `in: nil, in: .page` olmalı.
 - Dalın iOS derleme tetikleyicisi sürüm yayımlamaz. main birleştirmesi öncesi cihazda bellek, kaydırma, kamera ve gerçek şarj kodlarını doğrula.
 
 ## 1. Yapay Zeka Devir Teslim ve Güncelleme Protokolü (Zorunlu Kurallar)
