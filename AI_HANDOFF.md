@@ -5,7 +5,10 @@
 
 ---
 
-### 2027-01-02 · iOS 1.3.2 · iSmart, konum ve 3D
+### 2027-01-02 · iOS 1.3.2 (build 30) · iSmart, konum ve 3D
+
+- `fccd83b` için [GitHub Actions](https://github.com/sensoyg/mg_takip_ios/actions/runs/53316672910) IPA derleme ve yüklemeyi tamamladı. Son git bağlantısı zaman aşımına uğradığından iş başarısız görünüyor. Yüklenmiş [MG-Takip-iOS-1.3.2-b30.ipa](https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.3.2-b30.ipa) yeniden indirildi. 8.965.294 bayt, GitHub SHA-256, ZIP bütünlüğü, uygulama ve widget 1.3.2 / 30 ve gömülü sahne doğrulandı. SideStore kaydı aynı paketle tools/update-altstore-source.mjs kullanılarak tamamlandı.
+- Ek yerel entegrasyon testinde MG4Control bağlantısı açıkken 136 dakikalık sensör ve 3 dakikalık kilometre kaydı kullanıldı. Sahte iSmart yanıtlarıyla zorunlu durum ve şarj sorguları, mobile/sync üzerinden yeni konum, cam, el freni, akü, SoC ve durum saati doğrulandı.
 
 - Ana ekran, Kontrol ve Şarj ekranında aşağı çekme ile Konum yenilemesi seçili araç için aynı sorguyu çalıştırır. Sunucuda mevcut mobile/action refresh çağrısı iSmart durum ve şarj verilerini ister, ardından telefon senkronize olur. Yerel modda fetchStatusAndCharging tüm desteklenen ölçümleri kaydeder. Sunucu kurulumu değişmedi.
 - Konum açıldığında GPS yoksa veya beş dakikadan eskiyse, veri toplama duraklatılmadığı sürece o ekran için bir kez sorgulanır. Periyodik sorgu sıklığı değişmedi. GPS alan zamanı ve iSmart durum zamanı dikkate alınır. Önbellekteki tarihsiz GPS yeni kabul edilmez. Kontrol ekranında 15 dakikadan eski ölçümler “Son bilinen” olarak işaretlenir. iSmart eksik veri döndürebilir.
@@ -62,7 +65,7 @@ Bu projede çalışan **her** yapay zeka (Antigravity/Gemini, Claude, ChatGPT/Co
 | Bileşen | Depo / Dizin | Güncel Sürüm | Referans Commit | Teknoloji | Dağıtım |
 | --- | --- | --- | --- | --- | --- |
 | **Öz-Sunucu (Self-Hosted)** | `sensoyg/mg_takip_ios` → `server/` | **`v1.2.3`** | `58189b3` | FastAPI + WebSocket (`live_hub`) + SQLite (WAL) + Caddy 2 + Docker Compose | Oracle Cloud Always Free `VM.Standard.E2.1.Micro` (Oracle Linux 9, `eu-amsterdam-1`, 1 GB RAM + 2 GB `/swapfile`) |
-| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.3.2** | docs/source.json | Native SwiftUI + iOS 26 Liquid Glass + `URLSessionWebSocketTask` + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
+| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.3.2 (build 30)** | `fccd83b` (SideStore kaydı bu sürüm belgesiyle birlikte) | Native SwiftUI + iOS 26 Liquid Glass + `URLSessionWebSocketTask` + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
 | **Araç İçi Android (AAOS 9)** | `sensoyg/MG4Control_modified` | **v2.7.3.3 (`versionCode = 32`)** | `8c2bf69f` (tag `v2.7.3.3`) | Kotlin/Android (`minSdk 28`, `targetSdk 34`, `online` + `offline` flavor, `okhttp:4.12.0` yalnız `online`) — `SliDeeN/MG4Control` fork'u | GitHub Actions (`release.yml`, AOSP platform imzası v1+v2+v3) → fork-only OTA |
 
 - **SideStore / AltStore Kaynak URL'i:** `https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/source.json`
