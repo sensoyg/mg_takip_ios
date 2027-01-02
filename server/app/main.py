@@ -8,6 +8,8 @@ import math
 import re
 import time
 import zlib
+from urllib.parse import urlsplit
+from uuid import uuid4
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -287,6 +289,39 @@ def _resolve_min_trip_km(
     if override is not None:
         return max(0.0, min(50.0, float(override)))
     return float(_get_settings_dict(db, cfg)["minTripDistanceKm"])
+
+
+class Destination(BaseModel):
+    url: str = Field(min_length=1, max_length=4096)
+
+
+def _map_link(url: str) -> bool:
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme != "https" or parsed.username is not None or parsed.port is not None
+                or any(c.isspace() or ord(c) < 32 for c in url) or "\\" in url):
+            return False
+        host = parsed.netloc.lower()
+        if host in {"maps.apple.com", "maps.app.goo.gl", "maps.google.com", "maps.google.com.tr",
+                    "maps.yandex.com", "maps.yandex.ru", "maps.yandex.com.tr"}:
+            return bool(parsed.path.strip("/") or parsed.query)
+        if host in {"yandex.com", "yandex.com.tr", "yandex.ru", "yandex.tr", "yandex.eu",
+                    "yandex.kz", "yandex.by", "yandex.az", "ya.ru"}:
+            return parsed.path.startswith(("/maps/", "/navi/", "/profile/")) or (
+                parsed.path in {"/maps", "/navi"} and bool(parsed.query))
+        if host in {"google.com", "www.google.com", "www.google.com.tr", "google.com.tr", "goo.gl"}:
+            return parsed.path == "/maps" or parsed.path.startswith("/maps/")
+    except ValueError:
+        return False
+    return False
+
+
+async def _deliver_destination(db: Database, hub: LiveHub, vin: str) -> None:
+    db.execute("DELETE FROM pending_destinations WHERE expires_at <= ?", (int(time.time()),))
+    row = db.query_one("SELECT * FROM pending_destinations WHERE vin = ?", (vin,))
+    if row:
+        await hub.push_destination(vin, {"type": "destination", "id": row["request_id"],
+                                         "url": row["url"], "vin": vin})
 
 
 def _resolve_vin(db: Database, requested_vin: str | None) -> str | None:
@@ -1166,6 +1201,12 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                             version=version,
                             allow_remote_commands=allow_cmds if isinstance(allow_cmds, bool) else None,
                         )
+                    conn.accepts_destination = msg.get("acceptsDestination") is True
+                    if conn.accepts_destination and conn.allow_remote_commands:
+                        await _deliver_destination(db, live_hub, conn.vin)
+                elif msg_type == "destination_ack" and conn and conn.accepts_destination:
+                    db.execute("DELETE FROM pending_destinations WHERE vin=? AND request_id=?",
+                               (conn.vin, str(msg.get("id") or "")))
                 elif msg_type == "live_frame":
                     frame_vin = str(msg.get("vin") or "").strip().upper() or active_vin
                     if bound_vin and frame_vin and frame_vin != bound_vin:
@@ -1774,6 +1815,21 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         vin = _resolve_vin(db, None)
         weighted = compute_weighted_energy_price(db, cfg, vin) if vin else get_tariffs(db, cfg)["acPriceTry"]
         return {"ok": True, "settings": _get_settings_dict(db, cfg), "weightedEnergyPriceTry": weighted}
+
+    @app.post("/api/v1/vehicles/{vin}/destination")
+    async def send_destination(
+        vin: str, body: Destination, request: Request, user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, bool]:
+        db = _get_db(request)
+        vin = vin.strip().upper()
+        if not _map_link(body.url):
+            raise HTTPException(status_code=422, detail="Unsupported map URL")
+        if not db.query_one("SELECT 1 FROM vehicles WHERE vin = ?", (vin,)):
+            raise HTTPException(status_code=404, detail="Vehicle not found")
+        db.execute("INSERT OR REPLACE INTO pending_destinations(vin,request_id,url,expires_at) VALUES (?,?,?,?)",
+                   (vin, uuid4().hex, body.url, int(time.time()) + 86400))
+        await _deliver_destination(db, request.app.state.live_hub, vin)
+        return {"ok": True}
 
     @app.patch("/api/v1/vehicles/{vin}")
     async def v1_vehicle_patch(

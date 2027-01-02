@@ -406,3 +406,11 @@ PY
 2. **Widget ve şarj canlı etkinliği:** `v1.2.2` ile bütçe hızlandırmalı otomatik yenileme, gerçek `HH:mm` ölçüm zamanı ve SideInstaller uyumlu dinamik `BGAppRefreshTask` devreye alındı. APNs push güncellemesi hâlâ yapılandırılmamış; cihazda saha doğrulaması bekleniyor.
 3. **İleri Dönem Fikir (Başlanmadı):**
    - BLE dijital anahtar (önce SAIC/MG4 BLE protokolü ve iOS arka plan kısıtları açısından fizibilite değerlendirmesi gerekir).
+
+## Send to MG — 2027-01-02, feat/send-to-mg (henüz yayımlanmadı)
+
+- iPhone ve araç farklı ağlardayken bir harita bağlantısını mevcut DiPlay ABRP hedefine iletir. DiPlay değişmedi. Yerel kestirme çalışmaya devam eder. CarPlay'de navigasyonu otomatik başlatmaz.
+- Sunucu oturumu ile iOS Kestirmeler'de yeni kestirme oluşturun. Paylaşım sayfasında göster seçeneğini açın, giriş türünü URL olarak ayarlayın. MG Takip → MG’ye Gönder eyleminin Harita bağlantısı alanına Kestirme Girişi'ni bağlayın. Ek App ID gerekmez. Kestirmenin yanıtı sunucunun isteği kabul ettiğini bildirir.
+- Yetkili POST /api/v1/vehicles/{vin}/destination gövdesi tek bir url alanıdır. SQLite pending_destinations tablosu her VIN için yalnızca son bağlantıyı saklar. Geçerlilik 24 saat. Süresi geçen satırlar sonraki iletim kontrolünde temizlenir. Harita bağlantısı konum içerir, günlüklerde yazdırmayın.
+- MG4Control online bulut eşitlemesi, uzaktan komut izni ve DiPlay ABRP açık olmalı. WebSocket hello içindeki acceptsDestination ile etkinleşir. Yeni hedefte veya bağlantı kurulduğunda destination gönderilir. Araç 127.0.0.1:8765/abrp-target üzerine form POST yapar. DiPlay kabul edince destination_ack ile sadece eşleşen kayıt silinir. Başlangıçta bağlantı reddedilirse yaklaşık 67 saniye içinde sınırlı yeniden deneme yapılır. Sürekli sorgu yoktur.
+- Sunucu ve iki uygulama birlikte güncellenmeli. Fiziksel test için araç kapalıyken hücresel veriyle iki hedef paylaşın. Açılışta yalnızca sonuncunun rozete işlendiğini, tekrar bağlantıda geri gelmediğini ve yerel kestirmenin çalıştığını kontrol edin.

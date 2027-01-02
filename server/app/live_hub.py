@@ -209,6 +209,7 @@ class VehicleConn:
     device_key_id: str
     connected_at_ms: float
     last_seen_ms: float
+    accepts_destination: bool = False
     stream_enabled: bool = False
     allow_remote_commands: bool = True
     version: str | None = None
@@ -763,6 +764,12 @@ class LiveHub:
             timeout_s,
             allow_nan=allow_nan,
         )
+
+    async def push_destination(self, vin: str, payload: dict[str, Any]) -> bool:
+        conn = self._vehicles.get(vin)
+        if not conn or not conn.accepts_destination or not conn.allow_remote_commands:
+            return False
+        return await self.send_vehicle_json(conn, payload, allow_nan=False)
 
     async def push_pricing_sync(self, payload: dict[str, Any], vin: str | None = None) -> int:
         vin_up = vin.strip().upper() if isinstance(vin, str) and vin.strip() else None

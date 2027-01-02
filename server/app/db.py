@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS kv (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pending_destinations (
+  vin TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS vehicles (
   vin TEXT PRIMARY KEY,
   name TEXT,

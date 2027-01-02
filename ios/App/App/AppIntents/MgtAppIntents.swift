@@ -1,6 +1,25 @@
 import AppIntents
 import Foundation
 
+struct MgtSendDestinationIntent: AppIntent {
+    static var title: LocalizedStringResource = "MG’ye Gönder"
+    static var description = IntentDescription("Paylaşılan harita bağlantısını DiPlay’e iletmek üzere sunucuya gönderir.")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "Harita bağlantısı")
+    var mapURL: URL
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let session = MgtSharedStore.shared.loadSession(), session.mode == "server",
+              !session.demo, !session.vin.isEmpty else {
+            return .result(dialog: "MG Takip’te sunucu hesabına giriş yapın ve aracınızı seçin.")
+        }
+        let client = MgtServerClient(serverUrl: session.effectiveServerUrl, token: session.accountToken)
+        try await client.sendDestination(vin: session.vin, url: mapURL)
+        return .result(dialog: "Hedef MG Takip sunucusuna ulaştı.")
+    }
+}
+
 struct MgtBatteryStatusIntent: AppIntent {
     static var title: LocalizedStringResource = "Pil Durumu"
     static var description = IntentDescription("MG aracınızın güncel şarj ve menzil durumunu söyler.")

@@ -1418,3 +1418,60 @@ def test_legacy_mg4control_batt_temp_stripped_on_ws_and_batch(tmp_path: Path) ->
                 assert row_new["batt_temp_c"] == 22.0
 
 
+
+
+def test_destination_latest_only_and_ack(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        _, auth = _login(client)
+        _, key = _create_device_key(client, auth)
+        db = client.app.state.db
+        db.execute("INSERT OR IGNORE INTO vehicles(vin) VALUES (?)", (VIN,))
+        path = f"/api/v1/vehicles/{VIN}/destination"
+        url = "https://maps.apple.com/?ll=40,30&name=A%20B"
+        assert client.post(path, json={"url": url}).status_code in (401, 403)
+        for bad in ["http://maps.apple.com/", "https://maps.apple.com.evil.test/",
+                    "https://maps.apple.com@localhost/", "https://localhost/", "x" * 4100]:
+            assert client.post(path, headers=auth, json={"url": bad}).status_code == 422
+        def send(link):
+            assert client.post(path, headers=auth, json={"url": link}).json() == {"ok": True}
+        send("https://maps.app.goo.gl/abc")
+        send(url)
+        with client.websocket_connect(f"/api/ingest/mg4control/ws?vin={VIN}", headers={"X-Device-Key": key}) as ws:
+            assert ws.receive_json()["type"] == "stream"
+            hello = {"type": "hello", "vin": VIN, "acceptsDestination": True}
+            ws.send_json({**hello, "allowRemoteCommands": False})
+            assert ws.receive_json()["type"] == "stream"
+            ws.send_json({**hello, "allowRemoteCommands": True})
+            assert ws.receive_json()["type"] == "stream"
+            first = ws.receive_json()
+            assert first["url"] == url and first["vin"] == VIN
+            send("https://yandex.com.tr/maps/-/abc")
+            second = ws.receive_json()
+            assert second["type"] == "destination" and second["id"] != first["id"]
+            for item in (first, second):
+                ws.send_json({"type": "destination_ack", "id": item["id"]})
+                ws.send_json({"type": "ping", "ts": 42})
+                assert ws.receive_json()["type"] == "pong"
+                assert bool(db.query_one("SELECT 1 FROM pending_destinations")) == (item == first)
+
+
+def test_destination_expiry_and_vin_isolation(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        _, auth = _login(client)
+        db = client.app.state.db
+        path = f"/api/v1/vehicles/{VIN}/destination"
+        payload = {"url": "https://www.google.com/maps/place/example"}
+        assert client.post(path, headers=auth, json=payload).status_code == 404
+        db.execute("INSERT INTO vehicles(vin) VALUES (?)", (VIN,))
+        assert client.post(path, headers=auth, json=payload).status_code == 200
+        for vin in (VIN2, VIN):
+            _, key = _create_device_key(client, auth, vin)
+            if vin == VIN:
+                db.execute("UPDATE pending_destinations SET expires_at=0")
+            with client.websocket_connect(f"/api/ingest/mg4control/ws?vin={vin}", headers={"X-Device-Key": key}) as ws:
+                assert ws.receive_json()["type"] == "stream"
+                ws.send_json({"type": "hello", "vin": vin, "acceptsDestination": True})
+                assert ws.receive_json()["type"] == "stream"
+                ws.send_json({"type": "ping", "ts": 42})
+                assert ws.receive_json()["type"] == "pong"
+                assert bool(db.query_one("SELECT 1 FROM pending_destinations")) == (vin == VIN2)

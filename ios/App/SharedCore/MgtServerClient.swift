@@ -484,6 +484,17 @@ public final class MgtServerClient: @unchecked Sendable {
         var name: String?
     }
 
+    public func sendDestination(vin: String, url: URL) async throws {
+        let encodedVin = pathEncode(vin.uppercased())
+        let response = try await sendAuthorizedJSON(
+            method: "POST", path: "/api/v1/vehicles/\(encodedVin)/destination",
+            bodyData: JSONEncoder().encode(["url": url.absoluteString]), as: [String: Bool].self
+        )
+        guard response["ok"] == true else {
+            throw MgtSaicError.rejected("Hedef kaydedilemedi.")
+        }
+    }
+
     public func updateVehicleName(vin: String, name: String?) async throws -> MgtServerVehicle {
         let encodedVin = pathEncode(vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
         let cleaned = name?.trimmingCharacters(in: .whitespacesAndNewlines)
