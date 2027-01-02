@@ -32,7 +32,7 @@ public class MgtLocationPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDe
         }
         let width = max(120, min(1000, call.getDouble("width") ?? 360))
         let height = max(120, min(800, call.getDouble("height") ?? 240))
-        let mapStyle = (call.getString("mapStyle") ?? "standard").lowercased()
+        let mapStyle = (call.getString("mapStyle") ?? "hybrid").lowercased()
         let coord = CLLocationCoordinate2D(latitude: lat, longitude: lon)
 
         DispatchQueue.main.async {

@@ -389,7 +389,7 @@ struct MgtMapSheetView: View {
 
     @State private var tracker: MgtSheetLocationTracker
     @State private var cameraPosition: MapCameraPosition
-    @State private var isSatellite = false
+    @State private var isSatellite = true
     @State private var addressText: String?
     @State private var showDirectionsDialog = false
     @State private var showHornConfirm = false

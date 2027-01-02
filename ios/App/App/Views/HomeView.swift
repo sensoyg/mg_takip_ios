@@ -64,9 +64,7 @@ struct HomeView: View {
         .scrollIndicators(.hidden)
         .background(CarTheme.background)
         .toolbar(.hidden, for: .navigationBar)
-        .refreshable {
-            await store.refreshNow(force: true)
-        }
+        .refreshable { await store.refreshVehicle() }
         .onAppear {
             if let loc = store.currentLocation {
                 compassTracker.updateTarget(CLLocationCoordinate2D(latitude: loc.lat, longitude: loc.lon))

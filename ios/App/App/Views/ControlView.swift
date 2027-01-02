@@ -174,6 +174,7 @@ struct ControlView: View {
         }
         .scrollIndicators(.hidden)
         .background(CarTheme.background)
+        .refreshable { await store.refreshVehicle() }
         .navigationTitle("Kontrol")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Kapı kilitleri açılacak. Emin misin?", isPresented: $showUnlockConfirm, titleVisibility: .visible) {
@@ -212,7 +213,12 @@ struct ControlView: View {
         let measured = sample?.observedAt(field)
         return Group {
             if let measured {
-                Text(Date(timeIntervalSince1970: measured / 1000), style: .relative)
+                VStack(alignment: .leading, spacing: 1) {
+                    if Date().timeIntervalSince1970 * 1000 - measured > 900_000 {
+                        Text("Son bilinen")
+                    }
+                    Text(Date(timeIntervalSince1970: measured / 1000), style: .relative)
+                }
             } else {
                 Text("Zaman bilinmiyor")
             }

@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { Scene } from "three";
+import { Scene, Box3, BoxGeometry, Group, Mesh } from "three";
 import { batteryLayer, chargingScene } from "../tools/vehicle3d/charging.js";
-import { decode, paint } from "../tools/vehicle3d/geometry.js";
+import { batchRigidParts, decode, paint } from "../tools/vehicle3d/geometry.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -69,4 +69,23 @@ test("local mesh decoding checks dimensions and vertex indices", () => {
   expect(() => decode(buffer.slice(0, -1))).toThrow("bounds");
   indices[2] = 3;
   expect(() => decode(buffer)).toThrow("index");
+});
+
+test("rigid batching preserves geometry and world bounds without merging glass", () => {
+  const root = new Group(), paintwork = paint(0x303030);
+  root.position.x = 3;
+  for (const x of [-1, 1]) {
+    const part = new Mesh(new BoxGeometry(), paintwork);
+    part.position.x = x;
+    root.add(part);
+  }
+  const glass = new Mesh(new BoxGeometry(), paint(0xffffff));
+  glass.material.transparent = true;
+  root.add(glass);
+  const before = new Box3().setFromObject(root);
+  batchRigidParts(root);
+  expect(root.children).toHaveLength(2);
+  expect(root.children).toContain(glass);
+  expect(root.children.find(m => m.material === paintwork).geometry.attributes.position.count).toBe(48);
+  expect(new Box3().setFromObject(root).equals(before)).toBe(true);
 });

@@ -557,7 +557,7 @@ struct TripsHistoryView: View {
     @State private var displayedMonth: Date = Calendar.current.startOfMonth(for: Date())
     @State private var selectedDay: Date = Calendar.current.startOfDay(for: Date())
     @State private var hasAutoSelectedInitialDay = false
-    @State private var mapSatellite = false
+    @State private var mapSatellite = true
     @State private var cameraPosition: MapCameraPosition = .automatic
     @State private var cachedServerCoords: [String: [CLLocationCoordinate2D]] = [:]
     @State private var dayRouteSegments: [DayRouteSegment] = []
@@ -1303,7 +1303,7 @@ private struct DayTimelineView: View {
                             }
                         }
                     }
-                    .mapStyle(.standard(elevation: .flat, pointsOfInterest: .excludingAll))
+                    .mapStyle(.hybrid(elevation: .flat, pointsOfInterest: .excludingAll))
                     .frame(height: 84)
                     .allowsHitTesting(false)
                 }

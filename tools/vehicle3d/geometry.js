@@ -1,3 +1,4 @@
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import * as T from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
@@ -89,4 +90,26 @@ export function decode(bytes) {
     pieces.push({ tag, g });
   }
   return pieces;
+}
+
+// Bake rigid parts into the group's coordinate system. Do not combine
+// transparent parts, moving objects or meshes that use different materials.
+export function batchRigidParts(root) {
+  root.updateWorldMatrix(true,true);
+  const inverse=root.matrixWorld.clone().invert();
+  const groups=new Map();
+  root.traverseVisible(mesh=>{
+    if (!mesh.isMesh || mesh.material.transparent || Array.isArray(mesh.material)) return;
+    const key=mesh.material.uuid+":"+Boolean(mesh.geometry.index);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(mesh);
+  });
+  for (const parts of groups.values()){
+    if(parts.length<2) continue;
+    const baked=parts.map(m=>m.geometry.clone().applyMatrix4(new T.Matrix4().multiplyMatrices(inverse,m.matrixWorld)));
+    const merged=mergeGeometries(baked,false);
+    if (!merged) continue;
+    for(const m of parts) m.removeFromParent();
+    put(root,merged,parts[0].material);
+  }
 }

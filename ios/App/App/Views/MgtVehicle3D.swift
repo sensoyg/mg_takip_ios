@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 import CryptoKit
 import UniformTypeIdentifiers
@@ -108,7 +109,8 @@ struct VehiclePanel<Fallback: View>: View {
     @State private var visible = false
     @EnvironmentObject private var renderer: VehicleRenderer
     private var ready: Bool { renderer.status == .ready }
-    @State private var battery = false
+    @State private var showExterior = false
+    private var battery: Bool { page == .charge && !showExterior && sample?.soc != nil }
     let page: VehiclePage
     let sample: MgtSample?
     var climateControls: AnyView? = nil
@@ -119,7 +121,7 @@ struct VehiclePanel<Fallback: View>: View {
         let ac = [1,2,3].contains(sample?.chargeCode ?? -1)
         let kind = sample?.isDcCharge == true ? "dc" : ac ? "ac" : ""
         let target = sample?.hvacSetpointC ?? Double(store.targetClimateTemp)
-        return SceneState(page: (battery && sample?.soc != nil ? VehiclePage.battery : page).rawValue,
+        return SceneState(page: (battery ? VehiclePage.battery : page).rawValue,
             color: paint, wheels: rims,
             heat: [sample?.seatHeatLeft ?? 0, sample?.seatHeatRight ?? 0, sample?.steeringHeat ?? 0],
             charging: charging, plugged: charging || sample?.gunConnected == 1, kind: kind,
@@ -145,7 +147,7 @@ struct VehiclePanel<Fallback: View>: View {
                 .overlay(alignment: .topTrailing) {
                     if ready && page == .charge && sample?.soc != nil {
                         Button {
-                            battery.toggle()
+                            showExterior.toggle()
                         } label: {
                             Image(systemName: battery ? "car.fill" : "battery.100")
                                 .frame(width: 44, height: 44).background(.thinMaterial, in: Circle())
@@ -156,7 +158,7 @@ struct VehiclePanel<Fallback: View>: View {
                 .padding(.bottom, renderer.status != .failed && climateControls != nil ? 60 : 0)
                 .overlay(alignment: .bottom) { if renderer.status != .failed { climateControls } }
                 .onAppear { visible = true }
-                .onDisappear { visible = false }
+                .onDisappear { visible = false; showExterior = false }
             } else { fallback() }
         }
     }
@@ -171,6 +173,13 @@ private struct VehicleCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> VehicleHost {
         let host = VehicleHost()
+        // Only touches originating on the interactive canvas take priority.
+        let orbit = VehiclePan(target: nil, action: nil)
+        orbit.cancelsTouchesInView = false
+        orbit.delaysTouchesBegan = false
+        orbit.delaysTouchesEnded = false
+        orbit.delegate = host
+        host.addGestureRecognizer(orbit)
         host.renderer = renderer
         renderer.attach(host, state: state, hd: hd)
         return host
@@ -185,7 +194,33 @@ private struct VehicleCanvas: UIViewRepresentable {
     }
 }
 
-private final class VehicleHost: UIView {
+private final class VehiclePan: UIPanGestureRecognizer {
+    func isPageScroll(_ other: UIGestureRecognizer) -> Bool {
+        guard let outer = other.view as? UIScrollView, let view else { return false }
+        return other === outer.panGestureRecognizer && view.isDescendant(of: outer)
+    }
+
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool {
+        isPageScroll(other)
+    }
+
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool {
+        other is UIScreenEdgePanGestureRecognizer
+    }
+}
+
+private final class VehicleHost: UIView, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        (gestureRecognizer as? VehiclePan)?.isPageScroll(other) == true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // WKWebView continues to deliver the raw pointer stream, including pinch.
+        other.view?.isDescendant(of: self) == true
+    }
+
     weak var renderer: VehicleRenderer?
     weak var previous: VehicleHost?
     var state: SceneState?

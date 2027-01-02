@@ -1,5 +1,5 @@
 import * as T from "three";
-import { V, group, box, put, paint, flat, shadow, decode } from "./geometry.js";
+import { batchRigidParts, V, group, box, put, paint, flat, shadow, decode } from "./geometry.js";
 import { chargingScene, batteryLayer } from "./charging.js";
 
 const scene = new T.Scene(),
@@ -464,6 +464,8 @@ for (let d of [-1, 1]) {
   );
   pad(seats, plastic, d * 0.394, 0.693, -0.468, 0.415, 0.04, 0.361);
 }
+batchRigidParts(seats);
+batchRigidParts(wheels);
 let state = {},
   loaded = false,
   active = false,
@@ -502,7 +504,7 @@ function setMaterials() {
       ["body", "pillar", "trim", "dark", "mirror", "grille"].includes(name)
         ? roofCut
         : null;
-    if (m.transparent !== opacity < 1 || m.clippingPlanes !== clip)
+    if (m.transparent !== (opacity < 1) || m.clippingPlanes !== clip)
       m.needsUpdate = true;
     m.opacity = opacity;
     m.transparent = opacity < 1;
@@ -585,7 +587,7 @@ function frame(now) {
         (state.page === "battery" ||
           (state.kind && ["home", "charge"].includes(state.page)))));
   if (animated || until) schedule();
-  if (animated && !moving && now - last < 32) return;
+  if (animated && !moving && !points.size && now - last < 32) return;
   last = now;
   const t = state.reduce ? 0 : now * 0.001;
   animatedCharge(state, t);
@@ -646,8 +648,9 @@ function frame(now) {
   window.mgRendered = true;
 }
 function resize() {
-  if (canvas.clientWidth && canvas.clientHeight)
-    renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
+  const w=canvas.clientWidth,h=canvas.clientHeight,ratio=renderer.getPixelRatio();
+  if(w && h && (canvas.width!==Math.floor(w*ratio)||canvas.height!==Math.floor(h*ratio)))
+    renderer.setSize(w,h,false);
   schedule();
 }
 new ResizeObserver(resize).observe(canvas);
@@ -660,10 +663,11 @@ window.mgLoad = (encoded) => {
   resize();
 };
 window.mgSet = (value, prev) => {
-  const reset =
-    state.page !== value.page ||
-    state.plugged !== value.plugged ||
-    state.kind !== value.kind;
+  const pageChanged = state.page !== value.page;
+  const reset = pageChanged || (["charge","home"].includes(value.page) &&
+    (state.plugged !== value.plugged || state.kind !== value.kind));
+  const materialChange = pageChanged || state.color!==value.color || state.wheels!==value.wheels ||
+    state.climate!==value.climate || (value.page==="battery" && state.soc!==value.soc);
   if (state.page !== value.page) {
     for (const id of points.keys())
       if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
@@ -674,7 +678,7 @@ window.mgSet = (value, prev) => {
   }
   state = value;
   active = value.active;
-  setMaterials();
+  if(materialChange) setMaterials();
   if (reset || !pose || (until && state.reduce)) {
     if (!pose && prev && prev !== state.page) pose = preset(prev);
     move(preset(state.page), !pose);

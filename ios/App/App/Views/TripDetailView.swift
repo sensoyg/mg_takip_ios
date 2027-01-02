@@ -85,7 +85,7 @@ struct TripDetailView: View {
     @State private var isLoading = true
     @State private var errorText: String?
 
-    @State private var isSatellite = false
+    @State private var isSatellite = true
     @State private var cameraPosition: MapCameraPosition = .automatic
     @State private var activeMetrics: Set<TripChartMetric> = [.soc]
     @State private var scrubIndex: Int?

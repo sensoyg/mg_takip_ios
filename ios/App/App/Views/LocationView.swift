@@ -6,7 +6,7 @@ import UIKit
 struct LocationView: View {
     @Environment(MgtAppStore.self) private var store
 
-    @State private var mapStyleSatellite = false
+    @State private var mapStyleSatellite = true
     @State private var showFullMap = false
     @State private var showHornConfirm = false
     @State private var addressText: String?
@@ -274,22 +274,26 @@ struct LocationView: View {
         .onChange(of: store.liveWsConnected) { _, _ in
             syncMapLiveFeed()
         }
+        .task(id: store.currentVehicle?.vin) {
+            guard let vin = store.currentVehicle?.vin, autoFetchedVin != vin,
+                  !store.settings.dataPaused,
+                  Date().timeIntervalSince1970 * 1000 - (location?.ts ?? 0) > 300_000 else { return }
+            autoFetchedVin = vin
+            await store.refreshLocation()
+        }
         .task(id: liveUpdateKey) {
-            guard let location else {
-                if let vin = store.currentVehicle?.vin, autoFetchedVin != vin, store.profile.mode == "local" {
-                    autoFetchedVin = vin
-                    await store.refreshLocation()
-                }
-                return
-            }
+            guard let location else { return }
             let currentVin = store.currentVehicle?.vin
             tracker.updateTarget(CLLocationCoordinate2D(latitude: location.lat, longitude: location.lon))
             tracker.startIfAuthorized()
             let vinChanged = currentVin != lastGeocodedVin
             if vinChanged || addressText == nil || geocodeThrottle.shouldGeocode(lat: location.lat, lon: location.lon) {
-                lastGeocodedVin = currentVin
-                geocodeThrottle.record(lat: location.lat, lon: location.lon)
+                let key = liveUpdateKey
+                addressText = nil
                 if let resolved = await MgtMapApps.reverseGeocode(lat: location.lat, lon: location.lon) {
+                    guard !Task.isCancelled, key == liveUpdateKey else { return }
+                    lastGeocodedVin = currentVin
+                    geocodeThrottle.record(lat: location.lat, lon: location.lon)
                     addressText = resolved.full
                 }
             }

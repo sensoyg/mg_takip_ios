@@ -188,7 +188,17 @@ public final class MgtServerClient: @unchecked Sendable {
             "payload": payload,
         ])
 
-        let (data, response) = try await session.data(for: req)
+        let transport: URLSession
+        if action == "refresh" {
+            let config = session.configuration
+            config.timeoutIntervalForRequest = 50
+            config.timeoutIntervalForResource = 60
+            transport = URLSession(configuration: config)
+        } else {
+            transport = session
+        }
+        defer { if transport !== session { transport.finishTasksAndInvalidate() } }
+        let (data, response) = try await transport.data(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw MgtSaicError.network("Geçersiz sunucu yanıtı.")
         }

@@ -347,13 +347,7 @@ struct ChargingView: View {
         .background(CarTheme.background)
         .navigationTitle("Şarj")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable {
-            if store.isServerMode {
-                await store.refreshServerData()
-            } else {
-                await store.refreshNow(force: false)
-            }
-        }
+        .refreshable { await store.refreshVehicle() }
         .task {
             if store.isServerMode && store.serverCharges.isEmpty && !store.isLoadingServerData {
                 await store.refreshServerData()

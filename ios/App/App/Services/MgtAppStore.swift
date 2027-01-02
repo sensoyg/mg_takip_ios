@@ -66,6 +66,7 @@ final class MgtAppStore {
     var navigationPath: [MgtRoute] = []
     var activeSheet: MgtSheet?
     var isRefreshing = false
+    private var vehicleRefreshPending = false
     var isLocationRefreshing = false
     var sendingSlots: Set<String> = []
     var lastPollAt: Double?
@@ -781,6 +782,17 @@ final class MgtAppStore {
         currentSample
     }
 
+    // A later envelope (e.g. odometer only) must not rejuvenate GPS.
+    private func gpsTime(_ stamps: [String: Double]?, _ envelope: Double?,
+                         _ status: Double? = nil, _ source: String? = nil) -> Double {
+        let fields = ["lat", "lon"].compactMap { stamps?[$0] }.map { normalizeEpochMs($0) }
+        if let oldest = fields.min() { return oldest }
+        if source == "cached" || source == "live" {
+            if normalizeEpochMs(status) > 0 || source == "cached" { return normalizeEpochMs(status) }
+        }
+        return normalizeEpochMs(envelope)
+    }
+
     var currentLocation: MgtVehicleLocation? {
         guard let vin = currentVehicle?.vin else { return nil }
         let targetNorm = normalizedVinKey(vin)
@@ -790,13 +802,13 @@ final class MgtAppStore {
             if let lf = liveFrameByVin[targetNorm],
                let lat = lf.lat, let lon = lf.lon,
                MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
-                let locTs = max(lf.fieldTimestamp("lat"), lf.fieldTimestamp("lon"))
+                let locTs = gpsTime(lf.sensorTs, lf.ts)
                 candidates.append((
                     prio: 4,
                     loc: MgtVehicleLocation(
                         lat: lat,
                         lon: lon,
-                        ts: locTs > 0 ? locTs : normalizeEpochMs(lf.ts),
+                        ts: locTs,
                         heading: lf.heading,
                         speedKmh: lf.speedKmh,
                         source: "mg4control"
@@ -813,7 +825,7 @@ final class MgtAppStore {
                         loc: MgtVehicleLocation(
                             lat: lat,
                             lon: lon,
-                            ts: normalizeEpochMs(l1.ts),
+                            ts: gpsTime(l1.sensorTs, l1.ts),
                             heading: l1.heading,
                             speedKmh: l1.speedKmh,
                             source: "mg4control"
@@ -831,7 +843,7 @@ final class MgtAppStore {
                         loc: MgtVehicleLocation(
                             lat: lat,
                             lon: lon,
-                            ts: normalizeEpochMs(ls.ts),
+                            ts: gpsTime(ls.sensorTs, ls.ts, ls.statusTs, ls.source),
                             heading: ls.heading,
                             speedKmh: ls.speedKmh,
                             source: ls.source ?? "server"
@@ -850,14 +862,14 @@ final class MgtAppStore {
                 loc: MgtVehicleLocation(
                     lat: lat,
                     lon: lon,
-                    ts: normalizeEpochMs(sample.ts),
+                    ts: gpsTime(sample.sensorTs, sample.ts, sample.statusTs, sample.source),
                     heading: sample.heading,
                     speedKmh: sample.speedKmh,
                     source: sample.source
                 )
             ))
         }
-        return candidates.max { a, b in
+        return candidates.filter { $0.loc.ts > 0 }.max { a, b in
             if a.loc.ts == b.loc.ts { return a.prio < b.prio }
             return a.loc.ts < b.loc.ts
         }?.loc
@@ -1121,7 +1133,7 @@ final class MgtAppStore {
             let loc = MgtVehicleLocation(
                 lat: lat,
                 lon: lon,
-                ts: sample.ts,
+                ts: gpsTime(sample.sensorTs, sample.ts, sample.statusTs, sample.source),
                 heading: sample.heading ?? locationsByVin[sample.vin]?.heading,
                 speedKmh: sample.speedKmh,
                 source: sample.source
@@ -1159,7 +1171,7 @@ final class MgtAppStore {
     }
 
     private func saveLocation(vin: String, loc: MgtVehicleLocation) {
-        guard loc.ts >= (locationsByVin[vin]?.ts ?? 0) else { return }
+        guard loc.ts > 0, loc.ts >= (locationsByVin[vin]?.ts ?? 0) else { return }
         locationsByVin[vin] = loc
         if let data = try? encoder.encode(loc),
            let obj = try? JSONSerialization.jsonObject(with: data) {
@@ -1562,12 +1574,11 @@ final class MgtAppStore {
         if let lat = mergedFrame.lat, let lon = mergedFrame.lon,
            MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
             let storeVin = vehicles.first(where: { normalizedVinKey($0.vin) == normVin })?.vin ?? normVin
-            let locTs = max(mergedFrame.fieldTimestamp("lat"), mergedFrame.fieldTimestamp("lon"))
-            let effectiveTs = locTs > 0 ? locTs : (incomingTs > 0 ? incomingTs : nowMs)
+            let locTs = gpsTime(mergedFrame.sensorTs, mergedFrame.ts)
             let loc = MgtVehicleLocation(
                 lat: lat,
                 lon: lon,
-                ts: effectiveTs,
+                ts: locTs,
                 heading: mergedFrame.heading,
                 speedKmh: mergedFrame.speedKmh,
                 source: "mg4control"
@@ -1599,7 +1610,7 @@ final class MgtAppStore {
     // MARK: - Telemetry & Location Refresh
 
     func refreshNow(force: Bool = true) async {
-        if isRefreshing { return }
+        if isRefreshing || vehicleRefreshPending { return }
         isRefreshing = true
         defer { isRefreshing = false }
 
@@ -1615,7 +1626,7 @@ final class MgtAppStore {
         await pollLocalIsmart(force: force)
     }
 
-    private func pollLocalIsmart(force: Bool) async {
+    private func pollLocalIsmart(force: Bool, onlyVin: String? = nil) async {
         guard let account = profile.ismart else { return }
         let password = MgtKeychain.get("ismart_password")
         guard !password.isEmpty else {
@@ -1642,19 +1653,13 @@ final class MgtAppStore {
         }
 
         var hadError: String?
-        for vehicle in visibleVehicles {
+        for vehicle in visibleVehicles where onlyVin == nil || vehicle.vin == onlyVin {
             let previous = samplesByVin[vehicle.vin]?.last
             do {
                 let t = try await client.fetchStatusAndCharging(vin: vehicle.vin)
                 let nowMs = Date().timeIntervalSince1970 * 1000.0
                 let sample = sampleFromTelemetry(vin: vehicle.vin, ts: nowMs, t: t)
                 saveSample(sample, persistLocation: true)
-                if let lat = t.lat, let lon = t.lon, MgtSaicClient.isValidCoordinate(lat: lat, lon: lon) {
-                    saveLocation(
-                        vin: vehicle.vin,
-                        loc: MgtVehicleLocation(lat: lat, lon: lon, ts: nowMs, heading: t.heading, speedKmh: t.speedKmh, source: t.source)
-                    )
-                }
                 consecutivePollFailures = 0
                 lastPollAt = nowMs
                 nextPollAt = MgtPollPlanner.nextPollTimestamp(
@@ -1850,67 +1855,61 @@ final class MgtAppStore {
     }
 
     func refreshLocation() async {
-        guard let vehicle = currentVehicle, !isLocationRefreshing else { return }
-        isLocationRefreshing = true
-        defer { isLocationRefreshing = false }
+        await refreshVehicle(locationFeedback: true)
+    }
 
-        if profile.mode == "server" {
+    // A manual refresh explicitly polls the selected car. Periodic sync stays passive.
+    func refreshVehicle(locationFeedback: Bool = false) async {
+        guard let vin = currentVehicle?.vin, !settings.demo, !vehicleRefreshPending else { return }
+        vehicleRefreshPending = true
+        isLocationRefreshing = locationFeedback
+        defer {
+            vehicleRefreshPending = false
+            isLocationRefreshing = false
+        }
+        // An ongoing passive sync must not swallow a user's explicit pull.
+        while isRefreshing {
+            do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+        }
+        guard currentVehicle?.vin == vin, !Task.isCancelled else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let previousGPS = currentLocation?.ts ?? 0
+        var pollFailed = false
+        if isServerMode {
             let client = makeServerClient()
-            if let ov = try? await client.fetchOverviewQuick(vin: vehicle.vin, timeoutSeconds: 8) {
-                serverOverview = ov
-                if let connected = ov.mg4controlConnected {
-                    mg4controlConnected = connected
-                }
-                applyOverviewLocation(from: ov)
+            do {
+                _ = try await client.requestServerPoll(vin: vin)
+            } catch {
+                pollFailed = true
             }
+            guard currentVehicle?.vin == vin, !Task.isCancelled else { return }
             await syncServer()
-            if currentLocation != nil {
-                CarHaptics.success()
-                showToast("Konum sunucudan yenilendi.")
+            if locationFeedback {
+                if let ov = try? await client.fetchOverviewQuick(vin: vin, timeoutSeconds: 8),
+                   currentVehicle?.vin == vin {
+                    serverOverview = ov
+                    if let connected = ov.mg4controlConnected { mg4controlConnected = connected }
+                    applyOverviewLocation(from: ov)
+                }
+            } else {
+                await refreshServerData()
             }
-            return
+        } else {
+            await pollLocalIsmart(force: true, onlyVin: vin)
         }
-
-        guard let account = profile.ismart else { return }
-        let password = MgtKeychain.get("ismart_password")
-        guard !password.isEmpty else {
-            showToast("iSmart şifresi bulunamadı.", isError: true)
-            return
-        }
-        let region = MgtRegion.resolve(account.region)
-        let client = MgtSaicClient(
-            baseUri: region.baseUri,
-            regionCode: region.regionCode,
-            tenantId: region.tenantId,
-            username: account.username,
-            password: password,
-            usernameIsEmail: account.usernameIsEmail,
-            phoneCountryCode: account.phoneCountryCode,
-            token: MgtKeychain.get("ismart_token")
-        )
-        do {
-            let raw = try await client.fetchStatusRaw(vin: vehicle.vin)
-            let gps = MgtSaicClient.decodeGps(from: raw.status)
-            if let lat = gps.lat, let lon = gps.lon {
-                saveLocation(
-                    vin: vehicle.vin,
-                    loc: MgtVehicleLocation(
-                        lat: lat,
-                        lon: lon,
-                        ts: Date().timeIntervalSince1970 * 1000.0,
-                        heading: gps.heading,
-                        speedKmh: gps.speedKmh,
-                        source: raw.source
-                    )
-                )
+        guard currentVehicle?.vin == vin, !Task.isCancelled else { return }
+        if pollFailed || lastError != nil {
+            showToast("Araç verileri tam olarak yenilenemedi.", isError: true)
+        } else if locationFeedback {
+            if let loc = currentLocation, loc.ts > previousGPS, loc.source != "cached",
+               abs(Date().timeIntervalSince1970 * 1000 - loc.ts) < 120_000 {
                 CarHaptics.success()
                 showToast("Araç konumu güncellendi.")
             } else {
-                showToast("Araç şu an GPS konumu bildirmiyor (kapalı otoparkta veya uykuda olabilir).", isError: true)
+                showToast(currentLocation == nil ? "GPS konumu alınamadı." :
+                    "Yeni GPS ölçümü gelmedi. Son bilinen konum gösteriliyor.")
             }
-        } catch {
-            CarHaptics.error()
-            showToast(error.localizedDescription, isError: true)
         }
     }
 
@@ -3136,7 +3135,7 @@ final class MgtAppStore {
                     MgtVehicleLocation(
                         lat: lat,
                         lon: lon,
-                        ts: normalizeEpochMs(l1.ts),
+                        ts: gpsTime(l1.sensorTs, l1.ts),
                         heading: l1.heading,
                         speedKmh: l1.speedKmh,
                         source: "mg4control"
@@ -3153,7 +3152,7 @@ final class MgtAppStore {
                     MgtVehicleLocation(
                         lat: lat,
                         lon: lon,
-                        ts: normalizeEpochMs(ls.ts),
+                        ts: gpsTime(ls.sensorTs, ls.ts, ls.statusTs, ls.source),
                         heading: ls.heading,
                         speedKmh: ls.speedKmh,
                         source: ls.source ?? "server"
