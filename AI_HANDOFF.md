@@ -5,7 +5,10 @@
 
 ---
 
-### 2027-01-02 · MG4 ekran geçişleri · iOS 1.3.1
+### 2027-01-02 · MG4 ekran geçişleri · iOS 1.3.1 (build 29)
+
+- [GitHub Actions](https://github.com/sensoyg/mg_takip_ios/actions/runs/53314187965) başarıyla tamamlandı. `main` sürüm commit’i `520c595`, SideStore kaynak güncellemesi `0eb664f`. [MG-Takip-iOS-1.3.1-b29.ipa](https://github.com/sensoyg/mg_takip_ios/releases/download/latest/MG-Takip-iOS-1.3.1-b29.ipa) indirildi. Dosya boyutu (8.950.956 bayt) ve SHA-256 değeri kaynakla eşleşti. ZIP bütünlüğü, uygulama ve widget sürümleri (1.3.1 / 29) ve gömülü 3D sahnenin test paketiyle birebir eşleşmesi doğrulandı.
+- 19 web testi, 94 sunucu testi, TypeScript, web derlemesi ve 4 RGBA görsel kontrolü geçti. Fiziksel iPhone testi yapılmadı.
 
 - 1.3.0’da her hedef yeni WKWebView açıyor ve ilk kareye kadar eski görseli gösteriyordu. MgtRootView artık pencere başına tek VehicleRenderer saklar. Aynı model için dosya okuma, SHA-256 ve geometri çözümü ilk yüklemede gerçekleşir. HD seçimi değişince sahne yeniden kurulur.
 - Geçişte önceki ekran son 3D kareyi korur. Aktif ekran aynı sahneyi devralır. Eski ekranın kapanması yeni ekranı durduramaz. Sahne görünmezken çizim durur. 3D kapatılınca veya oturum sonlandığında kaynaklar bırakılır. 3D açıkken statik görsel yalnızca hata durumunda kullanılır.
@@ -50,7 +53,7 @@ Bu projede çalışan **her** yapay zeka (Antigravity/Gemini, Claude, ChatGPT/Co
 | Bileşen | Depo / Dizin | Güncel Sürüm | Referans Commit | Teknoloji | Dağıtım |
 | --- | --- | --- | --- | --- | --- |
 | **Öz-Sunucu (Self-Hosted)** | `sensoyg/mg_takip_ios` → `server/` | **`v1.2.3`** | `58189b3` | FastAPI + WebSocket (`live_hub`) + SQLite (WAL) + Caddy 2 + Docker Compose | Oracle Cloud Always Free `VM.Standard.E2.1.Micro` (Oracle Linux 9, `eu-amsterdam-1`, 1 GB RAM + 2 GB `/swapfile`) |
-| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.3.1** | `docs/source.json` | Native SwiftUI + iOS 26 Liquid Glass + `URLSessionWebSocketTask` + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
+| **iOS Uygulaması & WidgetKit** | `sensoyg/mg_takip_ios` → `ios/` | **v1.3.1 (build 29)** | `520c595` (SideStore `0eb664f`) | Native SwiftUI + iOS 26 Liquid Glass + `URLSessionWebSocketTask` + WidgetKit / ActivityKit / ControlWidget / AppIntents + yedek Capacitor 9.2 web sheet | GitHub Actions (`macos-26-intel`) → GitHub Release `latest` → SideStore/AltStore (`docs/source.json`) |
 | **Araç İçi Android (AAOS 9)** | `sensoyg/MG4Control_modified` | **v2.7.3.3 (`versionCode = 32`)** | `8c2bf69f` (tag `v2.7.3.3`) | Kotlin/Android (`minSdk 28`, `targetSdk 34`, `online` + `offline` flavor, `okhttp:4.12.0` yalnız `online`) — `SliDeeN/MG4Control` fork'u | GitHub Actions (`release.yml`, AOSP platform imzası v1+v2+v3) → fork-only OTA |
 
 - **SideStore / AltStore Kaynak URL'i:** `https://raw.githubusercontent.com/sensoyg/mg_takip_ios/main/docs/source.json`
