@@ -764,6 +764,45 @@ class LiveHub:
             allow_nan=allow_nan,
         )
 
+    async def push_pricing_sync(self, payload: dict[str, Any], vin: str | None = None) -> int:
+        vin_up = vin.strip().upper() if isinstance(vin, str) and vin.strip() else None
+        async with self._get_lock():
+            if vin_up:
+                conn = self._vehicles.get(vin_up)
+                targets = [conn] if conn is not None else []
+            else:
+                targets = list(self._vehicles.values())
+        if not targets:
+            return 0
+        msg = {"type": "pricing_sync", **payload}
+        sent = 0
+        for conn in targets:
+            ok = await self.send_vehicle_json(conn, msg, allow_nan=False)
+            if ok:
+                sent += 1
+        return sent
+
+    async def broadcast_pricing_updated(self, payload: dict[str, Any], vin: str | None = None) -> int:
+        vin_up = vin.strip().upper() if isinstance(vin, str) and vin.strip() else None
+        async with self._get_lock():
+            targets = [
+                v for v in self._viewers.values()
+                if not v.closed and (vin_up is None or v.vin is None or v.vin == vin_up)
+            ]
+        if not targets:
+            return 0
+        msg = {"type": "pricing_updated", **payload}
+        try:
+            text = json.dumps(msg, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            logger.debug("pricing_updated JSON serialization failed: %s", exc)
+            return 0
+        sent = 0
+        for viewer in targets:
+            if self._enqueue_viewer_text(viewer, text, is_frame=False, clear_frames=False):
+                sent += 1
+        return sent
+
     async def _push_current_stream_state(self, conn: VehicleConn, *, force: bool = False) -> None:
         async with conn.send_lock:
             async with self._get_lock():

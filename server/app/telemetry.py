@@ -901,31 +901,96 @@ def ingest_batch(
                 continue
             end_ts = _normalize_ts_ms(_pick(raw_c, "endTs", "end_ts")) or start_ts
             existing = conn.execute(
-                """SELECT id, cost_override, source, point_count FROM charges
-                   WHERE vin = ? AND ABS(start_ts - ?) <= 60000
+                """SELECT id, cost_override, cost_updated_at, energy_kwh, source, point_count, start_ts
+                   FROM charges
+                   WHERE vin = ? AND ABS(start_ts - ?) <= 120000
                    ORDER BY ABS(start_ts - ?) LIMIT 1""",
                 (raw_vin, start_ts, start_ts),
             ).fetchone()
-            if existing and (existing["cost_override"] or existing["source"] == "mg4control"
-                             or existing["id"] in touched_charges or existing["point_count"]):
-                continue
-            cid = str(existing["id"]) if existing else f"chg_{raw_vin[-6:]}_{int(start_ts)}"
             is_dc = int(_opt_int(_pick(raw_c, "isDc", "is_dc")) or 0)
             energy_kwh = _opt_float(_pick(raw_c, "energyKwh", "energy_kwh"))
             cost_val = _opt_float(_pick(raw_c, "cost", "costTry", "cost_try"))
             unit_val = _opt_float(_pick(raw_c, "unitPrice", "unitPriceTry", "unit_price_try"))
-            has_cost = cost_val is not None and cost_val > 0
+            inc_cost_ts = _normalize_ts_ms(_pick(raw_c, "costUpdatedAt", "cost_updated_at"))
+            has_cost = (cost_val is not None and cost_val > 0) or (unit_val is not None and unit_val >= 0)
+            if existing and (existing["source"] == "mg4control"
+                             or existing["id"] in touched_charges or existing["point_count"]):
+                if has_cost:
+                    existing_cost_ts = float(existing["cost_updated_at"] or 0.0)
+                    can_update = (not existing["cost_override"]) or (
+                        inc_cost_ts is not None and inc_cost_ts > existing_cost_ts
+                    )
+                    if can_update and not (existing["cost_override"] and inc_cost_ts is None):
+                        eff_energy = float(existing["energy_kwh"] or energy_kwh or 0.0)
+                        upd_unit = unit_val
+                        upd_cost = cost_val
+                        if upd_unit is None and upd_cost is not None and eff_energy > 0:
+                            upd_unit = round(upd_cost / eff_energy, 4)
+                        if upd_cost is None and upd_unit is not None and eff_energy > 0:
+                            upd_cost = round(upd_unit * eff_energy, 2)
+                        now_ms_chg = time.time() * 1000.0
+                        conn.execute(
+                            """
+                            UPDATE charges
+                            SET cost_try = ?, unit_price_try = ?, cost_override = 1,
+                                currency = ?, updated_at = ?, cost_updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                upd_cost,
+                                upd_unit,
+                                str(_pick(raw_c, "currency") or "TRY").upper(),
+                                now_ms_chg,
+                                inc_cost_ts if inc_cost_ts is not None else now_ms_chg,
+                                str(existing["id"]),
+                            ),
+                        )
+                        touched_charges.add(str(existing["id"]))
+                continue
+            if existing and existing["cost_override"]:
+                if has_cost and inc_cost_ts is not None and inc_cost_ts > float(existing["cost_updated_at"] or 0.0):
+                    eff_energy = float(existing["energy_kwh"] or energy_kwh or 0.0)
+                    upd_unit = unit_val
+                    upd_cost = cost_val
+                    if upd_unit is None and upd_cost is not None and eff_energy > 0:
+                        upd_unit = round(upd_cost / eff_energy, 4)
+                    if upd_cost is None and upd_unit is not None and eff_energy > 0:
+                        upd_cost = round(upd_unit * eff_energy, 2)
+                    conn.execute(
+                        """
+                        UPDATE charges
+                        SET cost_try = ?, unit_price_try = ?, cost_override = 1,
+                            currency = ?, updated_at = ?, cost_updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            upd_cost,
+                            upd_unit,
+                            str(_pick(raw_c, "currency") or "TRY").upper(),
+                            time.time() * 1000.0,
+                            inc_cost_ts,
+                            str(existing["id"]),
+                        ),
+                    )
+                continue
+            cid = str(existing["id"]) if existing else f"chg_{raw_vin[-6:]}_{int(start_ts)}"
             if not has_cost and energy_kwh and energy_kwh > 0:
                 unit_val = default_charge_unit_price(db, cfg, bool(is_dc))
                 cost_val = round(energy_kwh * unit_val, 2)
+            elif has_cost:
+                if unit_val is None and cost_val is not None and energy_kwh and energy_kwh > 0:
+                    unit_val = round(cost_val / energy_kwh, 4)
+                if cost_val is None and unit_val is not None and energy_kwh and energy_kwh > 0:
+                    cost_val = round(unit_val * energy_kwh, 2)
+            now_ms_ins = time.time() * 1000.0
             conn.execute(
                 """
                 INSERT OR REPLACE INTO charges (
                   id, vin, source, start_ts, end_ts, is_dc, start_soc, end_soc,
                   peak_kw, avg_kw, energy_kwh, duration_s, lat, lon,
                   batt_temp_start_c, batt_temp_end_c, batt_temp_max_c, outside_temp_c,
-                  cost_try, unit_price_try, cost_override, currency, soh_pct, point_count, updated_at
-                ) VALUES (?, ?, 'mg4control_history', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  cost_try, unit_price_try, cost_override, currency, soh_pct, point_count, updated_at, cost_updated_at
+                ) VALUES (?, ?, 'mg4control_history', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     cid, raw_vin, start_ts, end_ts, is_dc,
@@ -947,7 +1012,8 @@ def ingest_batch(
                     str(_pick(raw_c, "currency") or "TRY").upper(),
                     _opt_float(_pick(raw_c, "sohPct", "soh_pct")),
                     int(_opt_int(_pick(raw_c, "pointCount", "point_count")) or 0),
-                    time.time() * 1000.0,
+                    now_ms_ins,
+                    (inc_cost_ts if inc_cost_ts is not None else now_ms_ins) if has_cost else None,
                 ),
             )
             imported_charges += 1
@@ -1038,10 +1104,11 @@ def ingest_batch(
             )
             imported_trips += 1
 
-        for cid in touched_charges:
-            _recompute_charge_summary(conn, db, cfg, cid, raw_vin, points[0]["ts"])
-        for tid in touched_trips:
-            _recompute_trip_summary(conn, db, cfg, tid, raw_vin, points[0]["ts"])
+        if points:
+            for cid in touched_charges:
+                _recompute_charge_summary(conn, db, cfg, cid, raw_vin, points[0]["ts"])
+            for tid in touched_trips:
+                _recompute_trip_summary(conn, db, cfg, tid, raw_vin, points[0]["ts"])
 
         # Keep raw points and summaries in one transaction. A minute can span many uploads.
         buckets: dict[int, dict[str, Any]] = {}

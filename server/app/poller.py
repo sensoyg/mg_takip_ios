@@ -127,6 +127,12 @@ class AdaptivePoller:
         task = loop.create_task(_run(), name=f"mgt-verify-{vin_up[-6:]}")
         self._followup_tasks[vin_up] = task
 
+    def _charging_interval_sec(self) -> int:
+        settings = self.db.get_json_kv("server.settings") or {}
+        raw = settings.get("pollChargingMin")
+        charging_min = max(2, min(60, int(raw if raw is not None else self.cfg.poll_charging_min)))
+        return charging_min * 60
+
     def _current_interval_sec(self) -> int:
         try:
             tz = ZoneInfo(self.cfg.timezone)
@@ -138,6 +144,34 @@ class AdaptivePoller:
         idle_min = max(5, int(settings.get("pollIdleMin") or self.cfg.poll_idle_min))
         night_min = max(15, int(settings.get("pollNightMin") or self.cfg.poll_night_min))
         return (night_min if is_night else idle_min) * 60
+
+    def _is_vehicle_charging(self, vin: str, now_ms: float) -> bool:
+        sample = self.db.latest_sample(vin)
+        row_1hz = self.db.query_one(
+            "SELECT ts, charging FROM telemetry_1hz WHERE vin = ? ORDER BY ts DESC LIMIT 1",
+            (vin,),
+        )
+        s_ts = float(sample["ts"]) if sample and sample.get("ts") else 0.0
+        s_chg = sample.get("charging") if sample else None
+        h_ts = float(row_1hz["ts"]) if row_1hz and row_1hz["ts"] else 0.0
+        h_chg = row_1hz["charging"] if row_1hz else None
+
+        if h_ts > s_ts:
+            chg = h_chg if h_chg is not None else s_chg
+            newest_ts = h_ts if h_chg is not None else s_ts
+        else:
+            chg = s_chg if s_chg is not None else h_chg
+            newest_ts = s_ts if s_chg is not None else h_ts
+
+        if chg != 1 or newest_ts <= 0:
+            return False
+        # Guard against stale stuck charging=1 values (> 6 hours old)
+        return (now_ms - newest_ts) <= 6.0 * 3600.0 * 1000.0
+
+    def _interval_for_vehicle_sec(self, vin: str, now_ms: float) -> int:
+        if self._is_vehicle_charging(vin, now_ms):
+            return self._charging_interval_sec()
+        return self._current_interval_sec()
 
     async def poll_once(self, *, force: bool = False, only_vins: set[str] | None = None) -> dict[str, Any]:
         settings = self.db.get_json_kv("server.settings") or {}
@@ -185,23 +219,28 @@ class AdaptivePoller:
         active_window_ms = (
             max(1, int(settings.get("mg4controlActiveWindowMin") or self.cfg.mg4control_active_window_min)) * 60_000.0
         )
-        interval_sec = self._current_interval_sec()
+        default_interval_sec = self._current_interval_sec()
+        next_poll_candidates: list[float] = []
         polled = 0
         skipped = 0
         last_err: str | None = None
 
         for vehicle in vehicles:
             vin = vehicle["vin"]
+            interval_sec = self._interval_for_vehicle_sec(vin, now_ms)
             if not force:
                 if self.live_hub is not None and self.live_hub.is_vehicle_connected(vin):
                     skipped += 1
+                    next_poll_candidates.append(now_ms + interval_sec * 1000.0)
                     continue
                 latest_1hz = self.db.latest_1hz_ts(vin)
                 if latest_1hz and (now_ms - latest_1hz) <= active_window_ms:
                     skipped += 1
+                    next_poll_candidates.append(now_ms + interval_sec * 1000.0)
                     continue
                 last_p = self._last_poll_at.get(vin, 0.0)
                 if last_p and (now_ms - last_p) < interval_sec * 1000.0 * 0.9:
+                    next_poll_candidates.append(last_p + interval_sec * 1000.0)
                     continue
             try:
                 sample = await client.fetch_status_and_charging(vin)
@@ -212,9 +251,12 @@ class AdaptivePoller:
                 acct["status"] = "ok"
                 acct["lastError"] = None
                 self.db.set_json_kv("ismart.account", acct)
+                post_interval = self._interval_for_vehicle_sec(vin, now_ms)
+                next_poll_candidates.append(now_ms + post_interval * 1000.0)
             except SaicError as err:
                 last_err = str(err)
                 logger.warning("SAIC poll failed for %s: %s", vin, err)
+                next_poll_candidates.append(now_ms + interval_sec * 1000.0)
                 if err.auth_failed:
                     acct = self.db.get_json_kv("ismart.account") or {}
                     acct["status"] = "auth_failed"
@@ -222,10 +264,11 @@ class AdaptivePoller:
                     self.db.set_json_kv("ismart.account", acct)
                     break
 
+        next_poll_at = None if paused else (min(next_poll_candidates) if next_poll_candidates else (now_ms + default_interval_sec * 1000.0))
         self.last_status.update(
             {
                 "lastCycleAt": now_ms,
-                "nextPollAt": None if paused else (now_ms + interval_sec * 1000.0),
+                "nextPollAt": next_poll_at,
                 "paused": paused,
                 "lastError": last_err,
                 "skippedLive": skipped > 0 and polled == 0,
@@ -256,10 +299,14 @@ class AdaptivePoller:
                 self.last_status["nextPollAt"] = None
                 timeout = 300.0
             else:
-                interval_sec = self._current_interval_sec()
-                timeout = float(min(300, max(60, interval_sec)))
+                now_ms = time.time() * 1000.0
+                vehicles = self.db.list_vehicles()
+                any_charging = any(self._is_vehicle_charging(v["vin"], now_ms) for v in vehicles)
+                intervals = [self._interval_for_vehicle_sec(v["vin"], now_ms) for v in vehicles]
+                min_interval = min(intervals) if intervals else self._current_interval_sec()
+                timeout = min(60.0, float(min_interval)) if any_charging else float(min(300, max(60, min_interval)))
                 if self.last_status.get("nextPollAt") is None:
-                    self.last_status["nextPollAt"] = time.time() * 1000.0 + interval_sec * 1000.0
+                    self.last_status["nextPollAt"] = now_ms + min_interval * 1000.0
                 self.last_status["paused"] = False
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=timeout)

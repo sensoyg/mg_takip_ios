@@ -22,6 +22,7 @@ struct SettingsView: View {
     @State private var isSavingTariffs = false
     @State private var pollIdleMinDraft = "20"
     @State private var pollNightMinDraft = "60"
+    @State private var pollChargingMinDraft = "5"
     @State private var activeWindowMinDraft = "5"
     @State private var isSavingServerPolling = false
     @State private var isSendingTestNotification = false
@@ -214,6 +215,17 @@ struct SettingsView: View {
                                     .padding(10)
                                     .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
+                        }
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Şarjda (2–60)").font(.caption2).foregroundStyle(CarTheme.textTertiary)
+                                TextField("5", text: $pollChargingMinDraft)
+                                    .keyboardType(.numberPad)
+                                    .monospacedDigit()
+                                    .foregroundStyle(CarTheme.textPrimary)
+                                    .padding(10)
+                                    .background(CarTheme.surfacePressed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Canlı (1–60)").font(.caption2).foregroundStyle(CarTheme.textTertiary)
                                 TextField("5", text: $activeWindowMinDraft)
@@ -225,7 +237,7 @@ struct SettingsView: View {
                             }
                         }
                         HStack {
-                            Text("MG4Control aktif pencere ve iSmart bekleme süreleri")
+                            Text("Şarjda, parkta ve gecede iSmart bekleme süreleri ile MG4Control aktif penceresi")
                                 .font(.caption2)
                                 .foregroundStyle(CarTheme.textTertiary)
                                 .lineLimit(2)
@@ -461,6 +473,8 @@ struct SettingsView: View {
 
             // Arka Plan Durumu
             Section("Arka Plan Durumu") {
+                let diag = MgtSharedStore.shared.loadDiagnostics()
+                let reloads24h = MgtSharedStore.shared.widgetReloadCountLast24h()
                 infoRow("Bildirim İzni", store.notificationsGranted ? "AÇIK" : "KAPALI")
                 infoRow("Arka Planda Yenileme", store.backgroundRefreshStatusLabel)
                 infoRow("Canlı Etkinlik", store.liveActivitiesEnabled ? "AÇIK" : "KAPALI")
@@ -469,6 +483,48 @@ struct SettingsView: View {
                     store.lastBackgroundRefreshAt.map {
                         CarFormatters.dayMonthTime.string(from: Date(timeIntervalSince1970: $0 / 1000.0))
                     } ?? "Henüz yok"
+                )
+                infoRow(
+                    "Widget Yenileme (24s: \(reloads24h))",
+                    diag.lastWidgetTimelineAt.map {
+                        "\(CarFormatters.timeString(ms: $0)) · \(diag.lastWidgetTimelineStatus ?? "—")"
+                    } ?? "Henüz yok"
+                )
+                infoRow(
+                    "BG Görev Kaydı",
+                    diag.bgRegisterOk == true ? "OK" : (diag.bgRegisterOk == false ? "Hata" : "Bilinmiyor")
+                )
+                if diag.bgBundlePrefixMatches == false {
+                    Text("Uyarı: BGTask kimliği paket ön ekiyle eşleşmiyor (\(diag.bgResolvedTaskId ?? "—")). Uygulamayı bir kez silip yeniden kurun.")
+                        .font(.caption2)
+                        .foregroundStyle(CarTheme.warning)
+                }
+                if let submitErr = diag.bgSubmitError, !submitErr.isEmpty {
+                    infoRow("BG Submit Hatası", submitErr)
+                }
+                infoRow(
+                    "Son BG Görev Çalışması",
+                    diag.lastBgTaskRunAt.map {
+                        "\(CarFormatters.timeString(ms: $0)) · \(diag.lastBgTaskResult ?? "—")"
+                    } ?? "Henüz yok"
+                )
+                infoRow(
+                    "Son Canlı Etkinlik",
+                    diag.lastLiveActivityUpdateAt.map {
+                        CarFormatters.timeString(ms: $0)
+                    } ?? "Henüz yok"
+                )
+                if let laErr = diag.lastLiveActivityError, !laErr.isEmpty {
+                    infoRow("Canlı Etkinlik Hatası", laErr)
+                }
+                infoRow(
+                    "App Group Eşleşmesi",
+                    {
+                        guard let appGrp = diag.appGroupIdApp, let wdgGrp = diag.appGroupIdWidget else {
+                            return "Bekleniyor"
+                        }
+                        return appGrp == wdgGrp ? "Eşleşti" : "Uyumsuz"
+                    }()
                 )
                 Button("iOS Uygulama Ayarlarını Aç") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -723,6 +779,7 @@ struct SettingsView: View {
             dcPriceDraft = CarFormatters.decimal(srv.dcPriceTry, digits: 2)
             pollIdleMinDraft = String(srv.pollIdleMin)
             pollNightMinDraft = String(srv.pollNightMin)
+            pollChargingMinDraft = String(srv.pollChargingMin)
             activeWindowMinDraft = String(srv.mg4controlActiveWindowMin)
         }
     }
@@ -748,8 +805,9 @@ struct SettingsView: View {
     private func saveServerPolling() async {
         guard let idle = Int(pollIdleMinDraft.trimmingCharacters(in: .whitespacesAndNewlines)), (5...720).contains(idle),
               let night = Int(pollNightMinDraft.trimmingCharacters(in: .whitespacesAndNewlines)), (15...1440).contains(night),
+              let charging = Int(pollChargingMinDraft.trimmingCharacters(in: .whitespacesAndNewlines)), (2...60).contains(charging),
               let win = Int(activeWindowMinDraft.trimmingCharacters(in: .whitespacesAndNewlines)), (1...60).contains(win) else {
-            store.showToast("Geçerli değerler girin (Park 5–720, Gece 15–1440, Canlı 1–60).", isError: true)
+            store.showToast("Geçerli değerler girin (Park 5–720, Gece 15–1440, Şarjda 2–60, Canlı 1–60).", isError: true)
             return
         }
         isSavingServerPolling = true
@@ -759,6 +817,7 @@ struct SettingsView: View {
                 MgtServerSettingsPatch(
                     pollIdleMin: idle,
                     pollNightMin: night,
+                    pollChargingMin: charging,
                     mg4controlActiveWindowMin: win
                 )
             )

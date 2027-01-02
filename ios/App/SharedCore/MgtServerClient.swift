@@ -65,6 +65,10 @@ public final class MgtServerClient: @unchecked Sendable {
         self.session = URLSession(configuration: cfg)
     }
 
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
     public func login(email: String, password: String) async throws -> MgtServerAuthResponse {
         guard !serverUrl.isEmpty, let url = URL(string: "\(serverUrl)/api/mobile/login") else {
             throw MgtSaicError.network("Geçersiz sunucu adresi.")
@@ -389,6 +393,87 @@ public final class MgtServerClient: @unchecked Sendable {
             throw MgtSaicError.network(extractServerError(from: data) ?? "Sunucu hatası (\(http.statusCode)).")
         }
         return try JSONDecoder().decode(MgtServerOverview.self, from: data)
+    }
+
+    public func fetchWidgetSummary(vin: String? = nil, timeoutSeconds: TimeInterval = 10) async throws -> MgtServerWidgetSummary {
+        guard !serverUrl.isEmpty else {
+            throw MgtSaicError.network("Geçersiz sunucu adresi.")
+        }
+        guard !token.isEmpty else {
+            throw MgtSaicError.authFailed("Sunucu oturumu yok.")
+        }
+        var items: [URLQueryItem] = []
+        if let vin, !vin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "vin", value: vin.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+        }
+        let url = try makeURL(path: "/api/v1/widget", queryItems: items)
+        var req = URLRequest(url: url, timeoutInterval: timeoutSeconds)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeoutSeconds
+        cfg.timeoutIntervalForResource = max(timeoutSeconds + 2, 12)
+        let quickSession = URLSession(configuration: cfg)
+        defer { quickSession.finishTasksAndInvalidate() }
+
+        let (data, response) = try await quickSession.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw MgtSaicError.network("Geçersiz sunucu yanıtı.")
+        }
+        if http.statusCode == 401 {
+            throw MgtSaicError.authFailed("Sunucu oturumu geçersiz.")
+        }
+        if http.statusCode == 404 {
+            let ov = try await fetchOverviewQuick(vin: vin, timeoutSeconds: timeoutSeconds)
+            return Self.widgetSummary(from: ov, requestedVin: vin)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MgtSaicError.network(extractServerError(from: data) ?? "Sunucu hatası (\(http.statusCode)).")
+        }
+        return try JSONDecoder().decode(MgtServerWidgetSummary.self, from: data)
+    }
+
+    private static func widgetSummary(from ov: MgtServerOverview, requestedVin: String?) -> MgtServerWidgetSummary {
+        let s = ov.latestSample
+        let hz = ov.latest1hz
+        let sTs = s?.ts ?? 0
+        let hzTs = hz?.ts ?? 0
+        let hzNewer = hzTs > sTs
+        let activeVin = ov.activeVin ?? s?.vin ?? hz?.vin ?? requestedVin
+        let matchingVehicle = ov.vehicles.first { $0.vin == activeVin } ?? ov.vehicles.first
+        let chg = hzNewer ? (hz?.charging ?? s?.charging) : (s?.charging ?? hz?.charging)
+        let isDc: Int? = {
+            if hzNewer, let dc = hz?.isDc, dc == 0 || dc == 1 { return dc }
+            if let code = s?.chargeCode { return (code == 10 || code == 11 || code == 12) ? 1 : 0 }
+            if let dc = hz?.isDc, dc == 0 || dc == 1 { return dc }
+            return nil
+        }()
+        let pow: Double? = (chg == 0)
+            ? 0.0
+            : (hzNewer ? (hz?.powerKw.map { abs($0) } ?? s?.chargingPowerKw) : (s?.chargingPowerKw ?? hz?.powerKw.map { abs($0) }))
+        let remMin = (chg == 0) ? nil : s?.chargeRemainingMin
+        return MgtServerWidgetSummary(
+            ok: true,
+            activeVin: activeVin,
+            vehicleTitle: matchingVehicle?.name,
+            soc: hzNewer ? (hz?.soc ?? s?.soc) : (s?.soc ?? hz?.soc),
+            rangeKm: hzNewer ? (hz?.rangeKm ?? s?.rangeKm) : (s?.rangeKm ?? hz?.rangeKm),
+            targetSoc: s?.targetSoc,
+            locked: s?.locked,
+            climateOn: s?.climateOn,
+            charging: chg,
+            gunConnected: s?.gunConnected,
+            isDc: isDc,
+            chargingPowerKw: pow,
+            chargeRemainingMin: remMin,
+            chargeRemainingTs: (remMin != nil && sTs > 0) ? sTs : nil,
+            speedKmh: hzNewer ? (hz?.speedKmh ?? s?.speedKmh) : (s?.speedKmh ?? hz?.speedKmh),
+            updatedAt: max(sTs, hzTs) > 0 ? max(sTs, hzTs) : nil,
+            mg4controlLive: ov.mg4controlLive,
+            mg4controlConnected: ov.mg4controlConnected,
+            serverTime: Date().timeIntervalSince1970 * 1000.0
+        )
     }
 
     public func requestServerPoll(vin: String) async throws -> String {

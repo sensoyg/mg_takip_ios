@@ -9,6 +9,8 @@ struct MgtChargingLiveActivity: Widget {
             let state = context.state
             let socInt = Int(state.soc.rounded())
             let progress = min(1.0, max(0.0, state.soc / max(1.0, state.targetSoc ?? 100.0)))
+            let isStale = context.isStale || Date().timeIntervalSince(state.updatedAt) > 30 * 60
+            let measuredLabel = CarFormatters.timeHHmm.string(from: state.updatedAt)
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
@@ -37,8 +39,8 @@ struct MgtChargingLiveActivity: Widget {
                 ProgressView(value: progress)
                     .tint(CarTheme.charging)
 
-                HStack(spacing: 10) {
-                    HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) {
                         if let kw = state.chargingPowerKw, kw > 0 {
                             Text("\(CarFormatters.decimal(kw, digits: 1)) kW")
                                 .font(.caption.weight(.semibold))
@@ -57,8 +59,12 @@ struct MgtChargingLiveActivity: Widget {
                                 .monospacedDigit()
                                 .foregroundStyle(CarTheme.textSecondary)
                         }
+                        Text(measuredLabel)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(isStale ? CarTheme.heating : CarTheme.textTertiary)
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
                     Button(intent: MgtStopChargeLiveActivityIntent(vin: context.attributes.vin)) {
                         Text("Durdur")
                             .font(.caption.weight(.medium))
@@ -79,6 +85,8 @@ struct MgtChargingLiveActivity: Widget {
             let state = context.state
             let socInt = Int(state.soc.rounded())
             let progress = min(1.0, max(0.0, state.soc / max(1.0, state.targetSoc ?? 100.0)))
+            let isStale = context.isStale || Date().timeIntervalSince(state.updatedAt) > 30 * 60
+            let measuredLabel = CarFormatters.timeHHmm.string(from: state.updatedAt)
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -113,7 +121,11 @@ struct MgtChargingLiveActivity: Widget {
                                     .monospacedDigit()
                                     .foregroundStyle(CarTheme.textSecondary)
                             }
-                            Spacer()
+                            Text("· \(measuredLabel)")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(isStale ? CarTheme.heating : CarTheme.textTertiary)
+                            Spacer(minLength: 4)
                             Button(intent: MgtStopChargeLiveActivityIntent(vin: context.attributes.vin)) {
                                 Text("Durdur")
                                     .font(.caption2.weight(.medium))

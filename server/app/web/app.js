@@ -1081,6 +1081,7 @@
     $("set-dc-price").value = cfgRes.settings.dcPriceTry;
     $("set-poll-idle").value = cfgRes.settings.pollIdleMin;
     $("set-poll-night").value = cfgRes.settings.pollNightMin;
+    $("set-poll-charging").value = cfgRes.settings.pollChargingMin ?? 5;
     $("set-mg4-win").value = cfgRes.settings.mg4controlActiveWindowMin;
     $("set-min-trip-km").value = cfgRes.settings.minTripDistanceKm ?? 0.3;
     $("settings-meta").textContent = `Alan adı: ${cfgRes.settings.domain} · Saat dilimi: ${cfgRes.settings.timezone} · Ağırlıklı maliyet: ${fmtNum(cfgRes.weightedEnergyPriceTry, 2, "TL/kWh")}`;
@@ -1289,6 +1290,7 @@
             dcPriceTry: Number($("set-dc-price").value),
             pollIdleMin: Number($("set-poll-idle").value),
             pollNightMin: Number($("set-poll-night").value),
+            pollChargingMin: Number($("set-poll-charging").value),
             mg4controlActiveWindowMin: Number($("set-mg4-win").value),
             minTripDistanceKm: Number($("set-min-trip-km").value),
           },

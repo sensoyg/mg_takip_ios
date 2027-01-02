@@ -52,6 +52,13 @@ public struct MgtChargingAttributes: ActivityAttributes {
 
 public enum MgtLiveActivityManager {
     public static func sync(with snapshot: WidgetSnapshot) {
+        Task {
+            await syncAsync(with: snapshot)
+        }
+    }
+
+    public static func syncAsync(with snapshot: WidgetSnapshot) async {
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let isCharging = snapshot.charging == true && !snapshot.empty
         let existing = Activity<MgtChargingAttributes>.activities
@@ -59,16 +66,27 @@ public enum MgtLiveActivityManager {
         if !isCharging {
             for activity in existing {
                 let finalState = activity.content.state
-                Task {
-                    await activity.end(
-                        ActivityContent(state: finalState, staleDate: nil),
-                        dismissalPolicy: .immediate
-                    )
+                await activity.end(
+                    ActivityContent(state: finalState, staleDate: nil),
+                    dismissalPolicy: .immediate
+                )
+            }
+            if !existing.isEmpty {
+                MgtSharedStore.shared.updateDiagnostics {
+                    $0.lastLiveActivityUpdateAt = nowMs
+                    $0.lastLiveActivityError = nil
                 }
             }
             return
         }
 
+        let measurementDate: Date = {
+            if let ts = snapshot.updatedAt, ts.isFinite, ts > 0 {
+                let sec = ts > 1e12 ? ts / 1000.0 : ts
+                return Date(timeIntervalSince1970: sec)
+            }
+            return Date()
+        }()
         let resolvedTitle = snapshot.resolvedTitle
         let state = MgtChargingAttributes.ContentState(
             soc: snapshot.soc ?? 0,
@@ -79,16 +97,21 @@ public enum MgtLiveActivityManager {
             etaLabel: snapshot.etaLabel,
             charging: true,
             isDc: snapshot.isDc ?? false,
-            updatedAt: Date(),
+            updatedAt: measurementDate,
             vehicleTitle: resolvedTitle
         )
-        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(30 * 60))
+        let content = ActivityContent(
+            state: state,
+            staleDate: measurementDate.addingTimeInterval(30 * 60)
+        )
 
         if !existing.isEmpty {
             for activity in existing {
-                Task {
-                    await activity.update(content)
-                }
+                await activity.update(content)
+            }
+            MgtSharedStore.shared.updateDiagnostics {
+                $0.lastLiveActivityUpdateAt = nowMs
+                $0.lastLiveActivityError = nil
             }
             return
         }
@@ -96,12 +119,23 @@ public enum MgtLiveActivityManager {
         let attributes = MgtChargingAttributes(
             vin: snapshot.vin ?? "vehicle",
             vehicleTitle: resolvedTitle,
-            colourHex: snapshot.colourHex ?? "#35d399"
+            colourHex: snapshot.colourHex ?? "#000000"
         )
-        _ = try? Activity<MgtChargingAttributes>.request(
-            attributes: attributes,
-            content: content,
-            pushType: nil
-        )
+        do {
+            _ = try Activity<MgtChargingAttributes>.request(
+                attributes: attributes,
+                content: content,
+                pushType: nil
+            )
+            MgtSharedStore.shared.updateDiagnostics {
+                $0.lastLiveActivityUpdateAt = nowMs
+                $0.lastLiveActivityError = nil
+            }
+        } catch {
+            MgtSharedStore.shared.updateDiagnostics {
+                $0.lastLiveActivityUpdateAt = nowMs
+                $0.lastLiveActivityError = String(error.localizedDescription.prefix(120))
+            }
+        }
     }
 }

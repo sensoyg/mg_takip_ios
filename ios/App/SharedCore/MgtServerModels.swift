@@ -1740,6 +1740,7 @@ public struct MgtServerSettings: Codable, Sendable, Equatable {
     public var dcPriceTry: Double
     public var pollIdleMin: Int
     public var pollNightMin: Int
+    public var pollChargingMin: Int
     public var mg4controlActiveWindowMin: Int
     public var minTripDistanceKm: Double
     public var dataPaused: Bool
@@ -1753,6 +1754,7 @@ public struct MgtServerSettings: Codable, Sendable, Equatable {
         dcPriceTry: Double = 10.5,
         pollIdleMin: Int = 20,
         pollNightMin: Int = 60,
+        pollChargingMin: Int = 5,
         mg4controlActiveWindowMin: Int = 5,
         minTripDistanceKm: Double = 0.3,
         dataPaused: Bool = false,
@@ -1765,6 +1767,7 @@ public struct MgtServerSettings: Codable, Sendable, Equatable {
         self.dcPriceTry = dcPriceTry
         self.pollIdleMin = pollIdleMin
         self.pollNightMin = pollNightMin
+        self.pollChargingMin = pollChargingMin
         self.mg4controlActiveWindowMin = mg4controlActiveWindowMin
         self.minTripDistanceKm = minTripDistanceKm
         self.dataPaused = dataPaused
@@ -1780,6 +1783,7 @@ public struct MgtServerSettings: Codable, Sendable, Equatable {
         dcPriceTry = decodeLossyDouble(c, forKey: .dcPriceTry) ?? 10.5
         pollIdleMin = decodeLossyInt(c, forKey: .pollIdleMin) ?? 20
         pollNightMin = decodeLossyInt(c, forKey: .pollNightMin) ?? 60
+        pollChargingMin = min(60, max(2, decodeLossyInt(c, forKey: .pollChargingMin) ?? 5))
         mg4controlActiveWindowMin = decodeLossyInt(c, forKey: .mg4controlActiveWindowMin) ?? 5
         let rawMin = decodeLossyDouble(c, forKey: .minTripDistanceKm) ?? 0.3
         minTripDistanceKm = min(50.0, max(0.0, rawMin))
@@ -1810,6 +1814,7 @@ public struct MgtServerSettingsPatch: Codable, Sendable, Equatable {
     public var dcPriceTry: Double?
     public var pollIdleMin: Int?
     public var pollNightMin: Int?
+    public var pollChargingMin: Int?
     public var mg4controlActiveWindowMin: Int?
     public var minTripDistanceKm: Double?
     public var dataPaused: Bool?
@@ -1820,6 +1825,7 @@ public struct MgtServerSettingsPatch: Codable, Sendable, Equatable {
         dcPriceTry: Double? = nil,
         pollIdleMin: Int? = nil,
         pollNightMin: Int? = nil,
+        pollChargingMin: Int? = nil,
         mg4controlActiveWindowMin: Int? = nil,
         minTripDistanceKm: Double? = nil,
         dataPaused: Bool? = nil,
@@ -1829,6 +1835,7 @@ public struct MgtServerSettingsPatch: Codable, Sendable, Equatable {
         self.dcPriceTry = dcPriceTry
         self.pollIdleMin = pollIdleMin
         self.pollNightMin = pollNightMin
+        self.pollChargingMin = pollChargingMin
         self.mg4controlActiveWindowMin = mg4controlActiveWindowMin
         self.minTripDistanceKm = minTripDistanceKm
         self.dataPaused = dataPaused
@@ -1841,10 +1848,98 @@ public struct MgtServerSettingsPatch: Codable, Sendable, Equatable {
         if let dcPriceTry { try c.encode(dcPriceTry, forKey: .dcPriceTry) }
         if let pollIdleMin { try c.encode(pollIdleMin, forKey: .pollIdleMin) }
         if let pollNightMin { try c.encode(pollNightMin, forKey: .pollNightMin) }
+        if let pollChargingMin { try c.encode(pollChargingMin, forKey: .pollChargingMin) }
         if let mg4controlActiveWindowMin { try c.encode(mg4controlActiveWindowMin, forKey: .mg4controlActiveWindowMin) }
         if let minTripDistanceKm { try c.encode(minTripDistanceKm, forKey: .minTripDistanceKm) }
         if let dataPaused { try c.encode(dataPaused, forKey: .dataPaused) }
         if let savedPlaces { try c.encode(savedPlaces, forKey: .savedPlaces) }
+    }
+}
+
+public struct MgtServerWidgetSummary: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var activeVin: String?
+    public var vehicleTitle: String?
+    public var soc: Double?
+    public var rangeKm: Double?
+    public var targetSoc: Double?
+    public var locked: Int?
+    public var climateOn: Int?
+    public var charging: Int?
+    public var gunConnected: Int?
+    public var isDc: Int?
+    public var chargingPowerKw: Double?
+    public var chargeRemainingMin: Double?
+    public var chargeRemainingTs: Double?
+    public var speedKmh: Double?
+    public var updatedAt: Double?
+    public var mg4controlLive: Bool
+    public var mg4controlConnected: Bool?
+    public var serverTime: Double
+
+    public init(
+        ok: Bool = true,
+        activeVin: String? = nil,
+        vehicleTitle: String? = nil,
+        soc: Double? = nil,
+        rangeKm: Double? = nil,
+        targetSoc: Double? = nil,
+        locked: Int? = nil,
+        climateOn: Int? = nil,
+        charging: Int? = nil,
+        gunConnected: Int? = nil,
+        isDc: Int? = nil,
+        chargingPowerKw: Double? = nil,
+        chargeRemainingMin: Double? = nil,
+        chargeRemainingTs: Double? = nil,
+        speedKmh: Double? = nil,
+        updatedAt: Double? = nil,
+        mg4controlLive: Bool = false,
+        mg4controlConnected: Bool? = nil,
+        serverTime: Double = 0
+    ) {
+        self.ok = ok
+        self.activeVin = activeVin
+        self.vehicleTitle = vehicleTitle
+        self.soc = soc
+        self.rangeKm = rangeKm
+        self.targetSoc = targetSoc
+        self.locked = locked
+        self.climateOn = climateOn
+        self.charging = charging
+        self.gunConnected = gunConnected
+        self.isDc = isDc
+        self.chargingPowerKw = chargingPowerKw
+        self.chargeRemainingMin = chargeRemainingMin
+        self.chargeRemainingTs = chargeRemainingTs
+        self.speedKmh = speedKmh
+        self.updatedAt = updatedAt
+        self.mg4controlLive = mg4controlLive
+        self.mg4controlConnected = mg4controlConnected
+        self.serverTime = serverTime
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = decodeLossyBool(c, forKey: .ok) ?? false
+        activeVin = try? c.decodeIfPresent(String.self, forKey: .activeVin)
+        vehicleTitle = try? c.decodeIfPresent(String.self, forKey: .vehicleTitle)
+        soc = decodeLossyDouble(c, forKey: .soc)
+        rangeKm = decodeLossyDouble(c, forKey: .rangeKm)
+        targetSoc = decodeLossyDouble(c, forKey: .targetSoc)
+        locked = decodeLossyBinaryFlag(c, forKey: .locked)
+        climateOn = decodeLossyBinaryFlag(c, forKey: .climateOn)
+        charging = decodeLossyBinaryFlag(c, forKey: .charging)
+        gunConnected = decodeLossyBinaryFlag(c, forKey: .gunConnected)
+        isDc = decodeLossyBinaryFlag(c, forKey: .isDc)
+        chargingPowerKw = decodeLossyDouble(c, forKey: .chargingPowerKw)
+        chargeRemainingMin = decodeLossyDouble(c, forKey: .chargeRemainingMin)
+        chargeRemainingTs = decodeLossyDouble(c, forKey: .chargeRemainingTs)
+        speedKmh = decodeLossyDouble(c, forKey: .speedKmh)
+        updatedAt = decodeLossyDouble(c, forKey: .updatedAt)
+        mg4controlLive = decodeLossyBool(c, forKey: .mg4controlLive) ?? false
+        mg4controlConnected = decodeLossyBool(c, forKey: .mg4controlConnected)
+        serverTime = decodeLossyDouble(c, forKey: .serverTime) ?? 0
     }
 }
 

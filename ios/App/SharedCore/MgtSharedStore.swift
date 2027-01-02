@@ -32,6 +32,7 @@ public struct WidgetSnapshot: Codable, Sendable {
     public var chargeCommand: String?
     public var chargeLabel: String?
     public var chargeEnabled: Bool?
+    public var savedAt: Double?
 
     public static var placeholder: WidgetSnapshot {
         WidgetSnapshot(
@@ -71,7 +72,8 @@ public struct WidgetSnapshot: Codable, Sendable {
         climateEnabled: Bool? = nil,
         chargeCommand: String? = nil,
         chargeLabel: String? = nil,
-        chargeEnabled: Bool? = nil
+        chargeEnabled: Bool? = nil,
+        savedAt: Double? = nil
     ) {
         self.empty = empty
         self.title = title
@@ -103,6 +105,7 @@ public struct WidgetSnapshot: Codable, Sendable {
         self.chargeCommand = chargeCommand
         self.chargeLabel = chargeLabel
         self.chargeEnabled = chargeEnabled
+        self.savedAt = savedAt
     }
 
     public var resolvedTitle: String {
@@ -110,6 +113,73 @@ public struct WidgetSnapshot: Codable, Sendable {
             return trimmed
         }
         return "MG Takip"
+    }
+}
+
+public struct WidgetDiagnostics: Codable, Sendable {
+    public var appGroupIdApp: String?
+    public var appGroupIdWidget: String?
+    public var lastWidgetTimelineAt: Double?
+    public var lastWidgetTimelineStatus: String?
+    public var widgetReloadTimestamps24h: [Double]
+    public var bgResolvedTaskId: String?
+    public var bgBundleId: String?
+    public var bgBundlePrefixMatches: Bool?
+    public var bgRegisterOk: Bool?
+    public var bgSubmitError: String?
+    public var lastBgTaskRunAt: Double?
+    public var lastBgTaskResult: String?
+    public var lastLiveActivityUpdateAt: Double?
+    public var lastLiveActivityError: String?
+
+    public init(
+        appGroupIdApp: String? = nil,
+        appGroupIdWidget: String? = nil,
+        lastWidgetTimelineAt: Double? = nil,
+        lastWidgetTimelineStatus: String? = nil,
+        widgetReloadTimestamps24h: [Double] = [],
+        bgResolvedTaskId: String? = nil,
+        bgBundleId: String? = nil,
+        bgBundlePrefixMatches: Bool? = nil,
+        bgRegisterOk: Bool? = nil,
+        bgSubmitError: String? = nil,
+        lastBgTaskRunAt: Double? = nil,
+        lastBgTaskResult: String? = nil,
+        lastLiveActivityUpdateAt: Double? = nil,
+        lastLiveActivityError: String? = nil
+    ) {
+        self.appGroupIdApp = appGroupIdApp
+        self.appGroupIdWidget = appGroupIdWidget
+        self.lastWidgetTimelineAt = lastWidgetTimelineAt
+        self.lastWidgetTimelineStatus = lastWidgetTimelineStatus
+        self.widgetReloadTimestamps24h = widgetReloadTimestamps24h
+        self.bgResolvedTaskId = bgResolvedTaskId
+        self.bgBundleId = bgBundleId
+        self.bgBundlePrefixMatches = bgBundlePrefixMatches
+        self.bgRegisterOk = bgRegisterOk
+        self.bgSubmitError = bgSubmitError
+        self.lastBgTaskRunAt = lastBgTaskRunAt
+        self.lastBgTaskResult = lastBgTaskResult
+        self.lastLiveActivityUpdateAt = lastLiveActivityUpdateAt
+        self.lastLiveActivityError = lastLiveActivityError
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        appGroupIdApp = try? c.decodeIfPresent(String.self, forKey: .appGroupIdApp)
+        appGroupIdWidget = try? c.decodeIfPresent(String.self, forKey: .appGroupIdWidget)
+        lastWidgetTimelineAt = try? c.decodeIfPresent(Double.self, forKey: .lastWidgetTimelineAt)
+        lastWidgetTimelineStatus = try? c.decodeIfPresent(String.self, forKey: .lastWidgetTimelineStatus)
+        widgetReloadTimestamps24h = (try? c.decodeIfPresent([Double].self, forKey: .widgetReloadTimestamps24h)) ?? []
+        bgResolvedTaskId = try? c.decodeIfPresent(String.self, forKey: .bgResolvedTaskId)
+        bgBundleId = try? c.decodeIfPresent(String.self, forKey: .bgBundleId)
+        bgBundlePrefixMatches = try? c.decodeIfPresent(Bool.self, forKey: .bgBundlePrefixMatches)
+        bgRegisterOk = try? c.decodeIfPresent(Bool.self, forKey: .bgRegisterOk)
+        bgSubmitError = try? c.decodeIfPresent(String.self, forKey: .bgSubmitError)
+        lastBgTaskRunAt = try? c.decodeIfPresent(Double.self, forKey: .lastBgTaskRunAt)
+        lastBgTaskResult = try? c.decodeIfPresent(String.self, forKey: .lastBgTaskResult)
+        lastLiveActivityUpdateAt = try? c.decodeIfPresent(Double.self, forKey: .lastLiveActivityUpdateAt)
+        lastLiveActivityError = try? c.decodeIfPresent(String.self, forKey: .lastLiveActivityError)
     }
 }
 
@@ -201,6 +271,7 @@ public final class MgtSharedStore: @unchecked Sendable {
     private let sessionKeyFile = ".mgt_sess.key"
     private let sendingKey = "mgt.widget.sending"
     private let lastBgRefreshKey = "mgt.bg.lastRefreshAt"
+    private let diagnosticsKey = "mgt.diag.v1"
 
     private init() {
         let resolved = Self.resolveAppGroupId()
@@ -258,7 +329,9 @@ public final class MgtSharedStore: @unchecked Sendable {
 
     public func saveSnapshot(_ snapshot: WidgetSnapshot) {
         ioQueue.sync {
-            if let data = try? JSONEncoder().encode(snapshot) {
+            var copy = snapshot
+            copy.savedAt = Date().timeIntervalSince1970 * 1000.0
+            if let data = try? JSONEncoder().encode(copy) {
                 try? writeProtected(data, to: fileURL(snapshotFile))
             }
         }
@@ -477,5 +550,62 @@ public final class MgtSharedStore: @unchecked Sendable {
 
     public func setDoubleValue(_ key: String, value: Double) {
         defaults.set(value, forKey: key)
+    }
+
+    // MARK: - Diagnostics
+
+    public func loadDiagnostics() -> WidgetDiagnostics {
+        ioQueue.sync {
+            guard let data = defaults.data(forKey: diagnosticsKey),
+                  let decoded = try? JSONDecoder().decode(WidgetDiagnostics.self, from: data) else {
+                return WidgetDiagnostics()
+            }
+            return decoded
+        }
+    }
+
+    public func updateDiagnostics(_ mutate: (inout WidgetDiagnostics) -> Void) {
+        ioQueue.sync {
+            var diag: WidgetDiagnostics
+            if let data = defaults.data(forKey: diagnosticsKey),
+               let decoded = try? JSONDecoder().decode(WidgetDiagnostics.self, from: data) {
+                diag = decoded
+            } else {
+                diag = WidgetDiagnostics()
+            }
+            mutate(&diag)
+            let cutoff = Date().timeIntervalSince1970 * 1000.0 - 86_400_000.0
+            diag.widgetReloadTimestamps24h = Array(
+                diag.widgetReloadTimestamps24h
+                    .filter { $0.isFinite && $0 >= cutoff }
+                    .suffix(120)
+            )
+            if let data = try? JSONEncoder().encode(diag) {
+                defaults.set(data, forKey: diagnosticsKey)
+            }
+        }
+    }
+
+    public func recordWidgetTimeline(
+        nowMs: Double = Date().timeIntervalSince1970 * 1000.0,
+        status: String,
+        countedNetworkFetch: Bool,
+        appGroupId: String? = nil
+    ) {
+        updateDiagnostics { diag in
+            if let appGroupId, !appGroupId.isEmpty {
+                diag.appGroupIdWidget = appGroupId
+            }
+            diag.lastWidgetTimelineAt = nowMs
+            diag.lastWidgetTimelineStatus = status
+            if countedNetworkFetch {
+                diag.widgetReloadTimestamps24h.append(nowMs)
+            }
+        }
+    }
+
+    public func widgetReloadCountLast24h(nowMs: Double = Date().timeIntervalSince1970 * 1000.0) -> Int {
+        let cutoff = nowMs - 86_400_000.0
+        return loadDiagnostics().widgetReloadTimestamps24h.filter { $0.isFinite && $0 >= cutoff }.count
     }
 }

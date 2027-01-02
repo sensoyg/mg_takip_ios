@@ -32,7 +32,7 @@ struct MgtTakipApp: App {
                     if newPhase == .background {
                         store.onAppEnteredBackground()
                         if store.isSignedIn && !store.settings.dataPaused {
-                            AppDelegate.scheduleNextRefresh()
+                            AppDelegate.scheduleNextRefresh(isCharging: store.currentSample?.isCharging == true)
                         }
                     } else if newPhase == .active {
                         Task { await store.onAppBecameActive() }

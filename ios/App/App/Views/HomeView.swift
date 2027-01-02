@@ -1,16 +1,25 @@
+import CoreLocation
 import SwiftUI
 
 struct HomeView: View {
     @Environment(MgtAppStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showUnlockConfirm = false
     @State private var showTrunkConfirm = false
     @State private var homeAddress: String?
     @State private var geocodeThrottle = MgtGeocodeThrottle()
     @State private var lastGeocodedVin: String?
+    @State private var compassTracker = MgtSheetLocationTracker()
+    @State private var displayedCompassBearing: Double?
 
     private var vehicle: MgtVehicle? { store.currentVehicle }
     private var sample: MgtSample? { store.currentSample }
-    private var vehicleHeading: Double { store.currentHeading ?? 0 }
+    private var locationIconName: String {
+        displayedCompassBearing != nil ? "location.north.fill" : "location.fill"
+    }
+    private var locationIconRotation: Double {
+        displayedCompassBearing ?? 0
+    }
     private var locationGeocodeKey: String {
         guard let vin = vehicle?.vin, let loc = store.currentLocation else { return "" }
         return String(format: "%@|%.4f|%.4f", vin, loc.lat, loc.lon)
@@ -58,12 +67,44 @@ struct HomeView: View {
         .refreshable {
             await store.refreshNow(force: true)
         }
+        .onAppear {
+            if let loc = store.currentLocation {
+                compassTracker.updateTarget(CLLocationCoordinate2D(latitude: loc.lat, longitude: loc.lon))
+            }
+            if scenePhase == .active {
+                compassTracker.startIfAuthorized()
+            }
+        }
+        .onDisappear {
+            compassTracker.stop()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                compassTracker.startIfAuthorized()
+            } else {
+                compassTracker.stop()
+            }
+        }
+        .onChange(of: compassTracker.relativeBearingToCar) { _, newBearing in
+            guard let newBearing else {
+                displayedCompassBearing = nil
+                return
+            }
+            withAnimation(.linear(duration: 0.18)) {
+                if let current = displayedCompassBearing {
+                    displayedCompassBearing = mgtAccumulatedHeading(current: current, target: newBearing)
+                } else {
+                    displayedCompassBearing = newBearing
+                }
+            }
+        }
         .task(id: locationGeocodeKey) {
             guard let loc = store.currentLocation else {
                 homeAddress = nil
                 lastGeocodedVin = nil
                 return
             }
+            compassTracker.updateTarget(CLLocationCoordinate2D(latitude: loc.lat, longitude: loc.lon))
             let currentVin = vehicle?.vin
             let vinChanged = currentVin != lastGeocodedVin
             guard vinChanged || homeAddress == nil || geocodeThrottle.shouldGeocode(lat: loc.lat, lon: loc.lon) else {
@@ -376,8 +417,8 @@ struct HomeView: View {
             }
 
             HomeQuickButton(
-                systemImage: "location.north.fill",
-                iconRotation: vehicleHeading,
+                systemImage: locationIconName,
+                iconRotation: locationIconRotation,
                 title: "Konum",
                 isBusy: false,
                 activeTint: nil,
@@ -398,7 +439,7 @@ struct HomeView: View {
                 glassCardRow(icon: "car.side", title: "Kontrol", subtitle: controlSubtitle, route: .control)
                 glassCardRow(icon: "thermometer.medium", title: "Klima", subtitle: climateSubtitle, route: .climate)
                 glassCardRow(icon: "bolt", title: "Şarj", subtitle: chargeSubtitle, route: .charge)
-                glassCardRow(icon: "location.north.fill", iconRotation: vehicleHeading, title: "Konum", subtitle: locationSubtitle, route: .location)
+                glassCardRow(icon: locationIconName, iconRotation: locationIconRotation, title: "Konum", subtitle: locationSubtitle, route: .location)
                 glassCardRow(icon: "map", title: "Sürüşlerim & Geçmiş", subtitle: tripsSubtitle, route: .tripsHistory)
                 glassCardRow(icon: "battery.100percent.bolt", title: "Batarya & Raporlar", subtitle: reportsSubtitle, route: .batteryReports)
                 glassCardRow(icon: "calendar.badge.clock", title: "Planlama", subtitle: store.quickAction?.name ?? "Otomasyonlar ve hızlı başlat", route: .schedule)

@@ -21,7 +21,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import ServerConfig, load_config
-from .cost import apply_charge_cost, compute_weighted_energy_price, get_tariffs, recalculate_weighted_trips
+from .cost import (
+    apply_charge_cost,
+    charge_override_dict,
+    compute_weighted_energy_price,
+    get_tariffs,
+    get_tariffs_meta,
+    recalculate_weighted_trips,
+    sync_pricing_from_device,
+)
 from .db import Database
 from .live_hub import (
     DEFAULT_COMMAND_TIMEOUT_S,
@@ -109,6 +117,7 @@ class SettingsPatch(BaseModel):
     dcPriceTry: float | None = Field(default=None, ge=0, le=500)
     pollIdleMin: int | None = Field(default=None, ge=5, le=720)
     pollNightMin: int | None = Field(default=None, ge=15, le=1440)
+    pollChargingMin: int | None = Field(default=None, ge=2, le=60)
     mg4controlActiveWindowMin: int | None = Field(default=None, ge=1, le=60)
     minTripDistanceKm: float | None = Field(default=None, ge=0.0, le=50.0)
     dataPaused: bool | None = None
@@ -251,6 +260,10 @@ def _get_settings_dict(db: Database, cfg: ServerConfig) -> dict[str, Any]:
         "dcPriceTry": tariffs["dcPriceTry"],
         "pollIdleMin": max(5, int(poll_idle_raw if poll_idle_raw is not None else cfg.poll_idle_min)),
         "pollNightMin": max(15, int(poll_night_raw if poll_night_raw is not None else cfg.poll_night_min)),
+        "pollChargingMin": max(
+            2,
+            min(60, int(stored["pollChargingMin"] if stored.get("pollChargingMin") is not None else cfg.poll_charging_min)),
+        ),
         "mg4controlActiveWindowMin": max(
             1, int(mg4_win_raw if mg4_win_raw is not None else cfg.mg4control_active_window_min)
         ),
@@ -681,7 +694,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             await poller.stop()
             db.close()
 
-    app = FastAPI(title="MG Takip Self-Hosted", version="1.2.1", lifespan=lifespan)
+    app = FastAPI(title="MG Takip Self-Hosted", version="1.2.2", lifespan=lifespan)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -732,7 +745,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "status": "healthy", "version": "1.2.1", "serverTime": time.time() * 1000.0}
+        return {"ok": True, "status": "healthy", "version": "1.2.2", "serverTime": time.time() * 1000.0}
 
     # --- Mobile / Web Auth ---
 
@@ -1062,6 +1075,26 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             return JSONResponse(status_code=status, content={"ok": False, "error": str(exc)})
         return JSONResponse(content=result)
 
+    @app.post("/api/ingest/mg4control/pricing-sync")
+    async def ingest_mg4control_pricing_sync(
+        request: Request,
+        dk: dict[str, Any] = Depends(require_device_key),
+    ) -> JSONResponse:
+        payload = await _read_json_maybe_gzip(request)
+        req_vin = str(payload.get("vin") or dk["vin"] or "").strip().upper() or None
+        bound_vin = str(dk["vin"]).strip().upper() if dk.get("vin") else None
+        if bound_vin and req_vin and req_vin != bound_vin:
+            return JSONResponse(status_code=403, content={"ok": False, "error": "Device key bound to different VIN"})
+        active_vin = req_vin or bound_vin
+        changed, resp = sync_pricing_from_device(_get_db(request), _get_cfg(request), active_vin, payload)
+        if changed:
+            live_hub = _get_live_hub(request)
+            await live_hub.broadcast_pricing_updated(
+                {"vin": active_vin, "tariffs": resp["tariffs"]},
+                vin=active_vin,
+            )
+        return JSONResponse(content=resp)
+
     # --- WebSocket Live 1 Hz & Command Endpoints ---
 
     @app.websocket("/api/ingest/mg4control/ws")
@@ -1259,6 +1292,164 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 await live_hub.remove_viewer(viewer.conn_id)
 
     # --- Authenticated Web Dashboard API (/api/v1/*) ---
+
+    @app.get("/api/v1/widget")
+    async def v1_widget(
+        request: Request,
+        vin: str | None = Query(default=None),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        db = _get_db(request)
+        cfg = _get_cfg(request)
+        live_hub = _get_live_hub(request)
+        vehicles = db.list_vehicles()
+        active_vin = _resolve_vin(db, vin)
+        now_ms = time.time() * 1000.0
+        settings = _get_settings_dict(db, cfg)
+        active_window_ms = settings["mg4controlActiveWindowMin"] * 60_000.0
+
+        mg4_connected = live_hub.is_vehicle_connected(active_vin) if active_vin else False
+        live_frame = live_hub.get_latest_frame(active_vin) if active_vin else None
+
+        base_sample = _resolve_locked_cached_doors(db.latest_sample(active_vin)) if active_vin else None
+        ismart_fallback: dict[str, Any] | None = None
+        rem_source_ts: float | None = None
+        if active_vin and base_sample and base_sample.get("source") == "mg4control":
+            fb_row = db.query_one(
+                "SELECT json FROM samples WHERE vin = ? AND source != 'mg4control' ORDER BY ts DESC LIMIT 1",
+                (active_vin,),
+            )
+            if fb_row:
+                try:
+                    raw_fb = json.loads(str(fb_row["json"]))
+                except Exception:
+                    raw_fb = None
+                if isinstance(raw_fb, dict):
+                    ismart_fallback = _resolve_locked_cached_doors(raw_fb)
+            merged_base = dict(base_sample)
+            if merged_base.get("chargeRemainingMin") is not None and merged_base.get("ts"):
+                rem_source_ts = float(merged_base["ts"])
+            if ismart_fallback:
+                for key in (
+                    "targetSoc",
+                    "locked",
+                    "climateOn",
+                    "gunConnected",
+                    "chargeCode",
+                    "chargeRemainingMin",
+                    "chargingPowerKw",
+                    "soc",
+                    "rangeKm",
+                ):
+                    if merged_base.get(key) is None and ismart_fallback.get(key) is not None:
+                        merged_base[key] = ismart_fallback[key]
+                        if key == "chargeRemainingMin" and ismart_fallback.get("ts"):
+                            rem_source_ts = float(ismart_fallback["ts"])
+            base_sample = merged_base
+        elif base_sample and base_sample.get("chargeRemainingMin") is not None and base_sample.get("ts"):
+            rem_source_ts = float(base_sample["ts"])
+
+        latest_sample = merge_vhal_over_sample(base_sample, live_frame, mg4_connected=mg4_connected)
+
+        latest_1hz_row = (
+            db.query_one("SELECT * FROM telemetry_1hz WHERE vin = ? ORDER BY ts DESC LIMIT 1", (active_vin,))
+            if active_vin
+            else None
+        )
+        db_1hz = dict(latest_1hz_row) if latest_1hz_row else None
+        if live_frame and (
+            mg4_connected or float(live_frame.get("ts") or 0.0) >= float((db_1hz or {}).get("ts") or 0.0)
+        ):
+            latest_1hz = frame_to_latest1hz(live_frame, db_1hz)
+        else:
+            latest_1hz = db_1hz
+
+        candidates = [
+            float(db_1hz["ts"]) if db_1hz and db_1hz.get("ts") else None,
+            live_hub.get_vehicle_last_seen(active_vin) if active_vin else None,
+            float(live_frame["ts"]) if live_frame and live_frame.get("ts") else None,
+        ]
+        valid_ts = [t for t in candidates if t is not None and t > 0]
+        last_1hz_ts = max(valid_ts) if valid_ts else None
+        mg4_live = bool(mg4_connected or (last_1hz_ts and (now_ms - last_1hz_ts) <= active_window_ms))
+
+        matching_veh = next((v for v in vehicles if v.get("vin") == active_vin), vehicles[0] if vehicles else None)
+        title = (matching_veh.get("name") or "").strip() if matching_veh else ""
+        if not title and matching_veh:
+            title = " ".join(p for p in (matching_veh.get("brand"), matching_veh.get("model")) if p).strip()
+
+        s_ts = float(latest_sample.get("ts") or 0.0) if latest_sample else 0.0
+        hz_ts = float(latest_1hz.get("ts") or 0.0) if latest_1hz else 0.0
+        hz_newer = hz_ts > s_ts
+
+        def _pick_newer(s_key: str, hz_key: str | None = None) -> Any:
+            hkey = hz_key or s_key
+            s_val = latest_sample.get(s_key) if latest_sample else None
+            h_val = latest_1hz.get(hkey) if latest_1hz else None
+            return (h_val if h_val is not None else s_val) if hz_newer else (s_val if s_val is not None else h_val)
+
+        raw_chg = _pick_newer("charging", "charging")
+        charging_flag = int(raw_chg) if raw_chg in (0, 1) else None
+        raw_gun = latest_sample.get("gunConnected") if latest_sample else None
+        gun_flag = int(raw_gun) if raw_gun in (0, 1) else None
+        raw_is_dc = latest_1hz.get("is_dc") if (hz_newer and latest_1hz) else None
+        charge_code = latest_sample.get("chargeCode") if latest_sample else None
+        if raw_is_dc in (0, 1):
+            is_dc_flag = int(raw_is_dc)
+        elif charge_code is not None:
+            is_dc_flag = 1 if int(charge_code) in (10, 11, 12) else 0
+        elif latest_1hz and latest_1hz.get("is_dc") in (0, 1):
+            is_dc_flag = int(latest_1hz["is_dc"])
+        else:
+            is_dc_flag = None
+
+        if charging_flag == 0:
+            power_kw = 0.0
+            rem_min = None
+            rem_ts = None
+        else:
+            hz_pow = latest_1hz.get("power_kw") if latest_1hz else None
+            s_pow = latest_sample.get("chargingPowerKw") if latest_sample else None
+            if hz_newer and hz_pow is not None:
+                power_kw = abs(float(hz_pow))
+            elif s_pow is not None:
+                power_kw = abs(float(s_pow))
+            elif hz_pow is not None:
+                power_kw = abs(float(hz_pow))
+            else:
+                power_kw = None
+            rem_min = latest_sample.get("chargeRemainingMin") if latest_sample else None
+            if rem_min is not None:
+                rem_ts = rem_source_ts if (rem_source_ts is not None and rem_source_ts > 0) else (s_ts if s_ts > 0 else None)
+            else:
+                rem_ts = None
+
+        updated_at = max(s_ts, hz_ts) if max(s_ts, hz_ts) > 0 else None
+        raw_locked = latest_sample.get("locked") if latest_sample else None
+        raw_climate = latest_sample.get("climateOn") if latest_sample else None
+        raw_speed = _pick_newer("speedKmh", "speed_kmh")
+
+        return {
+            "ok": True,
+            "activeVin": active_vin,
+            "vehicleTitle": title or None,
+            "soc": _pick_newer("soc", "soc"),
+            "rangeKm": _pick_newer("rangeKm", "range_km"),
+            "targetSoc": latest_sample.get("targetSoc") if latest_sample else None,
+            "locked": int(raw_locked) if raw_locked in (0, 1) else None,
+            "climateOn": int(raw_climate) if raw_climate in (0, 1) else None,
+            "charging": charging_flag,
+            "gunConnected": gun_flag,
+            "isDc": is_dc_flag,
+            "chargingPowerKw": round(power_kw, 2) if power_kw is not None else None,
+            "chargeRemainingMin": rem_min,
+            "chargeRemainingTs": rem_ts,
+            "speedKmh": raw_speed,
+            "updatedAt": updated_at,
+            "mg4controlLive": mg4_live,
+            "mg4controlConnected": mg4_connected,
+            "serverTime": now_ms,
+        }
 
     @app.get("/api/v1/overview")
     async def v1_overview(
@@ -1458,6 +1649,12 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         )
         if not updated:
             raise HTTPException(status_code=404, detail="Charge session not found")
+        live_hub = _get_live_hub(request)
+        ov = charge_override_dict(updated)
+        meta = get_tariffs_meta(_get_db(request), _get_cfg(request))
+        vin_str = str(updated["vin"])
+        await live_hub.push_pricing_sync({"tariffs": meta, "chargeOverrides": [ov]}, vin=vin_str)
+        await live_hub.broadcast_pricing_updated({"vin": vin_str, "chargeId": charge_id}, vin=vin_str)
         return {"ok": True, "charge": _charge_dict(updated)}
 
     @app.get("/api/v1/charges/{charge_id}/export")
@@ -1600,6 +1797,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         db = _get_db(request)
         cfg = _get_cfg(request)
         poller = _get_poller(request)
+        live_hub = _get_live_hub(request)
         current = db.get_json_kv("server.settings") or {}
         tariff_changed = False
         pause_changed = False
@@ -1608,6 +1806,7 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
             "dcPriceTry",
             "pollIdleMin",
             "pollNightMin",
+            "pollChargingMin",
             "mg4controlActiveWindowMin",
             "minTripDistanceKm",
         ):
@@ -1616,6 +1815,8 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
                 if field_name in ("acPriceTry", "dcPriceTry") and current.get(field_name) != val:
                     tariff_changed = True
                 current[field_name] = val
+        if tariff_changed:
+            current["tariffsUpdatedAt"] = time.time() * 1000.0
         if body.dataPaused is not None:
             pause_changed = bool(current.get("dataPaused", False)) != bool(body.dataPaused)
             current["dataPaused"] = bool(body.dataPaused)
@@ -1634,6 +1835,9 @@ def create_app(config_overrides: dict[str, object] | None = None) -> FastAPI:
         if tariff_changed:
             for v in db.list_vehicles():
                 recalculate_weighted_trips(db, cfg, v["vin"])
+            meta = get_tariffs_meta(db, cfg)
+            await live_hub.push_pricing_sync({"tariffs": meta, "chargeOverrides": []})
+            await live_hub.broadcast_pricing_updated({"tariffs": meta})
         vin = _resolve_vin(db, None)
         weighted = compute_weighted_energy_price(db, cfg, vin) if vin else get_tariffs(db, cfg)["acPriceTry"]
         return {"ok": True, "settings": _get_settings_dict(db, cfg), "weightedEnergyPriceTry": weighted}

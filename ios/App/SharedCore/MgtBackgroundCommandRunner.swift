@@ -157,59 +157,51 @@ public enum MgtBackgroundCommandRunner {
 
     public static func refreshTelemetry() async -> (ok: Bool, summary: String) {
         let store = MgtSharedStore.shared
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
         guard let session = store.loadSession(), !session.demo, !session.vin.isEmpty else {
+            store.updateDiagnostics {
+                $0.lastBgTaskRunAt = nowMs
+                $0.lastBgTaskResult = "no-session"
+            }
             return (false, readStatusSummary())
         }
         var snapshot = store.loadSnapshot()
         let prevCharging = snapshot.charging == true
         let prevSoc = snapshot.soc
+        let prevRange = snapshot.rangeKm
+        let prevLocked = snapshot.locked
+        let prevClimate = snapshot.climateOn
+        let prevGun = snapshot.gunConnected
+        let prevPower = snapshot.chargingPowerKw
+        let prevUpdatedAt = snapshot.updatedAt ?? 0
+        let prevSavedAt = snapshot.savedAt ?? 0
 
         do {
             let telemetry: MgtSaicTelemetry?
             var measuredAt: Double?
+            var updatedTitle: String?
             if session.mode == "server" {
                 let server = MgtServerClient(serverUrl: session.effectiveServerUrl, token: session.accountToken)
-                if let ov = try? await server.fetchOverviewQuick(vin: session.vin, timeoutSeconds: 10) {
-                    let s = ov.latestSample
-                    let hz = ov.latest1hz
-                    let sTs = s?.ts ?? 0
-                    let hzTs = hz?.ts ?? 0
-                    let hzNewer = hzTs > sTs
-                    measuredAt = max(sTs, hzTs)
-                    let chgInt = hzNewer ? (hz?.charging ?? s?.charging) : (s?.charging ?? hz?.charging)
-                    let isCharging: Bool? = (chgInt == 0 || chgInt == 1) ? (chgInt == 1) : nil
-                    let isDc: Bool = {
-                        if hzNewer, let hzDc = hz?.isDc, hzDc == 0 || hzDc == 1 {
-                            return hzDc == 1
-                        }
-                        if let code = s?.chargeCode {
-                            return code == 10 || code == 11 || code == 12
-                        }
-                        return hz?.isDc == 1
-                    }()
-                    let powVal: Double? = (isCharging == false)
-                        ? 0
-                        : (hzNewer ? (hz?.powerKw.map { abs($0) } ?? s?.chargingPowerKw) : (s?.chargingPowerKw ?? hz?.powerKw.map { abs($0) }))
-                    var t = MgtSaicTelemetry(
-                        soc: hzNewer ? (hz?.soc ?? s?.soc) : (s?.soc ?? hz?.soc),
-                        rangeKm: hzNewer ? (hz?.rangeKm ?? s?.rangeKm) : (s?.rangeKm ?? hz?.rangeKm),
-                        locked: s?.locked,
-                        climateOn: s?.climateOn,
-                        charging: isCharging,
-                        gunConnected: (s?.gunConnected == 0 || s?.gunConnected == 1) ? (s?.gunConnected == 1) : nil,
-                        chargingPowerKw: powVal,
-                        chargeRemainingMin: isCharging == false ? nil : s?.chargeRemainingMin,
-                        targetSoc: s?.targetSoc,
-                        isDc: isDc
-                    )
-                    t.lat = hzNewer ? (hz?.lat ?? s?.lat) : (s?.lat ?? hz?.lat)
-                    t.lon = hzNewer ? (hz?.lon ?? s?.lon) : (s?.lon ?? hz?.lon)
-                    t.heading = hzNewer ? (hz?.heading ?? s?.heading) : (s?.heading ?? hz?.heading)
-                    telemetry = t
-                } else {
-                    telemetry = try await server.syncLatestSnapshot(vin: session.vin)
-                    measuredAt = telemetry?.statusTs
-                }
+                let summary = try await server.fetchWidgetSummary(vin: session.vin, timeoutSeconds: 10)
+                measuredAt = summary.updatedAt
+                updatedTitle = summary.vehicleTitle
+                let isCharging: Bool? = (summary.charging == 0 || summary.charging == 1) ? (summary.charging == 1) : nil
+                let isDc: Bool = summary.isDc == 1
+                let powVal: Double? = (isCharging == false) ? 0 : summary.chargingPowerKw.map { abs($0) }
+                var t = MgtSaicTelemetry(
+                    soc: summary.soc,
+                    rangeKm: summary.rangeKm,
+                    locked: summary.locked,
+                    climateOn: summary.climateOn,
+                    charging: isCharging,
+                    gunConnected: (summary.gunConnected == 0 || summary.gunConnected == 1) ? (summary.gunConnected == 1) : nil,
+                    chargingPowerKw: powVal,
+                    chargeRemainingMin: isCharging == false ? nil : summary.chargeRemainingMin,
+                    targetSoc: summary.targetSoc,
+                    isDc: isDc
+                )
+                t.statusTs = summary.chargeRemainingTs ?? summary.updatedAt
+                telemetry = t
             } else {
                 let client = MgtSaicClient(config: session)
                 client.onTokenUpdated = { newToken, expiresAt in
@@ -229,78 +221,115 @@ public enum MgtBackgroundCommandRunner {
             }
 
             if let t = telemetry {
-                let nowMs = Date().timeIntervalSince1970 * 1000.0
                 if session.mode != "server", let ts = t.statusTs, ts > 0 {
                     measuredAt = ts < 1e12 ? ts * 1000 : ts
                 }
                 let sampleMs = measuredAt ?? (session.mode == "server" ? 0 : nowMs)
-                guard sampleMs > 0, sampleMs >= (snapshot.updatedAt ?? 0) else {
-                    return (false, readStatusSummary())
-                }
-                if let soc = t.soc { snapshot.soc = soc }
-                if let range = t.rangeKm { snapshot.rangeKm = range }
-                if let locked = t.locked {
-                    snapshot.locked = locked
-                    snapshot.lockCommand = locked == 1 ? "unlock" : "lock"
-                    snapshot.lockLabel = locked == 1 ? "Kilidi aç" : "Kilitle"
-                }
-                if let climate = t.climateOn {
-                    snapshot.climateOn = climate
-                    snapshot.climateCommand = climate == 1 ? "climate_off" : "climate_on"
-                    snapshot.climateLabel = climate == 1 ? "Klima kapat" : "Klima aç"
-                }
-                if let charging = t.charging {
-                    snapshot.charging = charging
-                    snapshot.chargeCommand = charging ? "charge_stop" : "charge_start"
-                    snapshot.chargeLabel = charging ? "Şarjı durdur" : "Şarjı başlat"
-                }
-                if let gun = t.gunConnected { snapshot.gunConnected = gun }
-                if let kw = t.chargingPowerKw { snapshot.chargingPowerKw = kw }
-                if let min = t.chargeRemainingMin {
-                    snapshot.chargeRemainingMin = min
-                    snapshot.etaLabel = formatEta(minutes: min, measuredAt: sampleMs)
-                } else if t.charging == false {
-                    snapshot.etaLabel = nil
-                }
-                if let target = t.targetSoc { snapshot.targetSoc = target }
-                snapshot.isDc = t.isDc
-                snapshot.updatedAt = sampleMs
+                if sampleMs > 0 && sampleMs >= prevUpdatedAt {
+                    snapshot.empty = false
+                    if let updatedTitle, !updatedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        snapshot.title = updatedTitle
+                    }
+                    if let soc = t.soc { snapshot.soc = soc }
+                    if let range = t.rangeKm { snapshot.rangeKm = range }
+                    if let locked = t.locked {
+                        snapshot.locked = locked
+                        snapshot.lockCommand = locked == 1 ? "unlock" : "lock"
+                        snapshot.lockLabel = locked == 1 ? "Kilidi aç" : "Kilitle"
+                    }
+                    if let climate = t.climateOn {
+                        snapshot.climateOn = climate
+                        snapshot.climateCommand = climate == 1 ? "climate_off" : "climate_on"
+                        snapshot.climateLabel = climate == 1 ? "Klima kapat" : "Klima aç"
+                    }
+                    if let charging = t.charging {
+                        snapshot.charging = charging
+                        snapshot.chargeCommand = charging ? "charge_stop" : "charge_start"
+                        snapshot.chargeLabel = charging ? "Durdur" : "Şarj başlat"
+                    }
+                    if let gun = t.gunConnected { snapshot.gunConnected = gun }
+                    if let kw = t.chargingPowerKw { snapshot.chargingPowerKw = kw }
+                    if let min = t.chargeRemainingMin, min > 0, t.charging == true {
+                        snapshot.chargeRemainingMin = min
+                        let etaAnchor = (session.mode == "server" ? (t.statusTs ?? sampleMs) : sampleMs)
+                        snapshot.etaLabel = formatEta(minutes: min, measuredAt: etaAnchor)
+                    } else if t.charging == false {
+                        snapshot.chargeRemainingMin = nil
+                        snapshot.etaLabel = nil
+                    }
+                    if let target = t.targetSoc { snapshot.targetSoc = target }
+                    snapshot.isDc = t.isDc
+                    snapshot.updatedAt = sampleMs
 
-                store.saveSnapshot(snapshot)
-                store.setLastBackgroundRefreshAt(nowMs)
-                MgtLiveActivityManager.sync(with: snapshot)
-                WidgetCenter.shared.reloadAllTimelines()
+                    let didChange = snapshot.soc != prevSoc
+                        || snapshot.rangeKm != prevRange
+                        || snapshot.locked != prevLocked
+                        || snapshot.climateOn != prevClimate
+                        || (snapshot.charging == true) != prevCharging
+                        || snapshot.gunConnected != prevGun
+                        || snapshot.chargingPowerKw != prevPower
+                        || sampleMs != prevUpdatedAt
 
-                // The server sync delivers raw samples. Do not insert a synthetic duplicate.
-                if session.mode != "server" {
-                    store.enqueueUpdate(NativeSyncUpdate(
-                        id: UUID().uuidString,
-                        ts: sampleMs,
-                        kind: "telemetry",
+                    store.saveSnapshot(snapshot)
+                    store.setLastBackgroundRefreshAt(nowMs)
+                    await MgtLiveActivityManager.syncAsync(with: snapshot)
+                    if didChange || (nowMs - prevSavedAt) >= 15 * 60 * 1000.0 {
+                        WidgetCenter.shared.reloadTimelines(ofKind: "MgtVehicleWidget")
+                    }
+
+                    // The server sync delivers raw samples. Do not insert a synthetic duplicate.
+                    if session.mode != "server" {
+                        store.enqueueUpdate(NativeSyncUpdate(
+                            id: UUID().uuidString,
+                            ts: sampleMs,
+                            kind: "telemetry",
+                            vin: session.vin,
+                            soc: t.soc,
+                            rangeKm: t.rangeKm,
+                            locked: t.locked,
+                            climateOn: t.climateOn,
+                            charging: t.charging,
+                            gunConnected: t.gunConnected,
+                            chargingPowerKw: t.chargingPowerKw,
+                            chargeRemainingMin: t.chargeRemainingMin,
+                            targetSoc: t.targetSoc
+                        ))
+                    }
+
+                    checkBackgroundNotifications(
+                        title: snapshot.title ?? "MG Takip",
                         vin: session.vin,
-                        soc: t.soc,
-                        rangeKm: t.rangeKm,
-                        locked: t.locked,
-                        climateOn: t.climateOn,
-                        charging: t.charging,
-                        gunConnected: t.gunConnected,
-                        chargingPowerKw: t.chargingPowerKw,
-                        chargeRemainingMin: t.chargeRemainingMin,
-                        targetSoc: t.targetSoc
-                    ))
-                }
+                        prevCharging: prevCharging,
+                        prevSoc: prevSoc,
+                        next: t,
+                        prefs: session.notificationPrefs ?? MgtNotificationPrefs()
+                    )
 
-                checkBackgroundNotifications(
-                    title: snapshot.title ?? "MG Takip",
-                    vin: session.vin,
-                    prevCharging: prevCharging,
-                    prevSoc: prevSoc,
-                    next: t,
-                    prefs: session.notificationPrefs ?? MgtNotificationPrefs()
-                )
+                    store.updateDiagnostics {
+                        $0.lastBgTaskRunAt = nowMs
+                        $0.lastBgTaskResult = didChange ? "updated" : "unchanged"
+                    }
+                } else {
+                    store.setLastBackgroundRefreshAt(nowMs)
+                    await MgtLiveActivityManager.syncAsync(with: snapshot)
+                    store.updateDiagnostics {
+                        $0.lastBgTaskRunAt = nowMs
+                        $0.lastBgTaskResult = "unchanged"
+                    }
+                }
+            } else {
+                store.updateDiagnostics {
+                    $0.lastBgTaskRunAt = nowMs
+                    $0.lastBgTaskResult = "empty"
+                }
             }
             return (true, readStatusSummary())
         } catch {
+            let shortErr = String(error.localizedDescription.prefix(100))
+            store.updateDiagnostics {
+                $0.lastBgTaskRunAt = nowMs
+                $0.lastBgTaskResult = "err: \(shortErr)"
+            }
             return (false, error.localizedDescription)
         }
     }

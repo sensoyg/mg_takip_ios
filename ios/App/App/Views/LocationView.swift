@@ -15,7 +15,7 @@ struct LocationView: View {
     @State private var previewCamera: MapCameraPosition = .automatic
     @State private var mapLiveFeed: MgtMapLiveFeed?
     @State private var geocodeThrottle = MgtGeocodeThrottle()
-    @State private var displayedHeading: Double?
+    @State private var displayedCompassBearing: Double?
     @State private var lastGeocodedVin: String?
 
     private var location: MgtVehicleLocation? { store.currentLocation }
@@ -45,16 +45,9 @@ struct LocationView: View {
                                     Circle()
                                         .fill(CarTheme.textPrimary)
                                         .frame(width: 28, height: 28)
-                                    if let arrowHeading = displayedHeading {
-                                        Image(systemName: "location.north.fill")
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(.black)
-                                            .rotationEffect(.degrees(arrowHeading))
-                                    } else {
-                                        Image(systemName: "car.fill")
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(.black)
-                                    }
+                                    Image(systemName: "car.fill")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.black)
                                 }
                             }
                         }
@@ -138,10 +131,18 @@ struct LocationView: View {
                                 tracker.updateTarget(coordinate)
                                 tracker.requestAndLocate()
                             } label: {
-                                Label(
-                                    tracker.distanceText ?? "Mesafeyi ölç",
-                                    systemImage: "location"
-                                )
+                                HStack(spacing: 5) {
+                                    if let bearing = displayedCompassBearing {
+                                        Image(systemName: "location.north.fill")
+                                            .font(.caption2.weight(.bold))
+                                            .rotationEffect(.degrees(bearing))
+                                            .animation(.linear(duration: 0.18), value: bearing)
+                                    } else {
+                                        Image(systemName: "location")
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                    Text(tracker.distanceText ?? "Mesafeyi ölç")
+                                }
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(CarTheme.textPrimary)
@@ -245,7 +246,6 @@ struct LocationView: View {
             if let coordinate {
                 previewCamera = .camera(MapCamera(centerCoordinate: coordinate, distance: 650, heading: 0, pitch: 0))
             }
-            displayedHeading = store.currentHeading
             syncMapLiveFeed()
         }
         .onChange(of: liveUpdateKey) { _, _ in
@@ -255,20 +255,18 @@ struct LocationView: View {
             }
             syncMapLiveFeed()
         }
-        .onChange(of: store.currentHeading) { _, newHeading in
-            guard let newHeading else {
-                displayedHeading = nil
-                syncMapLiveFeed()
+        .onChange(of: tracker.relativeBearingToCar) { _, newBearing in
+            guard let newBearing else {
+                displayedCompassBearing = nil
                 return
             }
-            withAnimation(.linear(duration: 0.6)) {
-                if let current = displayedHeading {
-                    displayedHeading = mgtAccumulatedHeading(current: current, target: newHeading)
+            withAnimation(.linear(duration: 0.18)) {
+                if let current = displayedCompassBearing {
+                    displayedCompassBearing = mgtAccumulatedHeading(current: current, target: newBearing)
                 } else {
-                    displayedHeading = newHeading
+                    displayedCompassBearing = newBearing
                 }
             }
-            syncMapLiveFeed()
         }
         .onChange(of: store.isMg4ControlLive) { _, _ in
             syncMapLiveFeed()

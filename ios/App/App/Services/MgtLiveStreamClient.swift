@@ -15,6 +15,7 @@ final class MgtLiveStreamClient {
     var onStatus: ((_ event: MgtLiveStatusEvent) -> Void)?
     var onConnectionChange: ((_ connected: Bool) -> Void)?
     var onAuthFailure: (() -> Void)?
+    var onPricingUpdated: ((_ vin: String?) -> Void)?
 
     private var session: URLSession?
     private var webSocketTask: URLSessionWebSocketTask?
@@ -328,6 +329,11 @@ final class MgtLiveStreamClient {
                     data: frame
                 )
             )
+
+        case "pricing_updated":
+            let vinRaw = (dict["vin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let vin = (vinRaw?.isEmpty == false) ? vinRaw : nil
+            onPricingUpdated?(vin)
 
         case "ping":
             let ts = Self.parseDouble(dict["ts"]) ?? (Date().timeIntervalSince1970 * 1000.0)

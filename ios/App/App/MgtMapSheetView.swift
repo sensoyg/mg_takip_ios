@@ -141,8 +141,26 @@ final class MgtSheetLocationTracker: NSObject, CLLocationManagerDelegate {
     private var carLocation: CLLocation?
 
     var userLocation: CLLocation?
+    var phoneHeading: Double?
     var authStatus: CLAuthorizationStatus = .notDetermined
+    var distanceMeters: CLLocationDistance?
     var distanceText: String?
+
+    var relativeBearingToCar: Double? {
+        guard let userLocation,
+              let carLocation,
+              let phoneHeading,
+              phoneHeading.isFinite,
+              phoneHeading >= 0 else {
+            return nil
+        }
+        let dist = userLocation.distance(from: carLocation)
+        guard dist.isFinite, dist >= 5.0 else {
+            return nil
+        }
+        let bearing = Self.bearingDegrees(from: userLocation.coordinate, to: carLocation.coordinate)
+        return ((bearing - phoneHeading).truncatingRemainder(dividingBy: 360.0) + 360.0).truncatingRemainder(dividingBy: 360.0)
+    }
 
     init(carCoordinate: CLLocationCoordinate2D? = nil) {
         if let carCoordinate {
@@ -152,13 +170,13 @@ final class MgtSheetLocationTracker: NSObject, CLLocationManagerDelegate {
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = 5
+        manager.headingFilter = 3
     }
 
     func updateTarget(_ coordinate: CLLocationCoordinate2D) {
         carLocation = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        if let userLocation, let carLocation {
-            distanceText = CarFormatters.distanceMeters(userLocation.distance(from: carLocation))
-        }
+        recalculateDistance()
     }
 
     func startIfAuthorized() {
@@ -166,6 +184,9 @@ final class MgtSheetLocationTracker: NSObject, CLLocationManagerDelegate {
         authStatus = status
         if status == .authorizedWhenInUse || status == .authorizedAlways {
             manager.startUpdatingLocation()
+            if CLLocationManager.headingAvailable() {
+                manager.startUpdatingHeading()
+            }
         }
     }
 
@@ -178,6 +199,9 @@ final class MgtSheetLocationTracker: NSObject, CLLocationManagerDelegate {
         case .authorizedWhenInUse, .authorizedAlways:
             manager.startUpdatingLocation()
             manager.requestLocation()
+            if CLLocationManager.headingAvailable() {
+                manager.startUpdatingHeading()
+            }
         default:
             break
         }
@@ -185,6 +209,28 @@ final class MgtSheetLocationTracker: NSObject, CLLocationManagerDelegate {
 
     func stop() {
         manager.stopUpdatingLocation()
+        manager.stopUpdatingHeading()
+    }
+
+    private func recalculateDistance() {
+        guard let userLocation, let carLocation else {
+            distanceMeters = nil
+            distanceText = nil
+            return
+        }
+        let d = userLocation.distance(from: carLocation)
+        distanceMeters = d
+        distanceText = CarFormatters.distanceMeters(d)
+    }
+
+    private static func bearingDegrees(from start: CLLocationCoordinate2D, to end: CLLocationCoordinate2D) -> Double {
+        let lat1 = start.latitude * .pi / 180.0
+        let lat2 = end.latitude * .pi / 180.0
+        let dLon = (end.longitude - start.longitude) * .pi / 180.0
+        let y = sin(dLon) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
+        let deg = atan2(y, x) * 180.0 / .pi
+        return (deg + 360.0).truncatingRemainder(dividingBy: 360.0)
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -194,6 +240,9 @@ final class MgtSheetLocationTracker: NSObject, CLLocationManagerDelegate {
             if status == .authorizedWhenInUse || status == .authorizedAlways {
                 self.manager.startUpdatingLocation()
                 self.manager.requestLocation()
+                if CLLocationManager.headingAvailable() {
+                    self.manager.startUpdatingHeading()
+                }
             }
         }
     }
@@ -202,9 +251,16 @@ final class MgtSheetLocationTracker: NSObject, CLLocationManagerDelegate {
         guard let latest = locations.last else { return }
         Task { @MainActor in
             self.userLocation = latest
-            if let car = self.carLocation {
-                self.distanceText = CarFormatters.distanceMeters(latest.distance(from: car))
-            }
+            self.recalculateDistance()
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        guard newHeading.headingAccuracy >= 0 else { return }
+        let value = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+        guard value.isFinite, value >= 0 else { return }
+        Task { @MainActor in
+            self.phoneHeading = value
         }
     }
 
@@ -340,14 +396,11 @@ struct MgtMapSheetView: View {
     @State private var toastMessage: String?
     @State private var autoFollow = true
     @State private var cameraDistance: Double = 650
-    @State private var displayedHeading: Double?
+    @State private var displayedCompassBearing: Double?
     @State private var geocodeThrottle = MgtGeocodeThrottle()
 
     private var effectiveCoordinate: CLLocationCoordinate2D {
         liveFeed?.coordinate ?? coordinate
-    }
-    private var effectiveHeading: Double? {
-        liveFeed?.heading ?? heading
     }
     private var effectiveSpeedLabel: String {
         liveFeed?.speedLabel ?? speedLabel
@@ -402,7 +455,6 @@ struct MgtMapSheetView: View {
             )
         )
         _addressText = State(initialValue: initialAddress)
-        _displayedHeading = State(initialValue: liveFeed?.heading ?? heading)
     }
 
     var body: some View {
@@ -415,16 +467,9 @@ struct MgtMapSheetView: View {
                             Circle()
                                 .fill(CarTheme.textPrimary)
                                 .frame(width: 34, height: 34)
-                            if let arrowHeading = displayedHeading {
-                                Image(systemName: "location.north.fill")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(.black)
-                                    .rotationEffect(.degrees(arrowHeading))
-                            } else {
-                                Image(systemName: "car.fill")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(.black)
-                            }
+                            Image(systemName: "car.fill")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.black)
                         }
                         Text(title)
                             .font(.caption2.weight(.semibold))
@@ -514,16 +559,16 @@ struct MgtMapSheetView: View {
                 }
             }
         }
-        .onChange(of: effectiveHeading) { _, newHeading in
-            guard let newHeading else {
-                displayedHeading = nil
+        .onChange(of: tracker.relativeBearingToCar) { _, newBearing in
+            guard let newBearing else {
+                displayedCompassBearing = nil
                 return
             }
-            withAnimation(.linear(duration: 0.6)) {
-                if let current = displayedHeading {
-                    displayedHeading = mgtAccumulatedHeading(current: current, target: newHeading)
+            withAnimation(.linear(duration: 0.18)) {
+                if let current = displayedCompassBearing {
+                    displayedCompassBearing = mgtAccumulatedHeading(current: current, target: newBearing)
                 } else {
-                    displayedHeading = newHeading
+                    displayedCompassBearing = newBearing
                 }
             }
         }
@@ -677,14 +722,23 @@ struct MgtMapSheetView: View {
                 }
                 Spacer(minLength: 8)
                 if let dist = tracker.distanceText {
-                    Text(dist)
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(CarTheme.textPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(CarTheme.surfacePressed, in: Capsule())
-                        .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
+                    HStack(spacing: 5) {
+                        if let bearing = displayedCompassBearing {
+                            Image(systemName: "location.north.fill")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(CarTheme.textPrimary)
+                                .rotationEffect(.degrees(bearing))
+                                .animation(.linear(duration: 0.18), value: bearing)
+                        }
+                        Text(dist)
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(CarTheme.textPrimary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(CarTheme.surfacePressed, in: Capsule())
+                    .overlay(Capsule().strokeBorder(CarTheme.hairlineStrong, lineWidth: 0.75))
                 }
             }
 

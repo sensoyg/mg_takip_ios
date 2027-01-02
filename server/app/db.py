@@ -134,7 +134,8 @@ CREATE TABLE IF NOT EXISTS charges (
   currency TEXT NOT NULL DEFAULT 'TRY',
   soh_pct REAL,
   point_count INTEGER NOT NULL DEFAULT 0,
-  updated_at REAL NOT NULL
+  updated_at REAL NOT NULL,
+  cost_updated_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_charges_vin_start ON charges (vin, start_ts DESC);
 
@@ -222,6 +223,10 @@ class Database:
                 conn.execute("ALTER TABLE samples ADD COLUMN revision INTEGER")
                 conn.execute("UPDATE samples SET revision = rowid")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_samples_revision ON samples(revision)")
+
+        chg_cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(charges)").fetchall()}
+        if "cost_updated_at" not in chg_cols:
+            self._conn.execute("ALTER TABLE charges ADD COLUMN cost_updated_at REAL")
 
 
     def close(self) -> None:

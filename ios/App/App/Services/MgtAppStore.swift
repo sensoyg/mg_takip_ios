@@ -94,6 +94,8 @@ final class MgtAppStore {
     private var pendingLivePersistLocationByVin: [String: MgtVehicleLocation] = [:]
     private var lastWidgetLiveSyncAt: Double = 0
     private var lastPersistedLiveLocationAt: Double = 0
+    private var lastWidgetReloadKey: String = ""
+    private var lastObservedChargingForBg: Bool? = nil
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var commandDismissTask: Task<Void, Never>?
@@ -1452,6 +1454,12 @@ final class MgtAppStore {
         }
         liveStream.onAuthFailure = { [weak self] in
             self?.handleLiveAuthFailure()
+        }
+        liveStream.onPricingUpdated = { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.refreshServerData(notifyOnError: false)
+            }
         }
     }
 
@@ -2951,8 +2959,39 @@ final class MgtAppStore {
     func syncSharedBridgeAndWidget() {
         guard let vehicle = currentVehicle, let sample = currentSample else {
             shared.saveSnapshot(.placeholder)
-            WidgetCenter.shared.reloadAllTimelines()
+            if lastWidgetReloadKey != "placeholder" {
+                lastWidgetReloadKey = "placeholder"
+                WidgetCenter.shared.reloadTimelines(ofKind: "MgtVehicleWidget")
+            }
             return
+        }
+
+        let region = MgtRegion.resolve(profile.ismart?.region)
+        if isSignedIn {
+            let cfg = BackgroundSessionConfig(
+                mode: profile.mode,
+                serverUrl: currentServerUrl,
+                vin: vehicle.vin,
+                vehicleTitle: vehicle.displayTitle,
+                colourHex: "#000000",
+                allowWrite: settings.allowWrite,
+                allowSensitive: settings.allowSensitive,
+                demo: false,
+                targetSoc: sample.targetSoc,
+                baseUri: region.baseUri,
+                regionCode: region.regionCode,
+                tenantId: region.tenantId,
+                username: profile.ismart?.username ?? "",
+                usernameIsEmail: profile.ismart?.usernameIsEmail ?? true,
+                phoneCountryCode: profile.ismart?.phoneCountryCode,
+                ismartPassword: MgtKeychain.get("ismart_password"),
+                ismartToken: MgtKeychain.get("ismart_token"),
+                tokenExpiresAt: profile.ismart?.tokenExpiresAt,
+                accountToken: MgtKeychain.get("account_token"),
+                notificationPrefs: notificationPrefs,
+                targetClimateTemp: targetClimateTemp
+            )
+            try? shared.saveSession(cfg)
         }
 
         let etaLabel: String? = {
@@ -2995,34 +3034,33 @@ final class MgtAppStore {
         )
         shared.saveSnapshot(snapshot)
         MgtLiveActivityManager.sync(with: snapshot)
-        WidgetCenter.shared.reloadAllTimelines()
 
-        let region = MgtRegion.resolve(profile.ismart?.region)
-        if isSignedIn {
-            let cfg = BackgroundSessionConfig(
-                mode: profile.mode,
-                serverUrl: currentServerUrl,
-                vin: vehicle.vin,
-                vehicleTitle: vehicle.displayTitle,
-                colourHex: "#000000",
-                allowWrite: settings.allowWrite,
-                allowSensitive: settings.allowSensitive,
-                demo: false,
-                targetSoc: sample.targetSoc,
-                baseUri: region.baseUri,
-                regionCode: region.regionCode,
-                tenantId: region.tenantId,
-                username: profile.ismart?.username ?? "",
-                usernameIsEmail: profile.ismart?.usernameIsEmail ?? true,
-                phoneCountryCode: profile.ismart?.phoneCountryCode,
-                ismartPassword: MgtKeychain.get("ismart_password"),
-                ismartToken: MgtKeychain.get("ismart_token"),
-                tokenExpiresAt: profile.ismart?.tokenExpiresAt,
-                accountToken: MgtKeychain.get("account_token"),
-                notificationPrefs: notificationPrefs,
-                targetClimateTemp: targetClimateTemp
-            )
-            try? shared.saveSession(cfg)
+        let reloadKey = [
+            vehicle.vin,
+            vehicle.displayTitle,
+            String(Int((sample.soc ?? -1).rounded())),
+            String(Int((sample.rangeKm ?? -1).rounded())),
+            String(sample.locked ?? -1),
+            String(sample.climateOn ?? -1),
+            sample.isCharging ? "1" : "0",
+            String(sample.gunConnected ?? -1),
+            sample.isMoving ? "1" : "0",
+            String(Int(((sample.chargingPowerKw ?? 0) * 10).rounded())),
+            etaLabel ?? "",
+            String(customImages[vehicle.vin] != nil)
+        ].joined(separator: "|")
+
+        if reloadKey != lastWidgetReloadKey {
+            lastWidgetReloadKey = reloadKey
+            WidgetCenter.shared.reloadTimelines(ofKind: "MgtVehicleWidget")
+        }
+
+        if isSignedIn && !settings.dataPaused {
+            let chargingNow = sample.isCharging
+            if lastObservedChargingForBg != chargingNow {
+                lastObservedChargingForBg = chargingNow
+                AppDelegate.scheduleNextRefresh(isCharging: chargingNow)
+            }
         }
     }
 

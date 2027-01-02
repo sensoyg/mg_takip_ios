@@ -22,6 +22,7 @@ class ServerConfig:
     disable_background: bool
     domain: str
     min_trip_distance_km: float = 0.3
+    poll_charging_min: int = 5
 
     @property
     def db_path(self) -> Path:
@@ -80,6 +81,9 @@ def load_config(overrides: dict[str, object] | None = None) -> ServerConfig:
         domain=domain_raw,
         min_trip_distance_km=_clamp_min_trip_km(
             _pick_raw(overrides, "min_trip_distance_km", "MGT_MIN_TRIP_DISTANCE_KM", 0.3)
+        ),
+        poll_charging_min=max(
+            2, min(60, int(_pick_raw(overrides, "poll_charging_min", "MGT_POLL_CHARGING_MIN", 5)))  # type: ignore[arg-type]
         ),
     )
     return cfg
