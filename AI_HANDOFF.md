@@ -1,6 +1,6 @@
 # MG Takip — Yapay Zeka Devir Teslim ve Proje El Kitabı (`AI_HANDOFF.md`)
 
-> **Son Güncelleme:** 2027-01-02 (`sensoyg/mg_takip_ios` `09b21db` / `docs/source.json`: `68939ec` / iOS `v1.2.2` build 22 · `sensoyg/MG4Control_modified` `33cc8340` / `v2.7.3.2` versionCode 31)
+> **Son Güncelleme:** 2027-01-02 · Send to MG · iOS v1.2.3 ve MG4Control v2.7.3.3 (32). Yayımlanmış iOS derlemesi için docs/source.json kontrol edilir.
 > **Durum:** Tek doğruluk kaynağı (Single Source of Truth). Eski [ARCHITECTURE.md](ARCHITECTURE.md) hibrit/Capacitor döneminden kalmadır; güncel mimari ve operasyon detayları için **bu dosyayı** esas alın.
 
 ---
@@ -400,17 +400,18 @@ PY
 ## 13. Sonraki Adımlar / Açık Bekleyen İşler
 
 1. **Yükseltme Sırası ve Saha Doğrulaması:**
-   - **1) Oracle Cloud Sunucusu (`v1.2.2`):** Bölüm 8’deki WAL uyumlu yedekli güncelleme akışını çalıştırın (`charges.cost_updated_at` sütunu ve `pollChargingMin` ayarı otomatik eklenir).
-   - **2) iPhone (`v1.2.2` build 22):** SideStore kaynağını yenileyip `v1.2.2` kurun. SideInstaller OTA sonrasında `installd` eski `Info.plist` önbelleğini tutar ve **Ayarlar → Arka Plan Durumu** uyarısı görünürse tek seferlik **sil → telefonu yeniden başlat → tekrar kur** işlemi `BGAppRefreshTask` kaydını etkinleştirir. Telefondan araca canlı pusula okunu ve şarj sırasında widget/Canlı Etkinlik `HH:mm` güncellemesini doğrulayın.
-   - **3) Araç (`MG4Control v2.7.3.2`, `versionCode = 31`):** Araç içi OTA ile güncelleyin; AC/DC birim şarj fiyatı ve şarj bazlı fiyat değişikliklerinin araç ↔ sunucu ↔ iPhone arasında çift yönlü eşitlendiğini doğrulayın.
+   - **1) Oracle Cloud Sunucusu (v1.2.3)** Bölüm 8’deki WAL uyumlu yedekleme ve güncellemeyi uygulayın. pending_destinations tablosu otomatik oluşturulur.
+   - **2) iPhone (v1.2.3)** SideStore kaynağını yenileyin. Aşağıdaki MG’ye Gönder kestirmesini tanımlayın.
+   - **3) Araç (MG4Control online v2.7.3.3, versionCode 32)** Araç içi OTA ile güncelleyin. DiPlay sürümü değişmedi.
 2. **Widget ve şarj canlı etkinliği:** `v1.2.2` ile bütçe hızlandırmalı otomatik yenileme, gerçek `HH:mm` ölçüm zamanı ve SideInstaller uyumlu dinamik `BGAppRefreshTask` devreye alındı. APNs push güncellemesi hâlâ yapılandırılmamış; cihazda saha doğrulaması bekleniyor.
 3. **İleri Dönem Fikir (Başlanmadı):**
    - BLE dijital anahtar (önce SAIC/MG4 BLE protokolü ve iOS arka plan kısıtları açısından fizibilite değerlendirmesi gerekir).
 
-## Send to MG — 2027-01-02, feat/send-to-mg (henüz yayımlanmadı)
+## Send to MG — 2027-01-02 · iOS v1.2.3 ve MG4Control v2.7.3.3
 
 - iPhone ve araç farklı ağlardayken bir harita bağlantısını mevcut DiPlay ABRP hedefine iletir. DiPlay değişmedi. Yerel kestirme çalışmaya devam eder. CarPlay'de navigasyonu otomatik başlatmaz.
 - Sunucu oturumu ile iOS Kestirmeler'de yeni kestirme oluşturun. Paylaşım sayfasında göster seçeneğini açın, giriş türünü URL olarak ayarlayın. MG Takip → MG’ye Gönder eyleminin Harita bağlantısı alanına Kestirme Girişi'ni bağlayın. Ek App ID gerekmez. Kestirmenin yanıtı sunucunun isteği kabul ettiğini bildirir.
 - Yetkili POST /api/v1/vehicles/{vin}/destination gövdesi tek bir url alanıdır. SQLite pending_destinations tablosu her VIN için yalnızca son bağlantıyı saklar. Geçerlilik 24 saat. Süresi geçen satırlar sonraki iletim kontrolünde temizlenir. Harita bağlantısı konum içerir, günlüklerde yazdırmayın.
 - MG4Control online bulut eşitlemesi, uzaktan komut izni ve DiPlay ABRP açık olmalı. WebSocket hello içindeki acceptsDestination ile etkinleşir. Yeni hedefte veya bağlantı kurulduğunda destination gönderilir. Araç 127.0.0.1:8765/abrp-target üzerine form POST yapar. DiPlay kabul edince destination_ack ile sadece eşleşen kayıt silinir. Başlangıçta bağlantı reddedilirse yaklaşık 67 saniye içinde sınırlı yeniden deneme yapılır. Sürekli sorgu yoktur.
 - Sunucu ve iki uygulama birlikte güncellenmeli. Fiziksel test için araç kapalıyken hücresel veriyle iki hedef paylaşın. Açılışta yalnızca sonuncunun rozete işlendiğini, tekrar bağlantıda geri gelmediğini ve yerel kestirmenin çalıştığını kontrol edin.
+- Yerel doğrulama için 94 sunucu ve 16 web testi, typecheck ve web derlemesi geçti. DiPlay alıcısı, gerçek harita ayrıştırıcısı ve Android bağımlılıkları taklit edilmiş JVM denemesinde üç sağlayıcı aynı konumu verdi. Araçta ve iPhone’da fiziksel doğrulama bekleniyor.
